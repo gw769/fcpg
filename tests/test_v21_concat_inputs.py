@@ -1,12 +1,10 @@
-"""V21Config.concat_inputs and V21FullPatchLeWM(concat_inputs=True) (James 11/02 「能concat的就concat 然后改代码」
-「能合并的就合并网络 不要把linear放在外面」, Fig. 1 b, c): the FCPG reader and the picture-memory LeWM concatenate their
-inputs and the network that reads them reads them as they are, in place of added vectors and of the scale-and-shift
-(FiLM), with no network before them (「或者是直接输入到fcpg呢」). The reader's attention: [picture features, patch position]
-for its values, with the read address for its keys, [learned query, current joints] for its queries. The LeWM
-(「不用30张压缩后的 直接都给lewm」): no pool; the query layers read every patch of every picture of the memory as [features,
-position code, camera code, its picture's numbers] and each step as [learned step query, step inputs, recent motion,
-control setting]. Both keep what the added versions guarantee, every loader rebuilds them, and the default builds
-every earlier model.
+"""V21Config.concat_inputs and V21FullPatchLeWM(concat_inputs=True) (Fig. 1 b, c): the FCPG reader and the
+picture-memory LeWM concatenate their inputs and the network that reads them reads them as they are, in place of added
+vectors and of the scale-and-shift (FiLM), with no network before them. The reader's attention: [picture features,
+patch position] for its values, with the read address for its keys, [learned query, current joints] for its queries.
+The LeWM has no pool; the query layers read every patch of every picture of the memory as [features, position code,
+camera code, its picture's numbers] and each step as [learned step query, step inputs, recent motion, control setting].
+Both keep what the added versions guarantee, every loader rebuilds them, and the default builds every earlier model.
 nn.MultiheadAttention's inference fast path is off, as in the trainer."""
 from dataclasses import asdict, replace
 
@@ -271,7 +269,7 @@ def test_an_attention_of_wider_keys_attends_as_the_module_does():
 @pytest.mark.skipif(not torch.cuda.is_available() or not v21_full_patch_lewm._flash_capable(torch.device('cuda', 0)),
                     reason='FlashAttention needs a GPU that runs it (the A100)')
 def test_the_training_read_by_flash_attention_is_the_masked_read(monkeypatch):
-    """James 11/02 「用那个FlashAttention加速也可以阿」: a concatenating LeWM's training read of its bank (FlashAttention,
+    """A concatenating LeWM's training read of its bank (FlashAttention,
     the padding keys shut by one more channel) gives the masked read's values and gradients, up to BF16 rounding."""
     calls = []
     flash = v21_full_patch_lewm._flash_read

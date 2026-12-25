@@ -47,29 +47,29 @@ Archive rows from the S13 outline labels, fish rows from SAM 3 with the task's o
 hold it (fcpg/v21_outline_cue.py, scripts/build_v21_outline_cue_tables.py). No colour: the colour body table of the
 source config is then not read. Every evaluation also reports the rows with a cue with the cue removed, and the pan with
 the cue's dx moved -/+ CUE_SHIFT.
-Two cameras (section 17.52; James 10/21: the Actor should see the column camera and judge for itself): without
+Two cameras (section 17.52; the Actor should see the column camera and judge for itself): without
 --wrist-only the external camera (slot 1) is an input again. --mirror-external lets --mirror flip it with the wrist
 picture (the mirrored scene with the robot on the other side, as a camera placed on the other side would see it), and
 --view-dropout P hides, per training row, the external camera with probability P and the wrist camera with probability
 P (only in rows where both cameras have a picture), for the whole chain, from its own generator, so that neither camera
 alone is needed.
-Held-back wrist pictures (section 17.63; James 10/22 「都做，插队」): the L Actors act on an old wrist picture as if it
+Held-back wrist pictures (section 17.63): the L Actors act on an old wrist picture as if it
 were new (17.62: the joints at its exposure hardly move the proposal). --wrist-hold-back P: in a share P of the training
 rows with at least one completed block, the newest one to three wrist pictures do not arrive, so that the wrist memory
 still holds the picture of one to three blocks earlier with the joints at its exposure, while the target stays what the
 demonstrator did now; the external camera is unchanged. --exam-hold-back (with --evaluate-checkpoint) measures saved weights on
 demonstration 3 with its newest wrist pictures withheld, with the joints at their exposure, said to be the current
 ones, or zeroed, and without a wrist picture (hold-back-exam.json).
-Trained further (section 17.72; James 10/23 「你要不要也多連一臉」, read as 「多練一練」, after the NERO sim's M0,
+Trained further (section 17.72, after the NERO sim's M0,
 the same Actor trained 4,000 updates longer): --continue-archive starts the Archive stage from the saved Archive stage
 of an earlier formal run with the same model, data and training options, with a new optimizer and new generators,
 trains --archive-updates more updates and then the fish stage as usual.
-Best development weights (section 17.89; James 10/23 「修好就行阿」 after the formal batch-512 run's development error
+Best development weights (section 17.89, after the formal batch-512 run's development error
 rose over its last six passes while its training loss kept falling): --archive-select development hands the fish stage
 the evaluated Archive weights with the lowest 40-step development error, the last ones included, and
 --archive-patience N ends the Archive stage after N evaluations without a lower one (transformers'
 load_best_model_at_end with EarlyStoppingCallback, Keras' EarlyStopping with restore_best_weights).
-Re-read target (section 17.95; James 10/24 「做那個能定輸贏的實驗，先設計」, then 「可以阿」): with --wrist-hold-back,
+Re-read target (section 17.95): with --wrist-hold-back,
 --reread-weight W also trains, in the Archive stage, the wrist read of a held-back row (its older pictures and the
 joints at their exposure) towards the read the same row gives with its newest pictures (made without gradient):
 reading an old picture by how the arm moved since is rewarded directly. 17.63 trained held-back rows with the action
@@ -77,7 +77,7 @@ loss alone, and the models learned to trust old pictures less instead. --memory-
 whose read addresses keep age, view and patch position but not the joints at each exposure or their displacement to
 now (17.95's comparison model; the paper's ablation, trained this way from the start, and its later steps,
 --continue-archive and --archive-checkpoint, are given the same switch).
-The alignment CEM as teacher (section 17.110; James 10/26 「能不能把cem这些玩意儿 训练到acotr+lewm里面」): --cem-labels
+The alignment CEM as teacher (section 17.110): --cem-labels
 takes a table of scripts/build_v21_cem_teacher_labels.py (the robot's alignment CEM, with the system LeWM forecasting
 every candidate, searched around the demonstrator's next five commands on the fish training chains, with the fish token
 as it is and moved by random shifts; fcpg/v21_cem_teacher.py). In the fish stage a labelled fish row learns the CEM's
@@ -86,11 +86,11 @@ selection as its first five arm commands, with the wrist token moved by the shif
 recorded commands.
 --object-token-learning-rate-scale (section 17.111) lets the wrist object token's projection learn at a multiple of the
 fish rate: an Archive stage without cues never trains it, and at 3e-5 it hardly answers where the token puts the fish.
---world-head (section 17.113; James 10/27 「训练的时候可以actor+lewn合二为一吗」「做吧」): Actor and world model as one
+--world-head (section 17.113): Actor and world model as one
 model. A world head on the FCPG reader the Actor reads (fcpg/v21_world_head.py) learns in both stages what one block
 of five recorded commands does to the wrist picture (its frozen DINOv3-L patches in fixed principal components, frame
 h + 1 read only for this target) and to the joints; its loss reaches the shared reader in the Archive stage.
-Carry lift (section 17.120; James 10/27 「搞好阿 重新训练也可以。 狠狠惩罚这种」 after trial 21 carried the fish 3-5 cm
+Carry lift (section 17.120, after trial 21 carried the fish 3-5 cm
 above the table: the robot model asked for little lift once the box was in the wrist picture, which in the two training
 demonstrations shows only when the arm is already high and lowering into it). Fish stage, fish rows that hold the fish
 (the jaws read below HELD_GRIP and the grasp cue is on, before --cue-dropout): --carry-lift-weight W adds W times the
@@ -104,18 +104,18 @@ theirs (with the excess side on, HLtr's first Archive updates had a loss of 150-
 jaws more than PASTE_LIFT_MM in the block, a share P see in every wrist exposure the background patches of a box picture
 of the bank (demonstration 0 at the box, newest exposure to newest; the jaws and the fish stay theirs), drawn per row from
 its own generator (seed + 13); the label stays the demonstrator's lift. The Archive half and every evaluation are unchanged.
---scene-paste-bank S --scene-paste-share P (James 「我要的是通用场景解决方案」): of the same lifting rows, those the box
+--scene-paste-bank S --scene-paste-share P: of the same lifting rows, those the box
 paste left alone take with share P the background patches of an entry of a scene bank instead (the Archive's wrist
 backgrounds of half of its collections: other people's tables, rooms and light; build_scene_bank_20261028.py), from its
 own generator (seed + 14), so the lift does not hang on the room either; the box paste's draws stay as they are.
-Fish-stage recipe (section 17.120; James 10/28 「真机器算了，你还是训练最强模型把」「也可以参考nero」: the NERO simulation's
+Fish-stage recipe (section 17.120: the NERO simulation's
 Actor runs rise and then fall to a zero learning rate and keep a weight average): --fish-schedule warmup-linear
 --fish-warmup N does for the fish stage what --archive-schedule does for the Archive stage, --fish-ema D evaluates and
 saves the average of the fish stage's trained weights (the kept steps and the final ones), and --fish-seed S draws the fish
 stage (rows, mirror, cue dropout, patch mask, box paste) from S as --archive-checkpoint draws it from --seed, so that one
 Archive stage can take fish stages of several seeds (the seed is part of the model config: HLtq's own fish stage and
 HLtqa, the same weights and options on another draw, lifted +36 and +54 mm on the 27 hard robot blocks).
-Co-training (section 17.121; James 10/28 「继续」 to learning our two demonstrations with the Archive): over three Archive
+Co-training (section 17.121: learning our two demonstrations with the Archive): over three Archive
 seeds the lead's recipe lifted +71, +41 and +29 mm, and no fish-stage change made a poor Archive stage good. With
 --archive-fish-share S every Archive-stage update also trains fish rows of demonstrations 0 and 1 (the fish stage's rows
 at the update's context, its horizon and its augmentations: mirror, patch mask, cue dropout and, with --box-paste-bank,
@@ -533,8 +533,8 @@ def vision_swap_errors(prediction, swapped, target, valid, q):
 
 
 def cpu_roles(main=2):
-    """Section 17.82: (CPUs of the training thread, CPUs of everything else). The .102 CPU is a hybrid: 8 fast cores
-    with two threads each (5.1 GHz) and 16 slow cores (3.9 GHz). The training thread only launches GPU work from
+    """Section 17.82: (CPUs of the training thread, CPUs of everything else). The workstation's CPU is a hybrid: 8 fast
+    cores with two threads each (5.1 GHz) and 16 slow cores (3.9 GHz). The training thread only launches GPU work from
     Python, so its speed is the update's speed: it gets ``main`` fast cores of its own (their second threads stay
     idle); readers, decoders and the batch builder run on the rest. Fast = the highest maximum clock."""
     try:
@@ -668,7 +668,7 @@ def pool_counts(remaining, batch_size, batches_per_window):
 
 def pool_batches(windows, passes, pool_windows, batch_size, window_rows, readers, rng, mirror, redraw=None):
     """Section 17.82: every draw of the Archive stage in order. A window enters the pool when there is room (its rows in
-    a shuffled order) and leaves once its last row is in a batch: every row once per pass (James 「用过就淘汰」). Each
+    a shuffled order) and leaves once its last row is in a batch: every row once per pass. Each
     batch takes from every window in the pool (pool_counts); the context and the mirror draws follow. With one window
     this is the schedule before the pool exactly: per pass the window order, per window its row order, per batch the
     context and the mirror draws. redraw(): new windows at the start of every pass (balanced draws). Yields (pass,
@@ -737,7 +737,7 @@ class WindowFeatures:
     and lays it out 256 rows at a time (the GPU holds the window and one chunk, not four copies of it). Section 17.79:
     ``readers`` threads read the next windows at the same time, the int8 values are written straight into page-locked
     arrays, and ``prefetch`` takes the windows that follow (as many as there are readers). On a GPU the window after
-    the current one is also placed on the GPU, on a side stream, as soon as it is read (James: the GPU memory as the
+    the current one is also placed on the GPU, on a side stream, as soon as it is read (the GPU memory as the
     store of the next stage), so a window switch only waits for its event. Section 17.82: on a GPU the windows are read
     by ``readers`` separate processes, forked by start_readers() before the Archive stage starts any other thread, so
     reading never holds this process's interpreter lock (at 17.81 the training thread still waited for it about half
@@ -1095,10 +1095,10 @@ def parser():
                         'cue, instead of reading it as a token of its own (V21Config.object_on_pose): in the release '
                         'Actor the place cue steers the pan, the grasp cue does not')
     p.add_argument('--no-task-text', action='store_true',
-                   help='James 11/02: neither the FCPG reader nor the Actor reads the task words (V21Config.task_text '
+                   help='neither the FCPG reader nor the Actor reads the task words (V21Config.task_text '
                         '=False); the read queries follow the current joints, and the object cues stay')
     p.add_argument('--concat-inputs', action='store_true',
-                   help='James 11/02: the FCPG reader concatenates its inputs instead of adding them, and its '
+                   help='the FCPG reader concatenates its inputs instead of adding them, and its '
                         'attention reads them as they are, with no network before it (V21Config.concat_inputs, '
                         'Fig. 1 b); needs --no-task-text')
     p.add_argument('--wrist-hold-back', type=float, default=0.,

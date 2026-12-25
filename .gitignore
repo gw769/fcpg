@@ -3,3 +3,7 @@ __pycache__/
 .pytest_cache/
 *.pt
 *.npz.tmp
+sim/assets/textures/
+sim/assets/fingers/
+models/
+out/

@@ -2,7 +2,7 @@
   "schema": "v21-archive-camera-role-review-v1",
   "purpose": "diagnostic-only",
   "scope": "reviewed-canonical-episodes-only",
-  "review_method": "assistant visual review of original PTS-decoded first/last context exposures; moving jaw-fixed view versus static whole-arm view",
+  "review_method": "visual review of original PTS-decoded first/last context exposures; moving jaw-fixed view versus static whole-arm view",
   "production_enabled": false,
   "source_wide_mapping_verified": false,
   "dataset_root": "/data/so101/raw_expand/so101_pi05_base_dataset",

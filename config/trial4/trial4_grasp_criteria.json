@@ -221,7 +221,7 @@
       "claim": "the gripper empirically operates over command [1.31, 31.60] under the CURRENT calibration",
       "conflict": "if physical closure were at command 46, a servo could never report 1.31. Evidence A and Evidence B cannot both be right."
     },
-    "fix_status": "NOT APPLIED. /home/james/.cache/huggingface/lerobot/calibration/robots/so101_follower/myfollower01.json still carries gripper range_min 0, range_max 1522, homing_offset 87, verified 2026-08-13.",
+    "fix_status": "NOT APPLIED. ~/.cache/huggingface/lerobot/calibration/robots/so101_follower/myfollower01.json still carries gripper range_min 0, range_max 1522, homing_offset 87, verified 2026-08-13.",
     "consequence_for_this_document": "no criterion reads an ABSOLUTE gripper value or an absolute FK jaw separation. The grasp decision is a DIFFERENCE against an in-session empty-close reference, which cancels any zero error and any span error common to both measurements."
   },
 

@@ -18,7 +18,7 @@ from .v21_j3_pid_adapter import create_existing_owner_j3_pid_callbacks, _durable
 from scripts.prepare_v21_j3_pid_protocol import ACTUAL_IDENTITY, J3PIDExperiment, MANUAL_SHA, j3_targets
 
 
-DEFAULT_SEAL_PATH = Path('/home/james/.local/state/so101/v21-j3-pid-motion-seal.json')
+DEFAULT_SEAL_PATH = Path.home() / '.local/state/so101/v21-j3-pid-motion-seal.json'
 READ_ONLY_ACTIONS = frozenset(('observe', 'actuator-observe', 'status', 'stop'))
 CALLBACK_OPERATIONS = frozenset(('read', 'restore_read', 'gain_candidate', 'gain_restore', 'execute', 'persist'))
 FIRMWARE_APPLICABILITY = dict(

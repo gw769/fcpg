@@ -163,7 +163,7 @@ DEFAULT_REPLAY = REPO / (
 )
 DEFAULT_OUTPUT = REPO / "outputs/lerobot/so101/realtime_fcpg_lewm_mpc"
 DEFAULT_ROBOT_PORT = (
-    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115543-if00"
+    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_XXXXXXXXXX-if00"
 )
 DEFAULT_WRIST_DEVICE = (
     "/dev/v4l/by-id/usb-XHH-260202-H_Integrated_Camera-video-index0"

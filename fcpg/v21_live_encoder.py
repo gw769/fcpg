@@ -14,9 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
+from .model_files import DINOV3
 from .v21_encoder import DIM, DINOV2_OFF, ENCODER, PATCHES
 
-L_WEIGHTS = Path('/home/james/so101-c4-step2/models/dinov3/vit_large_patch16_dinov3.lvd1689m/model.safetensors')
+L_WEIGHTS = DINOV3
 
 
 def served(tokens, scales):

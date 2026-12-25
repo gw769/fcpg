@@ -831,7 +831,7 @@ def test_reread_switches_are_refused_where_they_mean_nothing(tmp_path):
         parser().parse_args(common + ['--memory-address', 'other'])
 
 def test_window_rows_default_and_a_window_smaller_than_a_batch_is_refused(tmp_path):
-    # section 17.55: the locality window is a setting (the .102 A100 reads the 1.2M Archive from a hard disk); its
+    # section 17.55: the locality window is a setting (our A100 machine reads the 1.2M Archive from a hard disk); its
     # default keeps every earlier run's 2048
     from scripts.train_v21_fcpg_actor import main, parser
     common = ['--source-config', str(tmp_path / 'c.json'), '--camera-layout', str(tmp_path / 'l.npz'),
@@ -1022,7 +1022,7 @@ def test_the_pool_schedule_with_one_window_is_the_earlier_schedule_draw_for_draw
 
 
 def test_a_pool_of_windows_uses_every_row_once_per_pass_and_lets_windows_leave_one_at_a_time():
-    # section 17.82 (James 「用过就淘汰」): each batch takes from every window in the pool; a window leaves with its last row
+    # section 17.82: each batch takes from every window in the pool; a window leaves with its last row
     from scripts.train_v21_fcpg_actor import planned_archive_updates, pool_batches, pool_counts
     assert pool_counts([7], 16, 4) == [7] and pool_counts([100, 100, 100], 30, 4) == [16, 8, 6]
     assert pool_counts([1, 100, 100], 30, 4) == [1, 17, 12] and pool_counts([5, 3], 30, 4) == [5, 3]

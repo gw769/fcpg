@@ -1,5 +1,5 @@
 """The LeWM half of one model: Actor and world model trained together on the FCPG reader they share (training overhaul
-doc section 17.113; James 10/27 「训练的时候可以actor+lewn合二为一吗？」, then 「做吧」).
+doc section 17.113).
 
 From the FCPG reader's tokens of the wrist view now (the very tokens the Actor reads), the pose now and one block of
 five commands, the head predicts what the block will do, and the five joint read-backs (the system LeWM's job). It

@@ -11,7 +11,7 @@ This module is the FCPG-side correction for that camera residual:
    14 px-pitch locator on wood is never a measurement.
 2. **Estimator, now:** a 2-D complementary / information filter on image
    translation.  The camera is mostly static, so accepted updates shrink
-   the variance — the control-theoretic “越估计越准”.
+   the variance — the more it estimates, the more accurate it gets.
 3. **Later:** replace the metal measurement with a learned residual head
    (or a pulse) that returns ``(delta_px, R)``.  Do not use LeWM for this
    re-centering; it already lost to hold / CV / Kalman on the recursive

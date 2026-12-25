@@ -25,10 +25,10 @@ import cv2
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-for source in (REPO, Path("/home/james/lerobot/src")):
-    if source.is_dir() and str(source) not in sys.path:
-        sys.path.insert(0, str(source))
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
 
+from fcpg.model_files import DINOV2, DINOV2_REPOSITORY, DINOV2_TARGETS, MODELS, WRIST_CALIBRATION
 from fcpg.prod_v17_7_live import (
     POSITION_UNIT,
     V177LivePolicy,
@@ -154,22 +154,11 @@ from scripts.serve_so101_realtime_fcpg_lewm import (
 )
 
 
-DEFAULT_ROOT = Path(
-    "/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/"
-    "prod_v17_7_camera_aware_belief"
-)
+DEFAULT_ROOT = MODELS / "prod_v17_7_camera_aware_belief"
 DEFAULT_CHECKPOINT = DEFAULT_ROOT / "actor/final.pt"
-DEFAULT_REAL_CALIBRATION = (
-    REPO
-    / "outputs/lerobot/so101/my_first_task_clean_v1_dual_camera_calibration"
-    / "calibration_letterbox_v1.json"
-)
-DEFAULT_DINO_REPOSITORY = Path(
-    "/home/james/.cache/torch/hub/facebookresearch_dinov2_main"
-)
-DEFAULT_DINO_WEIGHTS = Path(
-    "/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
-)
+DEFAULT_REAL_CALIBRATION = WRIST_CALIBRATION
+DEFAULT_DINO_REPOSITORY = DINOV2_REPOSITORY
+DEFAULT_DINO_WEIGHTS = DINOV2
 DEFAULT_KINEMATICS_MODEL = (
     REPO / "third_party/so_arm100/Simulation/SO101/so101_new_calib.xml"
 )
@@ -196,11 +185,21 @@ LOWEST_PHYSICAL_FLOOR_MM = -10.0
 PLANNED_CLEARANCE_MM = -6.0
 READBACK_CLEARANCE_MM = -6.0
 PATH_INTERPOLATION_STEP_POSITION = 0.25
+
+
+def is_stationary_block(
+    start_position: Any,
+    commands_position: Any,
+    *,
+    step_position: float = PATH_INTERPOLATION_STEP_POSITION,
+) -> bool:
+    """True when every commanded joint stays within one gate path-interpolation step
+    (PATH_INTERPOLATION_STEP_POSITION) of the measured start pose."""
+    start = np.asarray(start_position, dtype=np.float64)
+    commands = np.asarray(commands_position, dtype=np.float64)
+    return float(np.max(np.abs(commands - start))) <= float(step_position)
 DEFAULT_HARDWARE_LOCK = Path("/run/lock/so101-hardware.lock")
-DEFAULT_DINO_TARGET_PROFILE = Path(
-    "/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/"
-    "so101/v12_1_actor_v12_4_lewm20k_live_20260817/target_profile/class_1"
-)
+DEFAULT_DINO_TARGET_PROFILE = DINOV2_TARGETS
 OPERATOR_TARGET_ROLES = ("pickup", "drop_zone")
 OPERATOR_TARGET_VIEWS = ("wrist", "column")
 OPERATOR_TARGET_DEFAULT_RADIUS_PX = {
@@ -349,6 +348,404 @@ def _load_v177_home_state(path: Path, *, gripper_position: float) -> np.ndarray:
     return state
 
 
+class _ContainerSolidModel:
+    """Exact MuJoCo convex-hull collision check between the gripper solids (housing, the mounts left
+    of the official jaws, the robot's two fingers, plus held object box sized from reference-file
+    object_length_mm & grasp_jaw_gap_mm while holding) and a known container cuboid standing on the
+    table; the wrist housing is checked against the container too.
+
+    Uses the kinematics instance's own XML model (so101_new_calib.xml) and joint-to-hinge mapping.
+    That file describes the official jaws, which the robot does not carry; the jaw meshes are cut
+    at the fingers' base and the robot's fingers stand in their place (fcpg/so101_fingers.py, the same
+    outline the simulator's robot has). Zero hardcoded wall height.
+    """
+
+    def __init__(
+        self,
+        kinematics: Any,
+        *,
+        object_length_mm: float | None = None,
+        grasp_jaw_gap_mm: float | None = None,
+        grasp_jaw_reading: float | None = None,
+        own_body_solid: bool = False,
+    ) -> None:
+        import math
+        import xml.etree.ElementTree as ET
+        import mujoco
+        from fcpg.so101_kinematics import normalized_positions_to_mujoco_qpos
+        from fcpg import so101_fingers
+
+        joint_names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+        self._mujoco = mujoco
+        self._math = math
+        self._kinematics = kinematics
+        self._norm_to_qpos = normalized_positions_to_mujoco_qpos
+        self._lock = threading.RLock()
+        self._obj_dims = (object_length_mm, grasp_jaw_gap_mm, grasp_jaw_reading)
+        self._own_body_solid = bool(own_body_solid)
+
+        xml_path = Path(getattr(kinematics, "model_path", DEFAULT_KINEMATICS_MODEL))
+        tree = ET.parse(xml_path)
+        root = tree.getroot()
+        comp = root.find("compiler")
+        if comp is not None and comp.get("meshdir"):
+            comp.set("meshdir", str((xml_path.parent / comp.get("meshdir")).resolve()))
+
+        has_obj = (
+            object_length_mm is not None
+            and grasp_jaw_gap_mm is not None
+            and float(object_length_mm) > 0.0
+            and float(grasp_jaw_gap_mm) > 0.0
+        )
+        obj_half = None
+        ctr_g = None
+        q_obj = None
+        if has_obj:
+            from contextlib import nullcontext
+            jaw_read = float(grasp_jaw_reading) if grasp_jaw_reading is not None else 10.0
+            q_ref = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, jaw_read]], dtype=np.float64)
+            qp_ref = self._to_hinges(q_ref)[0]
+            kin_lock = getattr(kinematics, "lock", None) or getattr(kinematics, "_lock", None) or nullcontext()
+            with kin_lock:
+                kinematics._set_kinematic_state(qp_ref)
+                gp = kinematics.data.xpos[kinematics.gripper_body_id].copy()
+                gr = kinematics.data.xmat[kinematics.gripper_body_id].reshape(3, 3).copy()
+                jp = kinematics.data.xpos[kinematics.moving_jaw_body_id].copy()
+                jr = kinematics.data.xmat[kinematics.moving_jaw_body_id].reshape(3, 3).copy()
+            ft_w = gp + gr @ kinematics.fixed_tip_local
+            mt_w = jp + jr @ kinematics.moving_tip_local
+            ctr_g = gr.T @ (0.5 * (ft_w + mt_w) - gp)
+            ec_g = gr.T @ (ft_w - mt_w)
+            ec_n = float(np.linalg.norm(ec_g))
+            ec_g = ec_g / ec_n if ec_n > 1e-6 else np.array([1.0, 0.0, 0.0])
+            ef_n = float(np.linalg.norm(ctr_g))
+            ef_g = ctr_g / ef_n if ef_n > 1e-6 else np.array([0.0, 0.0, -1.0])
+            ea_g = np.cross(ef_g, ec_g)
+            ea_n = float(np.linalg.norm(ea_g))
+            ea_g = ea_g / ea_n if ea_n > 1e-6 else np.array([0.0, 1.0, 0.0])
+            ef_g = np.cross(ec_g, ea_g)
+            ef_g /= max(1e-6, float(np.linalg.norm(ef_g)))
+            # Right-handed basis [ea_g, ef_g, ec_g] (det = +1)
+            r_obj = np.column_stack([ea_g, ef_g, ec_g])
+            q_obj = np.zeros(4, dtype=np.float64)
+            mujoco.mju_mat2Quat(q_obj, r_obj.ravel())
+            hl = 0.5 * float(object_length_mm) / 1000.0
+            hw = 0.5 * float(grasp_jaw_gap_mm) / 1000.0
+            obj_half = [hl, hw, hw]
+
+        own_body_col = ("shoulder", "upper_arm", "lower_arm")
+        distal_aff = "9" if self._own_body_solid else "1"
+        used_meshes: set[str] = set()
+        wb = root.find("worldbody")
+        asset = root.find("asset")
+        mesh_dir = Path(comp.get("meshdir")) if comp is not None and comp.get("meshdir") else xml_path.parent
+        mesh_files = {
+            (m_el.get("name") or Path(m_el.get("file", "")).stem): mesh_dir / m_el.get("file", "")
+            for m_el in (asset.findall("mesh") if asset is not None else ())
+        }
+        inline_meshes: dict[str, np.ndarray] = {}
+        for body in wb.iter("body"):
+            bname = body.get("name")
+            for g in list(body.findall("geom")):
+                is_col = (g.get("class") == "collision") or (g.get("contype") not in (None, "0"))
+                if bname in so101_fingers.FINGER_BODIES and is_col:
+                    g.set("contype", "2")
+                    g.set("conaffinity", distal_aff)
+                    mesh = g.get("mesh")
+                    if mesh in so101_fingers.JAW_MESHES:
+                        # the official jaw ends at the finger's base on the robot: only the mount is there
+                        inline_meshes[f"{mesh}_mount"] = so101_fingers.mount_vertices(
+                            mesh_files[mesh],
+                            [float(v) for v in g.get("pos", "0 0 0").split()],
+                            [float(v) for v in g.get("quat", "1 0 0 0").split()],
+                            so101_fingers.JAW_MESHES[mesh],
+                        )
+                        g.set("mesh", f"{mesh}_mount")
+                    elif mesh:
+                        used_meshes.add(mesh)
+                elif bname == "wrist" and is_col:
+                    # the wrist housing reaches into the container with the gripper: against the container only
+                    # (bit 16 meets the container's contype 1 and nothing else)
+                    g.set("contype", "16")
+                    g.set("conaffinity", "1")
+                    if g.get("mesh"):
+                        used_meshes.add(g.get("mesh"))
+                elif self._own_body_solid and (
+                    (bname == "base" and g.get("mesh"))
+                    or (bname in own_body_col and is_col)
+                ):
+                    g.set("contype", "8")
+                    g.set("conaffinity", "6")
+                    if g.get("mesh"):
+                        used_meshes.add(g.get("mesh"))
+                else:
+                    body.remove(g)
+            if bname in so101_fingers.FINGER_BODIES:
+                which = so101_fingers.FINGER_BODIES[bname]
+                inline_meshes[f"finger_{which}"] = so101_fingers.body_points(which)
+                ET.SubElement(
+                    body,
+                    "geom",
+                    name=f"finger_{which}_solid",
+                    type="mesh",
+                    mesh=f"finger_{which}",
+                    contype="2",
+                    conaffinity=distal_aff,
+                    mass="0",
+                    group="3",
+                    rgba="0 0 0 0",
+                )
+            if bname == "gripper" and has_obj and obj_half is not None:
+                ET.SubElement(
+                    body,
+                    "geom",
+                    name="held_object_solid",
+                    type="box",
+                    size=" ".join(f"{v:.6f}" for v in obj_half),
+                    pos=" ".join(f"{v:.6f}" for v in ctr_g),
+                    quat=" ".join(f"{v:.6f}" for v in q_obj),
+                    contype="4",
+                    conaffinity=distal_aff,
+                    mass="0",
+                    group="3",
+                    rgba="0 0 0 0",
+                )
+        if asset is not None:
+            for m_el in list(asset.findall("mesh")):
+                mname = m_el.get("name") or Path(m_el.get("file", "")).stem
+                if mname not in used_meshes:
+                    asset.remove(m_el)
+            for mname, verts in inline_meshes.items():
+                ET.SubElement(asset, "mesh", name=mname, vertex=" ".join(f"{v:.9g}" for v in np.asarray(verts).ravel()))
+        cb = ET.SubElement(wb, "body", name="container_solid_body", mocap="true", pos="0 0 -10")
+        ET.SubElement(
+            cb,
+            "geom",
+            name="container_solid",
+            type="box",
+            size="0.10 0.10 0.05",
+            pos="0 0 0",
+            contype="1",
+            conaffinity="6",
+            rgba="0 0 0 0",
+        )
+        self.model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+        # Disable midphase BVH so dynamic geom_size updates on container_solid are exact.
+        self.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_MIDPHASE
+        self.data = mujoco.MjData(self.model)
+        self._qadr = [
+            int(self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)])
+            for j in joint_names
+        ]
+        self._box_gid = int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "container_solid"))
+        self._box_mid = int(
+            self.model.body_mocapid[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "container_solid_body")]
+        )
+        self._obj_gid = (
+            int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "held_object_solid"))
+            if has_obj
+            else -1
+        )
+        self._own_body_gids = frozenset(
+            g for g in range(self.model.ngeom)
+            if int(self.model.geom_contype[g]) == 8
+        )
+        self._last_pose_solid: str = "container"
+        self._last_pose_pair: tuple[str, str] = ()
+        self._last_worst_solid: str = "container"
+        self._last_worst_pair: tuple[str, str] = ()
+
+    def _to_hinges(self, states: np.ndarray) -> np.ndarray:
+        arr = np.asarray(states, dtype=np.float64).reshape(-1, 6)
+        fn = getattr(self._kinematics, "_to_hinges", None)
+        if fn is not None:
+            return np.asarray(fn(arr), dtype=np.float64).reshape(-1, 6)
+        return np.asarray(self._norm_to_qpos(arr, self._kinematics.all_joint_ranges), dtype=np.float64).reshape(-1, 6)
+
+    def set_box(self, solid: Any, wall_height_m: float, table_z_m: float) -> None:
+        hx = 0.5 * float(solid.length)
+        hy = 0.5 * float(solid.width)
+        hz = 0.5 * float(wall_height_m)
+        with self._lock:
+            self.model.geom_contype[self._box_gid] = 1
+            self.model.geom_conaffinity[self._box_gid] = 6
+            self.model.geom_size[self._box_gid] = [hx, hy, hz]
+            self.model.geom_rbound[self._box_gid] = self._math.sqrt(hx * hx + hy * hy + hz * hz)
+            self.model.geom_aabb[self._box_gid] = [0.0, 0.0, 0.0, hx, hy, hz]
+            self.data.mocap_pos[self._box_mid] = [float(solid.centre[0]), float(solid.centre[1]), table_z_m + hz]
+            half_t = 0.5 * float(solid.turn)
+            self.data.mocap_quat[self._box_mid] = [self._math.cos(half_t), 0.0, 0.0, self._math.sin(half_t)]
+
+    def set_box_inactive(self) -> None:
+        with self._lock:
+            self.model.geom_contype[self._box_gid] = 0
+            self.model.geom_conaffinity[self._box_gid] = 0
+
+    def _set_pose_kinematics_locked(self, qp: np.ndarray) -> None:
+        """Single kinematics pose update for held_object_solid (and distal/own-body geoms) shared by
+        both container/own-body collision (_pose_dist_mm_locked) and held_object_opening_margin_mm."""
+        m, d, mj = self.model, self.data, self._mujoco
+        for j, adr in enumerate(self._qadr):
+            d.qpos[adr] = qp[j]
+        mj.mj_kinematics(m, d)
+
+    def held_object_opening_margin_mm(self, state_position: np.ndarray, solid: Any) -> float | None:
+        """Signed horizontal margin (mm) of all 8 corners of held_object_solid inside solid's
+        opening (>= 0 iff the entire held object projects inside solid.length x solid.width).
+        Reuses the single held_object_solid geom and _set_pose_kinematics_locked; mutates no flags."""
+        if self._obj_gid < 0 or solid is None:
+            return None
+        qp = self._to_hinges(np.asarray(state_position, dtype=np.float64).reshape(1, 6))[0]
+        with self._lock:
+            self._set_pose_kinematics_locked(qp)
+            p = self.data.geom_xpos[self._obj_gid].copy()
+            rot = self.data.geom_xmat[self._obj_gid].reshape(3, 3).copy()
+            half = self.model.geom_size[self._obj_gid].copy()
+        c = self._math.cos(float(solid.turn))
+        s = self._math.sin(float(solid.turn))
+        dx = float(p[0]) - float(solid.centre[0])
+        dy = float(p[1]) - float(solid.centre[1])
+        du = abs(dx * c + dy * s)
+        dv = abs(dy * c - dx * s)
+        ru = float(
+            half[0] * abs(c * rot[0, 0] + s * rot[1, 0])
+            + half[1] * abs(c * rot[0, 1] + s * rot[1, 1])
+            + half[2] * abs(c * rot[0, 2] + s * rot[1, 2])
+        )
+        rv = float(
+            half[0] * abs(-s * rot[0, 0] + c * rot[1, 0])
+            + half[1] * abs(-s * rot[0, 1] + c * rot[1, 1])
+            + half[2] * abs(-s * rot[0, 2] + c * rot[1, 2])
+        )
+        return float(min(0.5 * float(solid.length) - (du + ru), 0.5 * float(solid.width) - (dv + rv)) * 1000.0)
+
+    def _pose_dist_mm_locked(self, qp: np.ndarray) -> float:
+        m, d, mj = self.model, self.data, self._mujoco
+        self._set_pose_kinematics_locked(qp)
+        mj.mj_collision(m, d)
+        if d.ncon == 0:
+            self._last_pose_solid = "container"
+            self._last_pose_pair = ()
+            return 1000.0
+        best_k = 0
+        best = float(d.contact[0].dist)
+        for k in range(1, d.ncon):
+            dk = float(d.contact[k].dist)
+            if dk < best:
+                best = dk
+                best_k = k
+        if self._own_body_solid:
+            c = d.contact[best_k]
+            g1, g2 = int(c.geom1), int(c.geom2)
+            self._last_pose_solid = "own_body" if (g1 in self._own_body_gids or g2 in self._own_body_gids) else "container"
+            b1 = mj.mj_id2name(m, mj.mjtObj.mjOBJ_BODY, int(m.geom_bodyid[g1])) or str(g1)
+            b2 = mj.mj_id2name(m, mj.mjtObj.mjOBJ_BODY, int(m.geom_bodyid[g2])) or str(g2)
+            self._last_pose_pair = (b1, b2)
+        return best * 1000.0
+
+    def check_path(
+        self,
+        start_position: np.ndarray,
+        commands_position: np.ndarray,
+        *,
+        holding: bool,
+        step_position: float,
+    ) -> tuple[bool, float, float, float, int]:
+        """Check path start -> commands[0..4] against the container solid.
+        Returns (admitted, start_dist_mm, min_path_dist_mm, end_dist_mm, sample_index).
+        A stationary block (within one gate interpolation step of start) moves nothing and is always
+        admitted, including when the model reports d0 < 0 (model/fit error)."""
+        start = np.asarray(start_position, dtype=np.float64)
+        commands = np.asarray(commands_position, dtype=np.float64)
+        knots = np.vstack([start[None], commands])
+        qp_knots = self._to_hinges(knots)
+        moving = not is_stationary_block(start, commands, step_position=step_position)
+
+        with self._lock:
+            if self._obj_gid >= 0:
+                self.model.geom_contype[self._obj_gid] = 4 if holding else 0
+                self.model.geom_conaffinity[self._obj_gid] = (9 if self._own_body_solid else 1) if holding else 0
+
+            d0 = self._pose_dist_mm_locked(qp_knots[0])
+            s0, p0 = self._last_pose_solid, self._last_pose_pair
+            self._last_worst_solid, self._last_worst_pair = s0, p0
+            if not moving:
+                return True, d0, d0, d0, 0
+
+            d_end = self._pose_dist_mm_locked(qp_knots[-1])
+            se, pe = self._last_pose_solid, self._last_pose_pair
+            end_idx = len(qp_knots) - 1
+            if d_end < d0:
+                d_min, worst_idx = d_end, end_idx
+                self._last_worst_solid, self._last_worst_pair = se, pe
+            else:
+                d_min, worst_idx = d0, 0
+                self._last_worst_solid, self._last_worst_pair = s0, p0
+
+            if d0 >= 0.0:
+                if d_end < 0.0:
+                    return False, d0, d_min, d_end, end_idx
+                for i in range(1, end_idx):
+                    di = self._pose_dist_mm_locked(qp_knots[i])
+                    if di < d_min:
+                        d_min, worst_idx = di, i
+                        self._last_worst_solid, self._last_worst_pair = self._last_pose_solid, self._last_pose_pair
+                    if di < 0.0:
+                        return False, d0, d_min, d_end, i
+                limit = 0.0
+            else:
+                if d_end <= d0 + 0.1:
+                    return False, d0, d_min, d_end, end_idx
+                limit = d0 - 0.5
+                if d_min < limit:
+                    return False, d0, d_min, d_end, worst_idx
+                for i in range(1, end_idx):
+                    di = self._pose_dist_mm_locked(qp_knots[i])
+                    if di < d_min:
+                        d_min, worst_idx = di, i
+                        self._last_worst_solid, self._last_worst_pair = self._last_pose_solid, self._last_pose_pair
+                    if di < limit:
+                        return False, d0, d_min, d_end, i
+
+            coarse_step = max(float(step_position), 2.0)
+            for res_step in (coarse_step, float(step_position)) if coarse_step > float(step_position) + 1e-9 else (float(step_position),):
+                prev = start
+                sub_states = []
+                sub_indices = []
+                running_idx = 0
+                for target in commands:
+                    maximum_delta = float(np.max(np.abs(target - prev)))
+                    samples = max(1, int(np.ceil(maximum_delta / res_step - 1.0e-12)))
+                    if samples > 1:
+                        alphas = np.linspace(0.0, 1.0, samples + 1)[1:-1]
+                        sub_states.append(prev[None] + alphas[:, None] * (target - prev)[None])
+                        sub_indices.extend(range(running_idx + 1, running_idx + samples))
+                    running_idx += samples
+                    prev = target
+                if sub_states:
+                    qp_sub = self._to_hinges(np.vstack(sub_states))
+                    for s_idx, qp in zip(sub_indices, qp_sub):
+                        di = self._pose_dist_mm_locked(qp)
+                        if di < d_min:
+                            d_min, worst_idx = di, s_idx
+                            self._last_worst_solid, self._last_worst_pair = self._last_pose_solid, self._last_pose_pair
+                        if di < limit:
+                            return False, d0, d_min, d_end, s_idx
+            return True, d0, d_min, d_end, worst_idx
+
+
+class _ContainerSolidState:
+    __slots__ = ("solid", "wall_height_m", "holding", "own_body_solid", "model", "last_refusal")
+
+    def __init__(self) -> None:
+        self.solid: Any = None
+        self.wall_height_m: float | None = None
+        self.holding: bool = False
+        self.own_body_solid: bool = False
+        self.model: _ContainerSolidModel | None = None
+        self.last_refusal: dict[str, Any] | None = None
+
+
 @dataclass(frozen=True)
 class V177ClearanceGate:
     """Fail-closed table-clearance checks in one public distance unit: mm."""
@@ -395,6 +792,7 @@ class V177ClearanceGate:
             raise ValueError(
                 "planned clearance must not be below readback clearance"
             )
+        object.__setattr__(self, "_solid_state", _ContainerSolidState())
 
     def clearance_mm(self, state_position: np.ndarray) -> float:
         state = np.asarray(state_position, dtype=np.float64)
@@ -414,10 +812,20 @@ class V177ClearanceGate:
     ) -> float:
         clearance = self.clearance_mm(state_position)
         if clearance < self.readback_clearance_mm - 1.0e-9:
-            raise RuntimeError(
+            refusal = {
+                "solid": "table",
+                "distance_mm": float(clearance),
+                "sample_index": 0,
+                "threshold_mm": float(self.readback_clearance_mm),
+                "stage": "readback",
+            }
+            self._solid_state.last_refusal = refusal
+            err = RuntimeError(
                 f"{label} table clearance is {clearance:.2f} mm; "
                 f"requires at least {self.readback_clearance_mm:.2f} mm"
             )
+            err.refusal = refusal
+            raise err
         return clearance
 
     def minimum_planned_clearance_mm(
@@ -480,21 +888,240 @@ class V177ClearanceGate:
             )
         return float(minimum)
 
-    def require_planned(
+    @property
+    def container_solid_active(self) -> bool:
+        return self._solid_state.solid is not None
+
+    @property
+    def own_body_solid_active(self) -> bool:
+        return bool(self._solid_state.own_body_solid)
+
+    def set_own_body_solid(self, enabled: bool = True) -> None:
+        """Enable or disable checking distal gripper/held solids against robot own body
+        (base, shoulder, upper_arm, lower_arm from the same MuJoCo XML model).
+        Default is False so table and container gates stay bit-for-bit identical when unset."""
+        st = self._solid_state
+        want = bool(enabled)
+        if st.own_body_solid == want and (not want or st.model is not None):
+            return
+        st.own_body_solid = want
+        obj_dims = (None, None, None) if st.model is None else st.model._obj_dims
+        if want:
+            st.model = _ContainerSolidModel(
+                self.kinematics,
+                object_length_mm=obj_dims[0],
+                grasp_jaw_gap_mm=obj_dims[1],
+                grasp_jaw_reading=obj_dims[2],
+                own_body_solid=True,
+            )
+            if st.solid is not None and st.wall_height_m is not None:
+                st.model.set_box(st.solid, st.wall_height_m, float(self.table_z_mm) / 1000.0)
+            else:
+                st.model.set_box_inactive()
+        else:
+            if st.solid is not None and st.wall_height_m is not None:
+                st.model = _ContainerSolidModel(
+                    self.kinematics,
+                    object_length_mm=obj_dims[0],
+                    grasp_jaw_gap_mm=obj_dims[1],
+                    grasp_jaw_reading=obj_dims[2],
+                    own_body_solid=False,
+                )
+                st.model.set_box(st.solid, st.wall_height_m, float(self.table_z_mm) / 1000.0)
+            else:
+                st.model = None
+
+    @property
+    def last_refusal(self) -> dict[str, Any] | None:
+        ref = self._solid_state.last_refusal
+        return None if ref is None else dict(ref)
+
+    def _table_min_sample_index(
         self, start_position: np.ndarray, commands_position: np.ndarray
+    ) -> int:
+        """Called only on table-clearance refusal to report exact 0-based sample index without
+        altering minimum_planned_clearance_mm arithmetic on the hot path."""
+        start = np.asarray(start_position, dtype=np.float64)
+        commands = np.asarray(commands_position, dtype=np.float64)
+        states = [start]
+        previous = start
+        for target in commands:
+            maximum_delta = float(np.max(np.abs(target - previous)))
+            samples = max(1, int(np.ceil(maximum_delta / self.interpolation_step_position - 1.0e-12)))
+            for alpha in np.linspace(0.0, 1.0, samples + 1)[1:]:
+                states.append(previous + float(alpha) * (target - previous))
+            previous = target
+        vals = [self.clearance_mm(s) for s in states]
+        return int(np.argmin(vals))
+
+    def set_container_solid(
+        self,
+        solid: Any,
+        *,
+        wall_height_mm: float | None = None,
+        holding: bool = False,
+        object_length_mm: float | None = None,
+        grasp_jaw_gap_mm: float | None = None,
+        grasp_jaw_reading: float | None = None,
+    ) -> None:
+        """Register (or clear with solid=None) the container solid checked by require_planned.
+        Missing container -> solid=None -> rule inactive (no error, no guess)."""
+        st = self._solid_state
+        if solid is None:
+            st.solid = None
+            st.wall_height_m = None
+            st.holding = False
+            if st.model is not None and st.own_body_solid:
+                st.model.set_box_inactive()
+            return
+        wall_h_m = (
+            float(wall_height_mm) / 1000.0
+            if wall_height_mm is not None and np.isfinite(float(wall_height_mm)) and float(wall_height_mm) > 0.0
+            else float(solid.height)
+        )
+        obj_dims = (
+            None if object_length_mm is None else float(object_length_mm),
+            None if grasp_jaw_gap_mm is None else float(grasp_jaw_gap_mm),
+            None if grasp_jaw_reading is None else float(grasp_jaw_reading),
+        )
+        if st.model is None or st.model._obj_dims != obj_dims or st.model._own_body_solid != st.own_body_solid:
+            st.model = _ContainerSolidModel(
+                self.kinematics,
+                object_length_mm=obj_dims[0],
+                grasp_jaw_gap_mm=obj_dims[1],
+                grasp_jaw_reading=obj_dims[2],
+                own_body_solid=st.own_body_solid,
+            )
+        st.solid = solid
+        st.wall_height_m = wall_h_m
+        st.holding = bool(holding)
+        st.model.set_box(solid, wall_h_m, float(self.table_z_mm) / 1000.0)
+
+    def held_object_opening_margin_mm(self, state_position: np.ndarray) -> float | None:
+        """Signed horizontal margin (mm) of the gate's held_object_solid inside the
+        registered container opening; None when no container solid or held object is active."""
+        st = self._solid_state
+        if st.solid is None or st.model is None:
+            return None
+        return st.model.held_object_opening_margin_mm(state_position, st.solid)
+
+    def held_object_over_container(self, state_position: np.ndarray) -> bool | None:
+        """Whether the gate's held_object_solid lies completely inside the container opening."""
+        margin = self.held_object_opening_margin_mm(state_position)
+        return None if margin is None else bool(margin >= 0.0)
+
+    def require_container_clearance(
+        self,
+        start_position: np.ndarray,
+        commands_position: np.ndarray,
+        *,
+        expected_path: np.ndarray | None = None,
+    ) -> float | None:
+        st = self._solid_state
+        if (st.solid is None and not st.own_body_solid) or st.model is None:
+            return None
+        start = np.asarray(start_position, dtype=np.float64)
+        cmds = np.asarray(commands_position, dtype=np.float64)
+        # A block equal to the measured pose moves nothing and is always admitted
+        # (including when model/fit error places the start inside the solid).
+        if is_stationary_block(start, cmds, step_position=self.interpolation_step_position):
+            st.last_refusal = None
+            _, d0, _, _, _ = st.model.check_path(
+                start, cmds, holding=st.holding, step_position=self.interpolation_step_position
+            )
+            return d0
+
+        checks: list[tuple[str, np.ndarray]] = [("commands", cmds)]
+        if expected_path is not None:
+            exp = np.asarray(expected_path, dtype=np.float64)
+            if exp.shape == (6, 6):
+                exp = exp[1:]
+            if exp.shape == (5, 6) and np.all(np.isfinite(exp)):
+                checks.append(("forecast", exp))
+
+        worst_d = None
+        for path_kind, path_arr in checks:
+            admitted, d0, d_min, d_end, sample_idx = st.model.check_path(
+                start,
+                path_arr,
+                holding=st.holding,
+                step_position=self.interpolation_step_position,
+            )
+            if worst_d is None or d_min < worst_d:
+                worst_d = d_min
+            if not admitted:
+                solid_name = getattr(st.model, "_last_worst_solid", "container") if st.own_body_solid else "container"
+                refusal = {
+                    "solid": solid_name,
+                    "distance_mm": float(d_min),
+                    "sample_index": int(sample_idx),
+                    "start_mm": float(d0),
+                    "end_mm": float(d_end),
+                    "holding": bool(st.holding),
+                    "path_kind": path_kind,
+                }
+                if solid_name == "own_body":
+                    pair = getattr(st.model, "_last_worst_pair", ())
+                    if pair:
+                        refusal["bodies"] = list(pair)
+                    st.last_refusal = refusal
+                    err = RuntimeError(
+                        f"planned own-body clearance is {d_min:.2f} mm "
+                        f"(solid=own_body, bodies={list(pair)}, path={path_kind}, sample_index={sample_idx}, "
+                        f"start {d0:.2f} mm, end {d_end:.2f} mm, holding={st.holding}); "
+                        "gripper solid must not pass through robot body"
+                    )
+                else:
+                    st.last_refusal = refusal
+                    err = RuntimeError(
+                        f"planned container clearance is {d_min:.2f} mm "
+                        f"(solid=container, path={path_kind}, sample_index={sample_idx}, "
+                        f"start {d0:.2f} mm, end {d_end:.2f} mm, holding={st.holding}); "
+                        "gripper solid must not pass through container"
+                    )
+                err.refusal = refusal
+                raise err
+        st.last_refusal = None
+        return worst_d
+
+    def require_planned(
+        self,
+        start_position: np.ndarray,
+        commands_position: np.ndarray,
+        *,
+        expected_path: np.ndarray | None = None,
     ) -> float:
         clearance = self.minimum_planned_clearance_mm(
             start_position, commands_position
         )
         if clearance < self.planned_clearance_mm - 1.0e-9:
-            raise RuntimeError(
+            refusal = {
+                "solid": "table",
+                "distance_mm": float(clearance),
+                "sample_index": int(self._table_min_sample_index(start_position, commands_position)),
+                "threshold_mm": float(self.planned_clearance_mm),
+            }
+            self._solid_state.last_refusal = refusal
+            err = RuntimeError(
                 f"planned table clearance is {clearance:.2f} mm; "
                 f"requires at least {self.planned_clearance_mm:.2f} mm"
             )
+            err.refusal = refusal
+            raise err
+        if self._solid_state.solid is not None or self._solid_state.own_body_solid:
+            self.require_container_clearance(
+                start_position, commands_position, expected_path=expected_path
+            )
+        else:
+            self._solid_state.last_refusal = None
         return clearance
 
     def require_monotonic_recovery(
-        self, start_position: np.ndarray, commands_position: np.ndarray
+        self,
+        start_position: np.ndarray,
+        commands_position: np.ndarray,
+        *,
+        expected_path: np.ndarray | None = None,
     ) -> dict[str, float]:
         """Admit only an upward escape from between the two clearance gates.
 
@@ -515,7 +1142,7 @@ class V177ClearanceGate:
             start, label="clearance recovery source"
         )
         if start_clearance >= self.planned_clearance_mm - 1.0e-9:
-            minimum = self.require_planned(start, commands)
+            minimum = self.require_planned(start, commands, expected_path=expected_path)
             return {
                 "start_clearance_mm": start_clearance,
                 "minimum_clearance_mm": minimum,
@@ -561,10 +1188,24 @@ class V177ClearanceGate:
 
         final_clearance = self.clearance_mm(commands[-1])
         if not recovered_planning_envelope:
-            raise RuntimeError(
+            refusal = {
+                "solid": "table",
+                "distance_mm": float(final_clearance),
+                "sample_index": int(self._table_min_sample_index(start, commands)),
+                "threshold_mm": float(self.planned_clearance_mm),
+                "stage": "monotonic_recovery",
+            }
+            self._solid_state.last_refusal = refusal
+            err = RuntimeError(
                 "low-clearance recovery does not regain the planning gate: "
                 f"{final_clearance:.2f} mm < {self.planned_clearance_mm:.2f} mm"
             )
+            err.refusal = refusal
+            raise err
+        if self._solid_state.solid is not None:
+            self.require_container_clearance(start, commands, expected_path=expected_path)
+        else:
+            self._solid_state.last_refusal = None
         return {
             "start_clearance_mm": start_clearance,
             "minimum_clearance_mm": minimum_clearance,
@@ -572,7 +1213,11 @@ class V177ClearanceGate:
         }
 
     def require_policy_path(
-        self, start_position: np.ndarray, commands_position: np.ndarray
+        self,
+        start_position: np.ndarray,
+        commands_position: np.ndarray,
+        *,
+        expected_path: np.ndarray | None = None,
     ) -> dict[str, float | str]:
         """Audit one frozen-policy block without weakening either threshold.
 
@@ -587,11 +1232,13 @@ class V177ClearanceGate:
         )
         if start_clearance < self.planned_clearance_mm - 1.0e-9:
             evidence = self.require_monotonic_recovery(
-                start_position, commands_position
+                start_position, commands_position, expected_path=expected_path
             )
             return {**evidence, "mode": "monotonic_recovery"}
 
-        minimum = self.require_planned(start_position, commands_position)
+        minimum = self.require_planned(
+            start_position, commands_position, expected_path=expected_path
+        )
         return {
             "start_clearance_mm": start_clearance,
             "minimum_clearance_mm": minimum,
@@ -608,6 +1255,7 @@ def _audit_v177_chunk(
     state: np.ndarray,
     *,
     clearance_gate: V177ClearanceGate | None = None,
+    expected_path: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Apply hard limits, guard recovery and optional millimetre clearance."""
 
@@ -651,7 +1299,11 @@ def _audit_v177_chunk(
     }
     if clearance_gate is not None:
         try:
-            clearance = clearance_gate.require_policy_path(current, chunk)
+            clearance = (
+                clearance_gate.require_policy_path(current, chunk, expected_path=expected_path)
+                if expected_path is not None
+                else clearance_gate.require_policy_path(current, chunk)
+            )
             audit["minimum_planned_clearance_mm"] = clearance[
                 "minimum_clearance_mm"
             ]
@@ -660,9 +1312,16 @@ def _audit_v177_chunk(
                 "final_clearance_mm"
             ]
         except RuntimeError as exc:
+            refusal = getattr(exc, "refusal", None) or getattr(clearance_gate, "last_refusal", None)
+            solid = refusal.get("solid") if isinstance(refusal, dict) else "table"
+            reason_label = f"{solid}_clearance" if solid in ("container", "own_body") else "table_clearance"
             audit["safe"] = False
-            audit["reasons"] = sorted(set(audit["reasons"]) | {"table_clearance"})
+            audit["reasons"] = sorted(set(audit["reasons"]) | {reason_label})
             audit["clearance_error"] = str(exc)
+            if isinstance(refusal, dict):
+                audit["refusal"] = dict(refusal)
+            else:
+                audit["refusal"] = {"solid": "table", "distance_mm": None, "sample_index": None}
     return audit
 
 
@@ -2001,7 +2660,7 @@ class V177HardwareService(service_base.V175HardwareService):
             if (
                 label == "home"
                 and not bool(audit["safe"])
-                and audit.get("reasons") == ["table_clearance"]
+                and set(audit.get("reasons") or ()) <= {"table_clearance", "own_body_clearance"}
             ):
                 commands, audit = self._select_safe_home_detour(
                     live.state, bounded_goal

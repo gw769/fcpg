@@ -13,7 +13,7 @@ around the demonstrator's next five commands for the token as it is and moved by
 the chains the fish stage draws (demonstrations 0 and 1, --trim-idle-start's moving chains per context); exam: the
 moving chains of demonstration 3 (never trained on). Demonstration 2 is never read (derive_splits leaves it out).
 No robot I/O, no training.
-Usage on .102 (lewm venv, the A100):
+Usage (on the A100):
   PYTHONPATH=$HOME/so101-c4-step2/analysis/debuglog-redirect:. V21_ENCODER=dinov3_vitl16 python scripts/build_v21_cem_teacher_labels.py \
     --model <packaged robot model> --source-config <config> --camera-layout <layout.npz> --object-cues <dir> \
     --place-table <dir>/fish_place_cue.npy --hold-reference <fish-cues.npz> --wrist-reference <calibration.json> \
@@ -35,7 +35,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fcpg.so101_kinematics import SO101MuJoCoKinematics
-from fcpg.v21_alignment_cem import (ELITES, IMAGE, ITERATIONS, MAX_OFFSET, MIN_GAIN_PX, OPEN_GRIP, POPULATION, PREFIX,
+from fcpg.v21_alignment_cem import (ELITES, IMAGE, ITERATIONS, OPEN_GRIP, PLANE_LAW_REACH_MM, POPULATION, PREFIX, STEP_SUPPORT_R_J,
                                     RAMP, RANKED_CHECKS, SEARCH_JOINTS, calibrated_jaw_midpoint, load_response)
 from fcpg.v21_archive_camera_layout import install as install_camera_layout
 from fcpg.v21_cem_teacher import (SECTION, SHIFT_LIMIT_PX, TeacherLabels, admission, draw_shifts, forecaster,
@@ -239,8 +239,8 @@ def main(argv=None):
         limit=args.limit, smoke=bool(args.limit),
         teacher=dict(planner='fcpg/v21_alignment_cem.AlignmentCEM.plan, commit=False, steer_approach=True',
                      population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX, ramp=RAMP.tolist(),
-                     max_offset=MAX_OFFSET.tolist(), search_joints=list(SEARCH_JOINTS), min_gain_px=MIN_GAIN_PX,
-                     ranked_checks=RANKED_CHECKS, target_px=[0., 0.], close_tolerance_px=15.,
+                     plane_law_reach_mm=PLANE_LAW_REACH_MM, plane_law_step_support_r_j=STEP_SUPPORT_R_J.tolist(), search_joints=list(SEARCH_JOINTS),
+                     ranked_checks=RANKED_CHECKS, target_px=[0., 0.], close_gate='table_plane_geometry',
                      proposal='the demonstrator\'s next five commands (horizon targets)',
                      forecast='AlignmentCEMAdapter._forecast, FP32 (the robot\'s --alignment-fp32), TF32 off',
                      admission=f'V17.7 chunk audit with the table gate at {args.floor_mm} mm (no planning clearance)',

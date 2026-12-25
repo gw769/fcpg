@@ -23,7 +23,7 @@ command_symlog=True (11/01, 17.161 after the 17.160 audit; with balanced_inputs 
 passes DreamerV3's symlog, sign(x) log(1 + |x|) (Hafner et al. 2023): small distances stay as they are, large ones
 shrink (20 increments -> 3.0), because on the 4-second demonstration queries the plain distance reached L2 35 (p95 80),
 ten times the joints'. Weights of the same shapes: the LeWM keeps a buffer command_symlog that the loaders find.
-Attention supervision (11/01, 17.163; James 「訓練的時候用sam3分割的，為什麼沒有加attention的懲罰呢」): forward(...,
+Attention supervision (11/01, 17.163): forward(...,
 attention_supervision=(heads, weights)) also returns, per layer, how much picture attention the first `heads` heads give
 the labelled patches, sum over keys of p(key) x weight (weights [B, keys] for every head or [B, heads, keys] one per
 head, 0-1: the SAM 3.1 coverage of the object or the robot), with the scores _attend's scaled_dot_product_attention
@@ -32,14 +32,14 @@ in FP32 and without the attention dropout; the trainer turns it into a penalty (
 changes and inference never passes it. label_head=True (17.163): one more linear readout of the final hidden state,
 2 cameras x (object, robot) x 196 patch logits, for the trainer's future-label prediction; made after every other
 weight from zeros (no RNG draw); unused at inference, and the loaders find it (architecture_from_state).
-patch_encoder_layers=N (11/01, 17.164; James 「dino是凍結的」「你不要陷入誤區」「推理不用sam」): the LeWM's own picture
+patch_encoder_layers=N (11/01, 17.164): the LeWM's own picture
 encoder. With DINO frozen, the only trainable picture path was a linear map and FiLM per patch; patches never read each
 other, nor the other camera, nor the other two pictures. N pre-LN self-attention layers (_PatchEncoderLayer) now run over
 every readable token of the bank (both cameras, all three pictures, after FiLM) before the query layers read it, trained
 by the same loss. Their residual outputs start at zero (a new encoder passes the bank unchanged), they are built last on
 a copy of the RNG state (every other weight and every later draw are the LeWM's without them), a row without a picture
 keeps its one zero token, and the loaders find them (architecture_from_state).
-memory_pictures=N, memory_tokens=K (11/01, 17.166; James 「3張我覺得不太足夠，萬一是30張呢」「直接30張」「不會抄人家的方案馬」):
+memory_pictures=N, memory_tokens=K (11/01, 17.166):
 the last N pictures each camera took instead of three (fcpg/v21_picture_memory.py PictureMemory: right-aligned per
 camera, oldest -> newest, slots before a camera's first picture empty). As the established long-memory designs do
 (RT-1: TokenLearner, 8 tokens per image; NativeMEM / PAM: learned queries pool each frame into one or two cached
@@ -81,11 +81,11 @@ POSITION_CODE = 32  # concat_inputs: the width of a patch's learned position cod
 NUMBERS = 19        # concat_inputs: a picture's numbers, read with each of its patches (joints as taken, joints now, their
                     # change, log age)
 ALIGN_ZEROS = 5     # concat_inputs: zeros after the numbers, so the bank's width is a multiple of 8 and the GPU's
-                    # tensor cores project it (James 11/02 「对齐阿」: 1107 wide took 1.8 times as long on the A100)
+                    # tensor cores project it (1107 wide took 1.8 times as long on the A100)
 BANK_INPUTS = FEATURE_DIM + 2 * POSITION_CODE + NUMBERS + ALIGN_ZEROS  # concat_inputs: a patch as the query layers
                     # read it: its DINO features (normalized once, no weights), its position and camera codes, its
                     # picture's numbers and the zeros
-POSE_POSITION = 72  # pose_position (11/03, James 「AOK阿」): each patch's position basis (x, y, sin and cos of pi x and
+POSE_POSITION = 72  # pose_position (11/03): each patch's position basis (x, y, sin and cos of pi x and
                     # pi y: 6) times its picture's joints as taken and their change since (12), joined to the bank: the
                     # numbers alone add the same amount to every patch of a picture in a key (one linear layer), so the
                     # joints as taken could weigh whole pictures, never which patch of one; 1112 + 72 = 1184, still a
@@ -181,12 +181,12 @@ def _flash_capable(device):
 
 
 def _flash_read(q, k, v, readable, dropout_p, scale):
-    """The training read of a concatenating LeWM's bank by FlashAttention, which takes no key padding mask (James 11/02
-    「用那个FlashAttention加速也可以阿」: the masked kernel's backward through the 11,760 patches took 62 ms a layer on the
-    A100, this 13): one more channel, 1 on the queries and 0 (readable) or -30000 (padding) on the keys, gives every
-    padding key exp(-30000 x scale) = 0, as the mask does, and zeros take the heads to a multiple of 8 channels; the
-    same values up to rounding (tests/test_v21_concat_inputs.py). q [B, heads, queries, head], k and v [B, heads, keys,
-    head], readable [B, 1, 1, keys] (True = may be read, at least one per row) -> [B, heads, queries, head]."""
+    """The training read of a concatenating LeWM's bank by FlashAttention, which takes no key padding mask (the masked
+    kernel's backward through the 11,760 patches took 62 ms a layer on the A100, this 13): one more channel, 1 on the
+    queries and 0 (readable) or -30000 (padding) on the keys, gives every padding key exp(-30000 x scale) = 0, as the
+    mask does, and zeros take the heads to a multiple of 8 channels; the same values up to rounding
+    (tests/test_v21_concat_inputs.py). q [B, heads, queries, head], k and v [B, heads, keys, head], readable [B, 1, 1,
+    keys] (True = may be read, at least one per row) -> [B, heads, queries, head]."""
     head = q.shape[-1]
     pad = (head + 8) // 8 * 8 - head
     shut = torch.where(readable, 0., -30000.).to(k.dtype).transpose(-1, -2).expand(-1, k.shape[1], -1, -1)
@@ -327,8 +327,7 @@ class V21FullPatchLeWM(_PositionModule):
         if (isinstance(width, bool) or not isinstance(width, int) or width < HEADS or width % HEADS
                 or isinstance(layers, bool) or not isinstance(layers, int) or layers < 1):
             raise ValueError(f'full-patch LeWM width must be a positive multiple of {HEADS}, layers at least 1')
-        # concat_inputs (James 11/02 「能concat的就concat 然后改代码」「能合并的就合并网络 不要把linear放在外面」「不用30张
-        # 压缩后的 直接都给lewm」, a picture-memory LeWM with the balanced and the control-setting inputs only; Fig. 1 c):
+        # concat_inputs (a picture-memory LeWM with the balanced and the control-setting inputs only; Fig. 1 c):
         # inputs are concatenated and go as they are into the network that reads them, in place of the added position,
         # camera and kind vectors, the scale-and-shift (FiLM), the pool and the added step query, history and control
         # setting: the query layers read every patch of every picture of the memory as [DINO features, position code,

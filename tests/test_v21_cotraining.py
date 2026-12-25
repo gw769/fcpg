@@ -1,4 +1,4 @@
-"""Section 17.121 (James 10/28 「继续」): the Actor trainer's co-training (scripts/train_v21_fcpg_actor.py
+"""Section 17.121: the Actor trainer's co-training (scripts/train_v21_fcpg_actor.py
 --archive-fish-share): fish rows of demonstrations 0 and 1 beside the Archive rows of every Archive-stage update, from
 their own generators, so the Archive rows' draws stay those of the same run without them. No data, no GPU."""
 import numpy as np

@@ -1,0 +1,164 @@
+{
+  "schema": "v21-plane-law-step-support-v1",
+  "joint_names": [
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_flex",
+    "wrist_roll"
+  ],
+  "convention": "99.9th percentile of |command_5th_10hz - q_measured_at_block_start| (dt=0.4s, matching runtime proposal[-1]+offset-q0) over all Archive training chains/blocks the system LeWM (lewm-concat-pp-a2) was trained on; one stated convention, not tuned",
+  "r_j": [
+    54.7255,
+    82.0685,
+    92.3282,
+    85.0147,
+    56.0882
+  ],
+  "percentile": "p99.9",
+  "percentiles": {
+    "p50": [
+      1.3175,
+      4.3902,
+      3.78,
+      2.1142,
+      0.5226
+    ],
+    "p90": [
+      13.8001,
+      28.1343,
+      25.8079,
+      17.3859,
+      8.2643
+    ],
+    "p95": [
+      20.6042,
+      37.4141,
+      35.7673,
+      25.0513,
+      13.7134
+    ],
+    "p99": [
+      34.9507,
+      57.3788,
+      59.0606,
+      46.5919,
+      29.4963
+    ],
+    "p99.5": [
+      40.8712,
+      65.1458,
+      69.3834,
+      57.7174,
+      37.1894
+    ],
+    "p99.9": [
+      54.7255,
+      82.0685,
+      92.3282,
+      85.0147,
+      56.0882
+    ],
+    "p99.99": [
+      72.8429,
+      108.5292,
+      133.3804,
+      132.4567,
+      84.3259
+    ],
+    "max": [
+      102.5125,
+      154.0027,
+      182.4189,
+      198.4067,
+      187.052
+    ]
+  },
+  "percentiles_endpoint_h1_0p5s": {
+    "p50": [
+      1.5718,
+      5.282,
+      4.2618,
+      2.6383,
+      0.5442
+    ],
+    "p90": [
+      15.9877,
+      32.5701,
+      29.89,
+      19.8677,
+      9.5681
+    ],
+    "p95": [
+      23.8928,
+      43.1756,
+      41.2347,
+      28.4719,
+      15.7851
+    ],
+    "p99": [
+      39.9606,
+      65.676,
+      67.6934,
+      53.0509,
+      33.5161
+    ],
+    "p99.5": [
+      46.5932,
+      74.069,
+      78.9443,
+      65.318,
+      42.1961
+    ],
+    "p99.9": [
+      61.7107,
+      92.1443,
+      103.8692,
+      95.5007,
+      62.4183
+    ],
+    "p99.99": [
+      80.6817,
+      120.3954,
+      144.5567,
+      146.2268,
+      90.1995
+    ],
+    "max": [
+      121.3411,
+      154.8884,
+      197.1857,
+      198.0031,
+      189.3269
+    ]
+  },
+  "provenance": {
+    "split": "train (split==0 & layout.decided; Archive rows only)",
+    "fish_demos_opened": false,
+    "sealed_episode_2_read": false,
+    "exam_1400_rows_used": 0,
+    "limit_chains": null,
+    "chains": 1481603,
+    "blocks": 5926412,
+    "episodes": 53663,
+    "episodes_total_in_store": 71926,
+    "boundary_crossings": 0,
+    "nonfinite_blocks": 0,
+    "histogram_bin_width_u": 0.005,
+    "index_sha256": {
+      "temporal_root/actions.npy": "613c2e910326f7c739e65ab3ed53b0e533611753ff857099d59c499260fa88ee",
+      "temporal_root/states.npy": "bec04f498a9406679d56c2a3c9c4ce60094c5e8c2de16ce06c328f4f21d79fc6",
+      "temporal_root/episode_offsets.npy": "b441d14f4c9a988379ace9cbfe5ff169c40f6c88646dbb5dc787197d3167bf5d",
+      "temporal_root/window_future_action_indices.npy": "7d774e147d11bd9de46e67747b660892c28b97292bfa503f09722c56c2b40b98",
+      "endpoint-root/split.npy": "3c886d82967fc74ceca2a0c16f2dceb42edf5d487896bc00e7462feb1f3c2826",
+      "endpoint-root/row_endpoint_index.npy": "fa3bd2a2c38a6e363a7f45a76d9d93c711db87d5b67d8b22775ac16f5b744762",
+      "endpoint-root/episode_index.npy": "16ac100946e91f94a01ba23d4781cc7dbd984d0f231a8d77cc7d9f42b5378f59",
+      "endpoint-root/local_frame_index.npy": "e94818a848b2acd2b22b3a67460df2b0a6f6f6f3f76c00efbf3571ab6889c890",
+      "endpoint-root/chain_id.npy": "3f2ae62f87278dcbd38f8c4789f1da1378b836a6bbaadb2f064b260497d65e8b",
+      "camera-layout-l6-dedup-same-external/layout.npz": "6cec9e3d17d75f5938e9d1c51b20d4dd663909f00df685df6275295ae433d552",
+      "roots-all/source-config-halfsecond-dinov3l-nvme-all.json": "0b73829dced307f01d52f80b9f4a175ee331c8e473b870a0eaf6e1a5650278b2"
+    },
+    "elapsed_s": 28.96,
+    "peak_rss_mb": 82.1
+  }
+}

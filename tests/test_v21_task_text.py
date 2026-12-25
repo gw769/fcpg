@@ -1,4 +1,4 @@
-"""V21Config.task_text=False (James 11/02 「fcpg和actor 不要处理了文字了 没用 它看不懂的」): neither the FCPG reader nor the
+"""V21Config.task_text=False: neither the FCPG reader nor the
 Actor reads the task words, the read queries still follow the current joints, and the default still builds every
 earlier model."""
 import pytest

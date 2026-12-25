@@ -9,11 +9,34 @@ import torch
 from torch import nn
 
 from .v21_encoder import DIM, PATCHES
-from .v21_core import V21Config, V21ResearchCore, CONTRACT, VERSION, current_goal_cue, current_place_cue, current_object_cue
+from .v21_core import (Forecast, V21Config, V21ResearchCore, CONTRACT, VERSION,
+                       current_goal_cue, current_place_cue, current_object_cue)
 from .v21_data import TaskVocabulary
 from .v21_memory import VisualObservation, finite, clock
-from .v21_models import CommandTrace
+from .v21_models import ARMOutput, CommandTrace
 from .v21_temporal_contract import prepare_progress_state
+
+
+# A refusal by ANY solid the planner steers around (container wall, the robot's own body) is one class.
+SOLID_CLEARANCE_REASONS = frozenset({'container_clearance', 'own_body_clearance'})
+_OTHER_REFUSAL_WORDS = ('table_clearance', 'hard_position_bounds', 'finite_shape',
+                        'nonmonotonic_physical_limit_recovery')
+
+
+def is_solid_only_refusal(exc):
+    """True when physical admission refused ONLY because the gripper / held-object solid would pass through
+    a solid (container or own body).  The caller answers by holding at the measured pose (a stationary
+    block is always admitted); table / bounds / shape refusals propagate."""
+    audit = getattr(exc, 'audit', None)
+    if isinstance(audit, dict):
+        reasons = set(audit.get('reasons') or ())
+        return bool(reasons) and reasons <= SOLID_CLEARANCE_REASONS
+    ref = getattr(exc, 'refusal', None)
+    if isinstance(ref, dict):
+        return ref.get('solid') in ('container', 'own_body')
+    msg = str(exc)
+    return (any(word in msg for word in SOLID_CLEARANCE_REASONS)
+            and not any(word in msg for word in _OTHER_REFUSAL_WORDS))
 
 
 class PreExecutionStateChanged(RuntimeError):
@@ -108,6 +131,8 @@ class V21ResearchRuntime:
         self._pending_builder = None
         self.recomputing_at_dispatch = False
         self.last_rebase = None
+        self.dynamics = 'lewm'
+        self._dynamics_owner = None
 
     # Sources whose commands are a pure function of (state, offsets) and may be
     # re-derived at dispatch. Assisted / alignment sources keep strict matching.
@@ -120,6 +145,31 @@ class V21ResearchRuntime:
                             'v21_actor_align_shadow', 'v21_lewm_align_cem',
                             # exploration and the learned-cue CEM (fcpg/v21_explore.py, fcpg/v21_cue_cem.py)
                             'v21_actor_explore', 'v21_actor_cue_shadow', 'v21_lewm_cue_cem')
+
+    def configure_dynamics(self, dynamics, *, owner=None):
+        """'lewm' (default) or 'commands' (commands taken as expected motion for no-LeWM ablation)."""
+        if dynamics not in ('lewm', 'commands'):
+            raise ValueError("runtime dynamics must be 'lewm' or 'commands'")
+        with self.lock:
+            self.dynamics = dynamics
+            self._dynamics_owner = owner
+
+    @staticmethod
+    def _commands_forecast(source, trace, query_offsets):
+        """Expected motion under dynamics='commands': the arm reaches each active command directly."""
+        future = trace.active_at(query_offsets, source.q).to(dtype=source.q.dtype, device=source.q.device)
+        path = torch.cat((source.q[:, None, :], future), dim=1).detach().clone()
+        uncertainty = torch.zeros_like(future)
+        hidden = torch.zeros(len(source.q), future.shape[1], 192, dtype=source.q.dtype, device=source.q.device)
+        owned = CommandTrace(trace.positions.detach().clone(), trace.offsets.detach().clone(),
+                             trace.valid.detach().clone(), trace.source, trace.complete)
+        return Forecast(source.q.detach().clone(), source.time.detach().clone(), owned,
+                        query_offsets.detach().clone(), ARMOutput(path, uncertainty, hidden))
+
+    def _predict(self, source, trace, query_offsets):
+        if self.dynamics == 'commands':
+            return self._commands_forecast(source, trace, query_offsets)
+        return self.core.predict(source, trace, query_offsets)
 
     def configure_pre_execution_recompute(self, mode):
         """'bounded' (default) or 'always'. See ``begin_execution``."""
@@ -198,8 +248,9 @@ class V21ResearchRuntime:
                 trace = self.pending.trace
                 commands = self._recompute_commands(source, trace.offsets)
                 trace = replace(trace, positions=commands.detach().clone())
-                self._physical(actual_q, trace.positions)
-                self.pending = self.core.predict(source, trace, self.pending.query_offsets)
+                trace, self.pending = self._admit_with_forecast(
+                    source, trace, actual_q, self.pending.query_offsets, stage='rebase_pending'
+                )
                 self._pending_state = source
                 self.last_rebase = dict(maximum_pose_change=delta, plan_age_s=float(age),
                     from_q_position=old_q, to_q_position=actual_q.detach().cpu().tolist(),
@@ -331,13 +382,79 @@ class V21ResearchRuntime:
             # Observation never rearms a STOP latch.
             return self.status()
 
-    def _physical(self, q, commands):
+    _is_container_only_refusal = staticmethod(is_solid_only_refusal)
+
+    def _physical(self, q, commands, *, expected_path=None):
         before = commands.detach().clone()
         q_before = q.detach().clone()
         checked_q, checked_commands = q_before.clone(), before.clone()
-        self.physical_check(checked_q, checked_commands)
+        if expected_path is None:
+            self.physical_check(checked_q, checked_commands)
+        else:
+            exp_before = expected_path.detach().clone() if isinstance(expected_path, torch.Tensor) else torch.as_tensor(expected_path, dtype=before.dtype, device=before.device)
+            if exp_before.ndim == 2:
+                exp_before = exp_before[None]
+            checked_exp = exp_before.clone()
+            try:
+                self.physical_check(checked_q, checked_commands, expected_path=checked_exp)
+            except TypeError as exc:
+                if 'expected_path' not in str(exc):
+                    raise
+                self.physical_check(checked_q, checked_commands)
+            else:
+                if not torch.equal(exp_before, checked_exp):
+                    raise RuntimeError("physical admission changed expected path")
         if not torch.equal(before, checked_commands) or not torch.equal(q_before, checked_q):
             raise RuntimeError("physical admission changed policy commands or actual q")
+
+    def _admit_with_forecast(self, source, trace, actual_q, query_offsets, *, stage):
+        """Run the single physical admission check on commands AND expected (forecast) path.
+        If the container solid refuses (after dispatch/rebase fallback), hold at measured actual_q
+        (five identical copies of actual_q move nothing and are always admitted by the container rule)
+        instead of raising an uncaught exception out of the trial. Table/bounds refusals propagate."""
+        self.last_container_hold = None
+        try:
+            self._physical(actual_q, trace.positions)
+        except RuntimeError as exc:
+            if not self._is_container_only_refusal(exc):
+                raise
+            held = actual_q[:, None, :].to(trace.positions.dtype).expand_as(trace.positions).clone()
+            trace = replace(trace, positions=held)
+            self._physical(actual_q, trace.positions)
+            self.last_container_hold = dict(stage=stage, phase='commands', refusal=getattr(exc, 'refusal', None))
+            return trace, self._predict(source, trace, query_offsets)
+
+        forecast = self._predict(source, trace, query_offsets)
+        from scripts.serve_so101_prod_v17_7 import PATH_INTERPOLATION_STEP_POSITION, is_stationary_block
+        owner = getattr(getattr(self, 'physical_check', None), '__self__', None)
+        gate = getattr(owner, 'clearance', None)
+        step_pos = float(getattr(gate, 'interpolation_step_position', PATH_INTERPOLATION_STEP_POSITION))
+        moving = not is_stationary_block(
+            actual_q[:, None, :].detach().cpu().numpy(),
+            trace.positions.detach().cpu().numpy(),
+            step_position=step_pos,
+        )
+        if moving:
+            pchk = getattr(self, 'physical_check', None)
+            pred_q = getattr(getattr(forecast, 'response', None), 'predicted_q_path', None)
+            if callable(pchk) and isinstance(pred_q, torch.Tensor) and pred_q.ndim == 3 and pred_q.shape[1] == 6:
+                exp_path = pred_q[:, 1:].detach().clone()
+                q_chk = actual_q.detach().clone()
+                c_chk = trace.positions.detach().clone()
+                try:
+                    pchk(q_chk, c_chk, expected_path=exp_path)
+                except TypeError as exc:
+                    if 'expected_path' not in str(exc):
+                        raise
+                except RuntimeError as exc:
+                    if not self._is_container_only_refusal(exc):
+                        raise
+                    held = actual_q[:, None, :].to(trace.positions.dtype).expand_as(trace.positions).clone()
+                    trace = replace(trace, positions=held)
+                    self._physical(actual_q, trace.positions)
+                    self.last_container_hold = dict(stage=stage, phase='forecast', refusal=getattr(exc, 'refusal', None))
+                    forecast = self._predict(source, trace, query_offsets)
+        return trace, forecast
 
     def _planning_state(self, endpoint):
         state = self.state
@@ -390,7 +507,7 @@ class V21ResearchRuntime:
                 self._physical(state.q, commands)
             except RuntimeError as exc:
                 admission = dict(allowed=False, reason=str(exc))
-            forecast = self.core.predict(state, CommandTrace.policy(commands, dt), dt.double().cumsum(-1))
+            forecast = self._predict(state, CommandTrace.policy(commands, dt), dt.double().cumsum(-1))
             return commands.detach().clone(), forecast, admission
 
     @torch.inference_mode()
@@ -435,7 +552,7 @@ class V21ResearchRuntime:
                 finite('planned commands',action,(1,5,6))
                 self._physical(state.q, action)  # BEFORE LeWM, never ranking
                 trace = CommandTrace.policy(action, dt)
-                self.pending = self.core.predict(state, trace, dt.double().cumsum(-1))
+                self.pending = self._predict(state, trace, dt.double().cumsum(-1))
                 self._pending_state = state
                 self.pending_action_source = action_source
                 self._pending_builder = command_builder
@@ -505,8 +622,9 @@ class V21ResearchRuntime:
                                                                      task_ids=source.task_ids))
                     commands=self._recompute_commands(source,trace.offsets)
                     trace=replace(trace,positions=commands.detach().clone())
-                self._physical(actual_q,trace.positions)
-                forecast = self.core.predict(source, trace, self.pending.query_offsets)
+                trace, forecast = self._admit_with_forecast(
+                    source, trace, actual_q, self.pending.query_offsets, stage='begin_execution'
+                )
                 if self.clock() >= actual_time.item()+forecast.query_offsets[0, 0].item():
                     raise RuntimeError("first readback deadline has passed")
                 if recompute:
@@ -551,9 +669,13 @@ class V21ResearchRuntime:
                             or (feedback_times[:,-1]>endpoint.time).any()):
                         raise ValueError('following feedback must preserve the nominal prefix and end at an actual later sample')
                     nominal_offsets=readback_times[:,1:]-readback_times[:,:1]
-                    nominal_prediction=self.core.predict(self.state,actual_trace,nominal_offsets).response.predicted_q_path
+                    nominal_prediction=self._predict(self.state,actual_trace,nominal_offsets).response.predicted_q_path
                     model_path,model_times=feedback_path,feedback_times
-                actual = self.core.complete(self.state, self.pending, actual_trace, model_path, model_times)
+                if self.dynamics == 'commands':
+                    actual = self.core.complete(self.state, self.pending, actual_trace, model_path, model_times,
+                                                commands_forecast=True)
+                else:
+                    actual = self.core.complete(self.state, self.pending, actual_trace, model_path, model_times)
                 # A later camera endpoint has its OWN measured q/time, not a
                 # renamed q5 sample. Actual q-path feedback retains its time.
                 self.state = self.core.observe(actual, endpoint.observation, endpoint.q, endpoint.time)
@@ -660,7 +782,7 @@ def load_runtime(root, task_text, *, device, physical_check, lease_check, arm_p_
     runtime.core.arm_setting = lewm_arm_setting(arm_p_coefficient, device=next(runtime.core.parameters()).device)
     runtime.core.live_pictures = True     # 17.167: a picture-memory LeWM's states keep their last N pictures per camera
     if runtime.core.picture_slots() and getattr(runtime.core.config, 'wrist_only', False):
-        # James 11/01 「雙視角雙視角」: the LeWMs learned to read both cameras; the wrist alone misleads them
+        # the LeWMs learned to read both cameras; the wrist alone misleads them
         raise ValueError('a picture-memory LeWM reads both cameras: this package keeps the wrist camera only')
     return runtime
 

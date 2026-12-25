@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """DINOv3 ViT-L/16 features of the 1.2M archive index's block endpoints (H0-H4, both camera slots), stored as 8-bit.
 
-James 2026-10-21: 「DINOv3 L，8 位 全部替换成这个」「先删掉，再生成，然后拷贝回来」「直接搞过去 然后pro6000d的cpu解码」.
-Rows, row order and pictures are those of the two DINOv2 stores the 1.2M training roots read (old: Codex's `reused`
+Rows, row order and pictures are those of the two DINOv2 stores the 1.2M training roots read (old: the `reused`
 blocks of the 320k parent; fresh: scripts/build_v21_fresh_endpoint_features.py; per partition sorted global frames), so
 a root's token sources (kind, source_row) address the new stores unchanged:
   - decode: fcpg.v21_cache_rebuild.episode_job, the recipe of both stores (recorded-time PTS decode, aspect letterbox
@@ -18,22 +17,22 @@ a root's token sources (kind, source_row) address the new stores unchanged:
     (fcpg/v21_lossless_features.py, zstd1, both decoded and compared before they leave) and meta-<first row>.npz
     (global frame ids, valid, reasons, capture times and q, video pts); invalid views are zero.
     Measured 10/21 on 24 fresh episodes: 302.6 KB per row (the DINOv2 store 302.6 KB), 1.6% mean relative error.
-Subcommands:
-  jobs          (.102)     one part's decode jobs in row order, dataset roots moved to --raw-prefix-to, and the DINOv2
+Subcommands (home: the machine with the feature store; server: the one with the videos):
+  jobs          (home)     one part's decode jobs in row order, dataset roots moved to --raw-prefix-to, and the DINOv2
                            store's identities and validity
-  extra-jobs    (.102)     17.68: jobs for the pictures of the recordings an extended half-second index added (no
+  extra-jobs    (home)     17.68: jobs for the pictures of the recordings an extended half-second index added (no
                            DINOv2 reference); encode them like the rest. --new-recordings-only (17.90): of an index
                            over an extended temporal pool, only the recordings the pool's extension added (those of the
                            earlier --extra list already have their store)
-  encode        (pro6000d) CPU decode workers -> DINOv3-L on the GPU -> blocks, as a tar stream on stdout (the .102
-                           side extracts it onto the HDD: pro6000d has no room for the store beside the videos) or into
+  encode        (server)   CPU decode workers -> DINOv3-L on the GPU -> blocks, as a tar stream on stdout (the home
+                           side extracts it onto the HDD: the server has no room for the store beside the videos) or into
                            a folder; a row range per partition (--resume-blocks / --stop-blocks, block counts) so
-                           several GPUs share a part; on .102 the fresh part can read the stage 1 RGB cache of the
+                           several GPUs share a part; at home the fresh part can read the stage 1 RGB cache of the
                            DINOv2 build instead of decoding (--rgb-cache: the same pictures, checked bit for bit)
-  resume-point  (.102)     consecutive complete blocks per partition of a received part
-  verify        (.102)     every block decodes, identities match the DINOv2 store, valid wherever it was valid; optional
+  resume-point  (home)     consecutive complete blocks per partition of a received part
+  verify        (home)     every block decodes, identities match the DINOv2 store, valid wherever it was valid; optional
                            spot check against DINOv3-L recomputed from the fresh RGB cache
-  check-dinov2  (.102)     decode a few episodes of a part and run DINOv2-S/14 as the store was made: bit-equal tokens
+  check-dinov2  (home)     decode a few episodes of a part and run DINOv2-S/14 as the store was made: bit-equal tokens
                            mean the decode gives the store's pictures
 Never deletes anything; never reads fish data."""
 import argparse
@@ -79,7 +78,7 @@ def dumps(value):
     return (json.dumps(value, indent=2, allow_nan=False) + '\n').encode()
 
 
-# ---------------------------------------------------------------- jobs (.102)
+# ---------------------------------------------------------------- jobs (home)
 
 def make_jobs(args):
     b = builder()
@@ -116,7 +115,7 @@ def make_jobs(args):
 
 
 def make_extra_jobs(args):
-    """17.68 (James 10/23 「那四部分尽量搞好」): decode jobs for the pictures of the recordings an extended half-second
+    """17.68: decode jobs for the pictures of the recordings an extended half-second
     index added with --extra (scripts/build_v21_halfsecond_index.py), per partition in global frame order, written as
     a 'fresh' part so that encode and the training roots builder read it as they read the first store. There is no
     DINOv2 store of these pictures: dinov2-view-valid.npy is all False, so encode compares nothing against it."""
@@ -162,10 +161,10 @@ def make_extra_jobs(args):
     print(json.dumps(counts), flush=True)
 
 
-# ---------------------------------------------------------------- encode (pro6000d)
+# ---------------------------------------------------------------- encode (server)
 
 class TarSink:
-    """Members of one tar stream (written only by the main thread); the .102 side runs tar -x on it."""
+    """Members of one tar stream (written only by the main thread); the home side runs tar -x on it."""
     def __init__(self, handle):
         self.handle = handle
         self.tar = tarfile.open(fileobj=handle, mode='w|', format=tarfile.PAX_FORMAT)
@@ -408,7 +407,7 @@ def encode(args):
         sink.close()
 
 
-# ---------------------------------------------------------------- resume-point / verify (.102)
+# ---------------------------------------------------------------- resume-point / verify (home)
 
 def block_starts(root):
     return sorted(int(p.name[6:15]) for p in root.glob('block-*.v21z'))
@@ -504,7 +503,7 @@ def spot_check(args, codec):
                 cosine_p01=float(np.percentile(cosines, 1)), cosine_min=float(cosines.min()))
 
 
-# ---------------------------------------------------------------- check-dinov2 (.102)
+# ---------------------------------------------------------------- check-dinov2 (home)
 
 def check_dinov2(args):
     import torch

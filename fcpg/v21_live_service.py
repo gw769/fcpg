@@ -42,6 +42,7 @@ from .v21_column_dino_transport import (
 )
 from .v21_gripper_check import empty_gripper_follow_check
 from .v21_assistance_state import AssistanceStateCoordinator
+from .model_files import WRIST_CALIBRATION, WRIST_METRIC_CALIBRATION
 from .v21_capped_trial import CappedTrial
 from .v21_bus_faults import BusFaultLog
 from .v21_runtime import EncodedEndpoint, PreExecutionStateChanged
@@ -52,12 +53,11 @@ from .v21_execution_geometry import (
     project_fk_m_toward_xyz, project_wrist_m_toward_pixel, fk_midpoint_m)
 
 TASK = 'Pick up the red fish toy and place it in the cardboard box'
-WRIST_REFERENCE = Path('/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/my_first_task_clean_v1_dual_camera_calibration/calibration_letterbox_v1.json')
-WRIST_CAMERA_REFERENCE = Path('/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/prod_v17_2_metric_calibration/metric-calibration.json')
+WRIST_REFERENCE, WRIST_CAMERA_REFERENCE = WRIST_CALIBRATION, WRIST_METRIC_CALIBRATION
 FISH_RELEASE_REFERENCE = Path(__file__).resolve().parents[1] / 'configs/v21_fish_release_reference.json'
 # The legacy V17.4 fixed fish-task HOME with the live open gripper. --home-state replaces it with a file whose
 # current_state gives all six joints (docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.9).
-LEGACY_HOME_STATE = Path('/home/james/feedback-corrected-grounding-v203/configs/prod_v17_7_legacy_v17_4_home.json')
+LEGACY_HOME_STATE = Path(__file__).resolve().parents[1] / 'configs/prod_v17_7_legacy_v17_4_home.json'
 LEGACY_HOME_GRIPPER = 31.340341567993164
 _BLOCK_IO_OBJECT_RELATIVE_UNSET = object()
 _OBJECT_RELATIVE_PROVENANCE_UNSET = object()
@@ -159,9 +159,8 @@ class V21LiveService:
         self.wrist_drop_zone = None if wrist_drop_zone is None else load_wrist_drop_zone(wrist_drop_zone)
         self.dinov2_forbidden = []
         if DINOV2_OFF:
-            # section 17.57 (James 10/22 「都用阿」): only DINOv3-L in this service; every learned part reads it
-            if (object_finder is None or object_finder.get('kind') != 'learned'
-                    or object_finder.get('box_model') is None):
+            # section 17.57: only DINOv3-L in this service; every learned part reads it
+            if object_finder is None or object_finder.get('kind') != 'learned':
                 raise ValueError('a V21_DINOV2=off service needs the learned finder and the learned box finder')
             from .v21_live_encoder import forbid_dinov2
             self.dinov2_forbidden = forbid_dinov2()
@@ -485,6 +484,10 @@ class V21LiveService:
                 if place_goal_camera is None:
                     raise ValueError('a model that reads the place goal needs its column camera (--place-goal-column-camera)')
                 from .v21_place_goal import LivePlaceGoal, goal_availability
+                from .v21_target_token import target_reference
+                if target_reference(self.root) is not None:
+                    raise ValueError('this model reads the second target layout (fcpg/v21_target_token.py), which the robot '
+                                     'service does not give yet: run it in the simulator (scripts/sim_trial.py)')
                 self.owner.place_goal = LivePlaceGoal.from_availability(place_goal_camera, goal_availability(self.root))
                 if self.object_finder is not None:
                     from .v21_object_finder import COLUMN_SOURCE
@@ -635,20 +638,20 @@ class V21LiveService:
 
     def _measure_head_targets(self,targets=None):
         """The fish head was found by the operator colour model (the colour head detector), which is gone from the
-        code (10/31, James 「不要的废弃代码 这种颜色函数删掉」): no head target any more."""
+        code (10/31): no head target any more."""
         self.head_targets = {}
         return {}
 
     def _install_object_finder(self, config):
         """The live object finder (training overhaul doc section 17.32, fcpg/v21_sam3_finder.py; section 17.34) that
-        gives the owner its object encoder; the operator colour model is gone from the code (10/31, James 「不要的废弃代码
-        这种颜色函数删掉」). config: kind ('sam3', or 'learned': the learned finder of section 17.34 on the exposure's own DINO tokens, no
-        SAM at inference; then model = its final.pt), socket, word (the task text's object word SAM 3 is asked for),
+        gives the owner its object encoder; the operator colour model is gone from the code (10/31). config: kind
+        ('sam3', or 'learned': the learned finder of section 17.34 on the exposure's own DINO tokens, no SAM at
+        inference; then model = its final.pt), socket, word (the task text's object word SAM 3 is asked for),
         anchor_score, hold_reference (the demonstrations' fish cue report, for a model that learned the outline cue of
         section 17.30); with 'learned', column_model (section 17.51: the learned column finder, a final.pt trained with
-        --column-pairs) gives the column fish of the grasp target, which a model that reads the place goal needs;
-        text (dict phrase, weights, bpe, repo; James 10/28) makes the wrist and column finders' reference from the task
-        text with DINOv3's text alignment (fcpg/v21_text_finder.py) instead of the fish reference in their files."""
+        --column-pairs) gives the column fish of the grasp target, which a model that reads the place goal needs; text
+        (dict phrase, weights, bpe, repo) makes the wrist and column finders' reference from the task text with
+        DINOv3's text alignment (fcpg/v21_text_finder.py) instead of the fish reference in their files."""
         from .v21_sam3_finder import FinderClient, Sam3ObjectRelativeEncoder, demo_hold_reference, object_prompts
         kind = str(config.get('kind', 'sam3'))
         if kind not in ('sam3', 'learned'):
@@ -659,12 +662,9 @@ class V21LiveService:
         reads_place = bool(getattr(model, 'place_relative', False))
         place_cues = bool((protocol.get('object_cues') or {}).get('place'))
         if not getattr(model, 'object_relative', False) or (
-                reads_place and not (kind == 'learned' and place_cues and config.get('box_model') is not None)):
+                reads_place and not (kind == 'learned' and place_cues)):
             raise ValueError('the finder gives the wrist object token; a model that also reads a place token is run '
                              'only with the learned box finder and the place cues of section 17.117 in its protocol')
-        if kind == 'learned' and getattr(model, 'place_goal', False) and config.get('column_model') is None:
-            raise ValueError('a model that reads the place goal needs the learned column finder (column_model, '
-                             'section 17.51)')
         if config.get('column_model') is not None and kind != 'learned':
             raise ValueError('the learned column finder comes with the learned finder')
         if config.get('box_model') is not None and kind != 'learned':
@@ -694,10 +694,56 @@ class V21LiveService:
             dino.minimum_score = float(TRACKER_MINIMUM_SCORE)
         column = box = None
         if kind == 'learned':
-            from .v21_object_finder import LearnedBoxFinder, LearnedObjectRelativeEncoder
+            from .v21_object_finder import (BOX_VIEWS, LearnedBoxFinder, LearnedColumnFinder,
+                                            LearnedObjectRelativeEncoder, load as load_finder, load_references)
             client, word = None, None
-            # James 10/28: the task text names the thing; DINOv3's text alignment makes the finders' reference from
-            # every exposure (fcpg/v21_text_finder.py) instead of the fish reference in their model files
+            dev = getattr(owner, 'device', 'cpu')
+            loaded_cache = {}
+
+            def load_once(path):
+                key = str(Path(path).expanduser().resolve())
+                if key not in loaded_cache:
+                    loaded_cache[key] = load_finder(path, dev)
+                return loaded_cache[key]
+
+            ref_bundle = ref_vecs = None
+            if config.get('references') is not None:
+                if config.get('text') is not None:
+                    raise ValueError('finder reference file cannot be combined with text finder')
+                ref_bundle = load_references(
+                    config['references'],
+                    require_geometry=bool(config.get('require_geometry', False)),
+                    require_closing_band=bool(config.get('require_closing_band', False)),
+                    require_wall_height=bool(config.get('require_wall_height', False)),
+                )
+                ref_vecs = ref_bundle['references']
+            self.task_geometry = None if ref_bundle is None else ref_bundle.get('task_geometry')
+            primary = load_once(config['model'])
+            primary_model, primary_blob = primary
+            if ref_bundle is not None and ref_bundle['encoder'] != primary_model.encoder:
+                raise ValueError(f"finder references encoder {ref_bundle['encoder']!r} != {primary_model.encoder!r}")
+            box_model_path = config.get('box_model')
+            if (box_model_path is None and primary_model.config.get('conditional')
+                    and (ref_vecs is not None
+                         or all(primary_blob.get(f'{v}_box_reference') is not None for v in BOX_VIEWS))):
+                box_model_path = config['model']
+            column_model_path = config.get('column_model')
+            if (column_model_path is None and primary_model.config.get('conditional')
+                    and (ref_vecs is not None or primary_blob.get('column_reference') is not None)):
+                column_model_path = config['model']
+            if box_model_path is not None and self.wrist_drop_zone is not None:
+                raise ValueError('the learned box finder (section 17.57) replaces the wrist drop-zone registration')
+            if DINOV2_OFF and box_model_path is None:
+                raise ValueError('a V21_DINOV2=off service needs the learned finder and the learned box finder')
+            if reads_place and box_model_path is None:
+                raise ValueError('the finder gives the wrist object token; a model that also reads a place token is '
+                                 'run only with the learned box finder and the place cues of section 17.117 in its '
+                                 'protocol')
+            if getattr(model, 'place_goal', False) and column_model_path is None:
+                raise ValueError('a model that reads the place goal needs the learned column finder (column_model, '
+                                 'section 17.51)')
+            # the task text may name the thing: DINOv3's text alignment then makes the finders' reference from every
+            # exposure (fcpg/v21_text_finder.py); without it the references of the two demonstrations run
             scorer, text = None, config.get('text')
             if text is not None:
                 from .v21_text_finder import TextScorer, TextWristEncoder, object_phrase
@@ -706,37 +752,81 @@ class V21LiveService:
                 phrase = str(text.get('phrase') or object_phrase(self.task))
                 if phrase not in str(self.task).lower():
                     raise ValueError(f'the text finder phrase {phrase!r} is not in the task text {self.task!r}')
-                scorer = TextScorer(phrase, weights=text['weights'], bpe=text['bpe'], repo=text['repo'],
-                                    device=getattr(owner, 'device', 'cpu'))
+                scorer = TextScorer(phrase, weights=text['weights'], bpe=text['bpe'], repo=text['repo'], device=dev)
                 word = scorer.phrase
-            if config.get('box_model') is not None:
-                box = LearnedBoxFinder(config['box_model'], device=getattr(owner, 'device', 'cpu'))
+            ref_thrs = None if ref_bundle is None else ref_bundle.get('presence_thresholds')
+            ref_rsns = None if ref_bundle is None else ref_bundle.get('presence_threshold_reasons')
+            # thresholds measured on the demonstrations belong to the finder they were measured with.
+            ref_finder_sha = (None if ref_bundle is None
+                              else (ref_bundle.get('presence_threshold_meta') or {}).get('finder_sha256'))
+            if ref_finder_sha is not None:
+                for used_as, used_path in (('model', config['model']), ('box_model', box_model_path),
+                                           ('column_model', column_model_path)):
+                    if used_path is None:
+                        continue
+                    used_sha = hashlib.sha256(Path(used_path).expanduser().read_bytes()).hexdigest()
+                    if used_sha != ref_finder_sha:
+                        raise ValueError(
+                            f'finder references {config["references"]!r} carry presence thresholds measured with '
+                            f'finder sha256 {ref_finder_sha}, but {used_as} {str(used_path)!r} is {used_sha}')
+            if box_model_path is not None:
+                box = LearnedBoxFinder(box_model_path, device=dev, references=ref_vecs,
+                                       loaded=load_once(box_model_path),
+                                       presence_thresholds=ref_thrs, presence_threshold_reasons=ref_rsns)
+                if ref_bundle is not None and box.encoder != ref_bundle['encoder']:
+                    raise ValueError(f"box finder encoder {box.encoder!r} != references {ref_bundle['encoder']!r}")
             # 11/03: the wrist finder's reference from the column picture of the same exposure (TextWristEncoder)
-            extra = {} if scorer is None else dict(
-                scorer=scorer, prefix_of=lambda: owner.last_model_prefix[0],
-                reference_of=lambda: (owner.last_model_prefix[1], exposure_tokens(owner, encoder.encoder)[1]))
+            if scorer is None:
+                extra = {} if ref_vecs is None else dict(
+                    reference=ref_vecs['fish_reference'],
+                    presence_threshold=None if ref_thrs is None else ref_thrs.get('fish_reference'),
+                    presence_threshold_reason=None if ref_rsns is None else ref_rsns.get('fish_reference'),
+                )
+            else:
+                extra = dict(
+                    scorer=scorer, prefix_of=lambda: owner.last_model_prefix[0],
+                    reference_of=lambda: (owner.last_model_prefix[1], exposure_tokens(owner, encoder.encoder)[1]))
             encoder = (LearnedObjectRelativeEncoder if scorer is None else TextWristEncoder)(
                 config['model'], self.wrist_reference, owner.kinematics, convention=convention, hold_px=hold,
                 tokens_of=lambda: exposure_tokens(owner, encoder.encoder)[0], score_source=score_source,
                 dino_tracker=dino if convention == 'jaw' and score_source is None else None,
-                device=getattr(owner, 'device', 'cpu'), place_finder=box if reads_place else None,
-                holding=self._holding_now if reads_place else None, **extra)
+                device=dev, place_finder=box if reads_place else None,
+                holding=self._holding_now if reads_place else None, loaded=primary, **extra)
             if encoder.encoder not in ('dinov2_vits14', ENCODER) or (DINOV2_OFF and encoder.encoder != ENCODER):
                 raise ValueError(f'the learned finder reads {encoder.encoder}; this service runs {ENCODER}'
                                  + (' only' if DINOV2_OFF else ''))
             described = dict(finder='learned' if scorer is None else 'learned+dinotxt', model=str(config['model']),
                              sam_used=False)
+            if ref_bundle is not None:
+                described.update(
+                    reference_file=ref_bundle['path'],
+                    reference_schema=ref_bundle['schema'],
+                    reference_sha256=hashlib.sha256(Path(ref_bundle['path']).read_bytes()).hexdigest(),
+                )
+                if ref_bundle.get('task_geometry') is not None:
+                    described['task_geometry'] = ref_bundle['task_geometry']
+                if ref_thrs is not None:
+                    described['presence_thresholds'] = dict(ref_thrs)
+                if ref_rsns is not None:
+                    described['presence_threshold_reasons'] = dict(ref_rsns)
             if scorer is not None:
                 described.update(text=scorer.describe())
-            if config.get('column_model') is not None:
-                from .v21_object_finder import LearnedColumnFinder
+            if column_model_path is not None:
+                col_loaded = load_once(column_model_path)
                 if scorer is None:
-                    column = LearnedColumnFinder(config['column_model'], device=getattr(owner, 'device', 'cpu'))
+                    column = LearnedColumnFinder(
+                        column_model_path, device=dev,
+                        reference=None if ref_vecs is None else ref_vecs['column_reference'],
+                        loaded=col_loaded,
+                        presence_threshold=None if ref_thrs is None else ref_thrs.get('column_reference'),
+                        presence_threshold_reason=None if ref_rsns is None else ref_rsns.get('column_reference'))
+                    if ref_bundle is not None and column.encoder != ref_bundle['encoder']:
+                        raise ValueError(f"column finder encoder {column.encoder!r} != references {ref_bundle['encoder']!r}")
                 else:
                     from .v21_text_finder import TextColumnFinder
-                    column = TextColumnFinder(config['column_model'], scorer=scorer,
+                    column = TextColumnFinder(column_model_path, scorer=scorer,
                                               prefix_of=lambda: owner.last_model_prefix[1],
-                                              device=getattr(owner, 'device', 'cpu'))
+                                              device=dev, loaded=col_loaded)
                 if column.encoder not in ('dinov2_vits14', ENCODER) or (DINOV2_OFF and column.encoder != ENCODER):
                     raise ValueError(f'the column finder reads {column.encoder}; this service runs {ENCODER}'
                                      + (' only' if DINOV2_OFF else ''))
@@ -1272,14 +1362,6 @@ class V21LiveService:
                 log=getattr(self,'_bus_faults',None)
                 if log is not None and (packet or isinstance(exc,ConnectionError)):
                     log.failed(exc,'idle readback',getattr(self.owner,'last_readback_diagnostic',None))
-                # #region agent log
-                try:
-                    import json as _json, time as _time
-                    with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log','a') as _f:
-                        _f.write(_json.dumps({'sessionId':'55ff20','runId':'post-fix','hypothesisId':'A','location':'v21_live_service.py:_monitor_q','message':'idle joint read failed','data':{'packet':packet,'consecutive':misses,'stopped':not packet or misses>=3,'error':f'{type(exc).__name__}: {text}'[:180]},'timestamp':int(_time.time()*1000)})+'\n')
-                except Exception:
-                    pass
-                # #endregion
                 with self.display_lock: self.error = f'readback: {exc}'
                 if packet and misses<3:
                     pass
@@ -1582,14 +1664,6 @@ class V21LiveService:
             if item['view'] == 'wrist':
                 wrist_dx = float(item['target'][0] - item['jaw'][0])
                 wrist_dy = float(item['target'][1] - item['jaw'][1])
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log', 'a') as _f:
-                _f.write(_json.dumps({'sessionId': '55ff20', 'hypothesisId': 'j1-side', 'runId': 'post-fix', 'location': 'v21_live_service.py:_image_anchored_lewm_cost', 'message': 'j1 follows wrist side', 'data': {'wrist_dx': None if wrist_dx is None else round(float(wrist_dx), 1), 'views': [item['view'] for item in used]}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-        except Exception:
-            pass
-        # #endregion
         if not parts:
             return None, 'current image F/G and fish are required to score LeWM'
         try:
@@ -3358,7 +3432,9 @@ class V21LiveService:
         if not cue['available']:
             cue['reason'] = 'unavailable'
             return cue
-        if cue['score'] < self.WRIST_R_MIN_SCORE:
+        min_score = (float(getattr(enc, 'presence_threshold', self.WRIST_R_MIN_SCORE))
+                     if record.get('source') == 'learned_dino_finder' else self.WRIST_R_MIN_SCORE)
+        if cue['score'] < min_score:
             cue['reason'] = 'low_score'
             return cue
         width, length = float(v[5]), float(v[4])
@@ -3732,20 +3808,6 @@ class V21LiveService:
                 self._grasp_hold_q6 = None
                 joined = torch.cat((state.q[0].to(full)[None], proposal[0]), 0)
                 j5_step = float((joined[1:, 4] - joined[:-1, 4]).abs().max())
-                # #region agent log
-                try:
-                    import json as _json, time as _time
-                    _rel = getattr(state, 'object_relative', None)
-                    _rel_l = None if _rel is None else [round(float(x), 4) for x in _rel.detach().float().cpu().reshape(-1)[:8]]
-                    _cmd = full[0, :15].detach().float().cpu()
-                    _q = state.q[0].detach().float().cpu()
-                    _prev = torch.cat((_q[None], _cmd[:-1]), 0)
-                    _d = (_cmd - _prev).mean(0)
-                    with open('/home/james/feedback-corrected-grounding/.cursor/debug-666150.log', 'a') as _f:
-                        _f.write(_json.dumps({'sessionId': '666150', 'hypothesisId': 'A', 'location': 'v21_live_service.py:actor40', 'message': 'actor 15-step vs fish dx', 'data': {'dx': None if _rel_l is None else _rel_l[2], 'dy': None if _rel_l is None else _rel_l[3], 'available': None if _rel_l is None else _rel_l[0], 'mean_delta': [round(float(x), 3) for x in _d], 'j5_step_max': j5_step, 'execute_steps': None if self._horizon40_note is None else self._horizon40_note.get('execute_steps'), 'q': [round(float(x), 2) for x in _q]}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-                except Exception:
-                    pass
-                # #endregion
         else:
             if self.lewm_cem_objective == 'wrist_distance_alignment':
                 raise ValueError('distance/alignment CEM requires the native40 checkpoint')
@@ -3898,15 +3960,6 @@ class V21LiveService:
                 rt.core.lewm, state, proposal, dt, rt.physical_check,
                 objective=self.lewm_cem_objective, visual_task_cost=visual_task,
                 single_axis_stall=False, limit_step=False, **cem_kwargs)
-            # #region agent log
-            try:
-                import json as _json, time as _time
-                _gap = (selected - proposal).detach().float().abs().mean().item()
-                with open('/home/james/feedback-corrected-grounding/.cursor/debug-666150.log', 'a') as _f:
-                    _f.write(_json.dumps({'sessionId': '666150', 'hypothesisId': 'C', 'location': 'v21_live_service.py:cem', 'message': 'cem rewrote the actor prefix', 'data': {'mean_abs_gap': round(float(_gap), 4), 'selected0': [round(float(x), 2) for x in selected[0, 0].detach().float().cpu()], 'proposal0': [round(float(x), 2) for x in proposal[0, 0].detach().float().cpu()]}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-            except Exception:
-                pass
-            # #endregion
             self.lewm_cem_record = dict(record, visual_goal=visual_task is not None,
                 column_dino_fg_transport_installed=visual_task is not None)
             if self._horizon40_note is not None:
@@ -4661,20 +4714,12 @@ class V21LiveService:
                             _wrist_p_restore=False
                             try:
                                 if self.lewm_cem:
-                                    # region agent log
                                     _bus=self.owner.io.follower.bus
                                     with self.owner.bus_lock:
                                         _p_before=int(_bus.read('P_Coefficient','elbow_flex',normalize=False,num_retry=4))
                                         _bus.write('P_Coefficient','elbow_flex',32,normalize=False,num_retry=0)
                                         _p_set=int(_bus.read('P_Coefficient','elbow_flex',normalize=False,num_retry=4))
                                     _elbow_p_restore=True
-                                    try:
-                                        import json as _json, time as _time
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','runId':'post-fix','hypothesisId':'K','location':'v21_live_service.py:execute','message':'elbow P32 for this chunk','data':{'before':_p_before,'written':_p_set},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception:
-                                        pass
-                                    # endregion
                                     if _p_set!=32:
                                         raise RuntimeError('elbow P32 write did not read back')
                                     _wrist_names=('wrist_flex','wrist_roll')
@@ -4685,14 +4730,6 @@ class V21LiveService:
                                             _wrist_before[_name]=int(_bus.read('P_Coefficient',_name,normalize=False,num_retry=4))
                                             _bus.write('P_Coefficient',_name,32,normalize=False,num_retry=0)
                                             _wrist_set[_name]=int(_bus.read('P_Coefficient',_name,normalize=False,num_retry=4))
-                                    # region agent log
-                                    try:
-                                        import json as _json, time as _time
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','runId':'post-fix','hypothesisId':'M','location':'v21_live_service.py:execute','message':'wrist P32 for this chunk','data':{'before':_wrist_before,'written':_wrist_set},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception:
-                                        pass
-                                    # endregion
                                     if any(value!=32 for value in _wrist_set.values()):
                                         raise RuntimeError('wrist P32 write did not read back')
                                 self.owner.bridge.extra_position_commands = getattr(self, '_horizon40_extension', None)
@@ -4712,22 +4749,6 @@ class V21LiveService:
                                             _bus.write('P_Coefficient','elbow_flex',16,normalize=False,num_retry=0)
                                             _p_restored=int(_bus.read('P_Coefficient','elbow_flex',normalize=False,num_retry=4))
                                             _restored['elbow_flex']=_p_restored
-                                    # region agent log
-                                    try:
-                                        import json as _json, time as _time
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','runId':'post-fix','hypothesisId':'K','location':'v21_live_service.py:execute','message':'elbow P restored','data':{'restored':_p_restored},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception:
-                                        pass
-                                    # endregion
-                                    # region agent log
-                                    try:
-                                        import json as _json, time as _time
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','runId':'post-fix','hypothesisId':'M','location':'v21_live_service.py:execute','message':'gain restored','data':{'restored':_restored},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception:
-                                        pass
-                                    # endregion
                                     if _elbow_p_restore and _p_restored!=16:
                                         raise RuntimeError('elbow P16 restoration did not read back')
                                     if _wrist_p_restore and any(_restored.get(_name)!=16 for _name in ('wrist_flex','wrist_roll')):
@@ -4756,32 +4777,6 @@ class V21LiveService:
                                         result['actual_cem_response_diagnostic'] = deepcopy(diagnostic)
                                     result['lewm_cem'] = deepcopy(self.lewm_cem_record)
                                     _keep = short_window_keeps_actual_response(result, exc)
-                                    # region agent log
-                                    try:
-                                        import json as _json, time as _time
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'D','location':'v21_live_service.py:execute','message':'response gate','data':{'keep_short_window':_keep,'budget_s':(result.get('normal_follow') or {}).get('budget_s'),'completed':result.get('completed'),'returned':result.get('policy_commands_returned'),'blocked':(diagnostic or {}).get('blocked_joint_indices'),'commanded_peak':(diagnostic or {}).get('commanded_peak_delta'),'achieved':(diagnostic or {}).get('achieved_directional_motion'),'minimum_motion':(diagnostic or {}).get('minimum_motion')},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception:
-                                        pass
-                                    # endregion
-                                    # region agent log
-                                    try:
-                                        import json as _json, time as _time
-                                        from .v21_hardware_state import read_map as _read_map
-                                        with self.owner.bus_lock:
-                                            _goal = _read_map(self.owner.io.follower.bus, 'Goal_Position')
-                                            _present = _read_map(self.owner.io.follower.bus, 'Present_Position')
-                                            _moving = _read_map(self.owner.io.follower.bus, 'Moving')
-                                        with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                            _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'H','location':'v21_live_service.py:execute','message':'elbow registers after follow','data':{'elbow_goal_raw':_goal.get('elbow_flex'),'elbow_present_raw':_present.get('elbow_flex'),'elbow_moving':_moving.get('elbow_flex'),'raw_error':None if _goal.get('elbow_flex') is None or _present.get('elbow_flex') is None else int(_goal['elbow_flex'])-int(_present['elbow_flex'])},'timestamp':int(_time.time()*1000)})+'\n')
-                                    except Exception as _exc:
-                                        try:
-                                            import json as _json, time as _time
-                                            with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                                                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'H','location':'v21_live_service.py:execute','message':'elbow register read failed','data':{'error':f'{type(_exc).__name__}: {_exc}'},'timestamp':int(_time.time()*1000)})+'\n')
-                                        except Exception:
-                                            pass
-                                    # endregion
                                     if not _keep:
                                         raise
                                     result['short_window_actual_response_retained'] = True
@@ -4984,14 +4979,6 @@ class V21LiveService:
         self.last_execution = None
         self.last_attempt = None
         self.execution_history = []
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log', 'a') as _f:
-                _f.write(_json.dumps({'sessionId': '55ff20', 'hypothesisId': 'home-clear', 'location': 'v21_live_service.py:_clear_recent_readback', 'message': 'cleared recent readback on home', 'data': {'last_execution': self.last_execution is None, 'history': len(self.execution_history)}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-        except Exception:
-            pass
-        # #endregion
         self._refresh_status()
 
     def _home_target(self):

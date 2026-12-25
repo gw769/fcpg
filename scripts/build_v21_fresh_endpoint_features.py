@@ -2,8 +2,7 @@
 """Extract the 1.2M archive index's block-endpoint pictures (H0-H4, both camera slots) that the old 320k cache does
 not have, with the old cache's exact recipe, into the lossless block format of the reused part.
 
-James 2026-10-13: "你搞吧" - store only block endpoints (as the old 320k cache), both views ("柱子也要", "双视角"),
-compute once (A100 for DINO), never at training time; "CPU解码完 缓存一下 ... 然后直接给咱们的A100".
+Store only block endpoints (as the old 320k cache), both views; compute once (A100 for DINO), never at training time.
 
 Recipe = scripts/rebuild_v21_dino_cache.py (the old cache): fcpg.v21_cache_rebuild.episode_job (recorded-time PTS
 decode, aspect letterbox 224 cv2 INTER_AREA, original camera masks, placeholder check), the same view order
@@ -18,7 +17,7 @@ Three ways to run (same output format; a later mode resumes what an earlier one 
                      metadata straight to D; nothing large passes through the main process
   --rgb-cache D      stage 2: read stage 1's episodes in order, DINO on the GPU in large batches, encode blocks in
                      threads, write the features to --output
-Usage on .102 (repo root): python scripts/build_v21_fresh_endpoint_features.py --index <1.2M index> --reference-endpoints
+Usage (repo root): python scripts/build_v21_fresh_endpoint_features.py --index <1.2M index> --reference-endpoints
        <old 320k endpoint root> --repository <frozen-dinov2> --weights <dinov2_vits14_pretrain.pth> --output <feature dir>
        [--decode-rgb-to <rgb dir> | --rgb-cache <rgb dir>] [--workers 20] [--encoders 8] [--resume]"""
 import argparse

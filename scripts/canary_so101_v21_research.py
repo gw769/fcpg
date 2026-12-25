@@ -133,10 +133,10 @@ def attach_camera_startup_diagnostic(error: BaseException, *, io=None,
 
 def clearance_gate(kinematics, floor_mm=None, plan_mm=None):
     """The V17.7 table gate of a trial. floor_mm=None: the established -6.0 mm for planned paths and read-backs. A
-    number (at least -10.0 mm): planned paths, read-backs and the physical floor all at that value (James 10/16, -8.0:
+    number (at least -10.0 mm): planned paths, read-backs and the physical floor all at that value (10/16, -8.0:
     the jaws resting on the table read -6.4 to -6.7 mm; audit doc section 14.12). plan_mm (with floor_mm): planned paths
     at least plan_mm instead; read-backs and the physical floor stay at floor_mm, and the gate's own monotonic recovery
-    governs a source between the two (training overhaul doc section 17.91, James 10/24: near the table the arm ends 5-8 mm
+    governs a source between the two (training overhaul doc section 17.91: near the table the arm ends 5-8 mm
     under its commands, so commands at the floor sank through it)."""
     if floor_mm is None:
         if plan_mm is not None:
@@ -323,14 +323,14 @@ class TrialOwner:
         self.last_proposed_camera_condition = None
         # the object cue's encoder (a model with config.object_relative) is installed by the service
         # (V21LiveService._install_object_finder: the learned finder or SAM 3); the operator colour encoder that stood
-        # here is gone from the code (10/31, James 「不要的废弃代码 这种颜色函数删掉」)
+        # here is gone from the code (10/31)
         if (self.runtime.text_ids == 1).any():
             raise ValueError("trial instruction has untrained vocabulary; use the recorded task wording")
         if not open_hardware:
             return
         # V21_DINOV2=off (section 17.57): a service that only computes the model's own DINOv3-L tokens
-        self.dino = None if DINOV2_OFF else load_frozen_dinov2('/home/james/.cache/torch/hub/facebookresearch_dinov2_main',
-            '/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth', device=self.device)
+        self.dino = None if DINOV2_OFF else load_frozen_dinov2(
+            established.DEFAULT_DINO_REPOSITORY, established.DEFAULT_DINO_WEIGHTS, device=self.device)
         # a DINOv3-L model reads its own encoder's tokens beside the DINOv2 ones (fcpg/v21_live_encoder.py, 17.55)
         self.model_tokens = None if ENCODER == 'dinov2_vits14' else ModelTokens(self.device, dinov2=self.dino)
         try:

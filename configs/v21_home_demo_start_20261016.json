@@ -1,7 +1,7 @@
 {
- "description": "Fish-task HOME matching the start of the four task demonstrations (my_first_task_clean_v1, frame 0 of each episode): median of the demo starts for shoulder lift, elbow flex, wrist flex and the gripper; shoulder pan and wrist roll kept from the legacy V17.4 HOME (pan 0; the demos started at pan 0-11 and roll -50..-56, one at -99). The legacy HOME had the wrist flex 12 units lower and the jaws open at 31 instead of 13-16. James 2026-10-16 ok; docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.9.",
+ "description": "Fish-task HOME matching the start of the four task demonstrations (my_first_task_clean_v1, frame 0 of each episode): median of the demo starts for shoulder lift, elbow flex, wrist flex and the gripper; shoulder pan and wrist roll kept from the legacy V17.4 HOME (pan 0; the demos started at pan 0-11 and roll -50..-56, one at -99). The legacy HOME had the wrist flex 12 units lower and the jaws open at 31 instead of 13-16. docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.9.",
  "position_unit": "lerobot_calibrated_normalized_position",
- "source": "/home/james/so101-vda-disk/v21-lewm-train-20261012/roots/prod_v18_1_tip_free/source/fish-column/states.npy (episodes 0-3, first frame)",
+ "source": "~/so101-vda-disk/v21-lewm-train-20261012/roots/prod_v18_1_tip_free/source/fish-column/states.npy (episodes 0-3, first frame)",
  "demo_starts": [
   [
    10.8382,

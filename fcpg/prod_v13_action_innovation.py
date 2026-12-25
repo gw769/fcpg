@@ -272,7 +272,7 @@ def _portable_parameter_contract(contract: Any) -> dict[str, Any]:
     """Remove only the machine-local actor path from an immutable contract.
 
     The actor bytes are already bound by the top-level SHA and the remaining
-    actor-reference fields.  Requiring the pro6000D absolute path on the V100
+    actor-reference fields.  Requiring the training server's absolute path on the robot machine
     made an otherwise byte-identical artifact impossible to load locally.
     """
 

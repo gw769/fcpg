@@ -1,5 +1,4 @@
-"""SAM 3.1 labels of the Archive pictures for the LeWM (11/01, section 17.163; James 「訓練的時候用sam3分割的，為什麼沒有加
-attention的懲罰呢」「254萬張圖片 每張圖片對應的關節角度都別搞錯了，要輸入模型的」).
+"""SAM 3.1 labels of the Archive pictures for the LeWM (11/01, section 17.163).
 
 The table (scripts/build_v21_sam_label_table.py) is laid out like the DINOv3-L cache it labels: per Archive partition
 (temporal-train, temporal-dev), in the cache's row order and its view order, coverage [rows, 2 views, 2 kinds (object,

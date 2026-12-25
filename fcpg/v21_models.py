@@ -142,14 +142,6 @@ class V21LeWM(_PositionModule):
             padding[empty, 0] = False
         for layer in self.vision_layers:
             tokens = layer(tokens, padding=padding)
-        # #region agent log
-        try:
-            import json as _json, time as _time
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-666150.log', 'a') as _f:
-                _f.write(_json.dumps({'sessionId': '666150', 'hypothesisId': 'V', 'location': 'v21_models.py:_vision_tokens', 'message': 'vision tokens kept', 'data': {'shape': list(tokens.shape), 'dim': int(tokens.shape[-1]), 'pooled': False}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-        except Exception:
-            pass
-        # #endregion
         return tokens, padding
 
     def forward(self, q_position, trace, history, query_offsets, *, patches=None, patch_valid=None,
@@ -356,7 +348,7 @@ class V21Actor(_PositionModule):
             nn.init.zeros_(self.place_goal[2].weight); nn.init.zeros_(self.place_goal[2].bias)
         if vocabulary_size < 4:
             raise ValueError("vocabulary must include four reserved tokens")
-        # James 11/02 「fcpg和actor 不要处理了文字了 没用 它看不懂的」: False = no task-word tokens in the context (the
+        # False = no task-word tokens in the context (the
         # object finder still reads the task text); True builds exactly the earlier modules
         if type(text_tokens) is not bool:
             raise ValueError('text_tokens is an explicit boolean')

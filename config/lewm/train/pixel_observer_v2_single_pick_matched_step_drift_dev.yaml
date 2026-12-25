@@ -1,8 +1,8 @@
 schema_version: 1
 seed: 7168
 target_mode: single_measurement_baseline
-base_checkpoint: /home/james/feedback-corrected-grounding/outputs/lewm_grounded/pixel_observer_base_online_sig002_seed3072/lewm_grounded_latest.pt
-output_dir: /home/james/feedback-corrected-grounding/outputs/lewm_pixel_observer_v2/single_pick_matched_step_drift_seed7168
+base_checkpoint: outputs/lewm_grounded/pixel_observer_base_online_sig002_seed3072/lewm_grounded_latest.pt
+output_dir: outputs/lewm_pixel_observer_v2/single_pick_matched_step_drift_seed7168
 
 data:
   history_size: 3
@@ -16,13 +16,13 @@ data:
     seed: 9168
   sources:
     - name: paired_step_translation4_pick
-      path: /home/james/feedback-corrected-grounding/data/lewm_pixel_observer_v2/development/paired_step_translation4_seed7601.npz
+      path: data/lewm_pixel_observer_v2/development/paired_step_translation4_seed7601.npz
       task_names: [pick-place-v3]
-      correction_cache_a: /home/james/feedback-corrected-grounding/data/grounding_cache/lewm_pixel_observer_v2/development/independent/paired_step_translation4_seed7601_pick_seed1
+      correction_cache_a: data/grounding_cache/lewm_pixel_observer_v2/development/independent/paired_step_translation4_seed7601_pick_seed1
     - name: corner_linear_drift_translation2_4_pick
-      path: /home/james/feedback-corrected-grounding/data/lewm_pixel_observer_v2/development/corner_linear_drift_translation2_4_4tasks20eps_seed7711.npz
+      path: data/lewm_pixel_observer_v2/development/corner_linear_drift_translation2_4_4tasks20eps_seed7711.npz
       task_names: [pick-place-v3]
-      correction_cache_a: /home/james/feedback-corrected-grounding/data/grounding_cache/lewm_pixel_observer_v2/development/independent/corner_linear_drift_translation2_4_4tasks20eps_seed7711_pick_seed1
+      correction_cache_a: data/grounding_cache/lewm_pixel_observer_v2/development/independent/corner_linear_drift_translation2_4_4tasks20eps_seed7711_pick_seed1
 
 loader:
   batch_size: 128

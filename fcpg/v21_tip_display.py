@@ -12,6 +12,7 @@ import torch
 
 from .prod_v20_3_2 import V2032Config, validate_v2032_metadata
 from .prod_v20_3_2_observer import V2032PairObserver
+from .model_files import MODELS
 from .prod_v20_3_geometry import V203FittedMechanicalProjection
 from .robot_kinematic_graph import DifferentiableRobotKinematics, so101_robot_spec
 from .so101_camera_calibration import ProjectionFit, predict_projection
@@ -19,7 +20,7 @@ from .v21_column_tip_visual import (SOURCE as COLUMN_TIP_SOURCE, locate_column_j
     CENTER_MAHALANOBIS_SQ_LIMIT, RELATIVE_MAHALANOBIS_SQ_LIMIT)
 from .v21_column_pose_prior import ColumnPosePrior
 
-DEFAULT_LEGACY_ROOT = Path('/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/prod_v20_3_2_dual_view_feedback_rerun')
+DEFAULT_LEGACY_ROOT = MODELS / 'tip-display'
 WRIST_TIP_SOURCE = 'wrist-fk-projection'
 TIP_SOURCE_BY_VIEW = dict(wrist=WRIST_TIP_SOURCE, column=COLUMN_TIP_SOURCE)
 COLUMN_IDENTITY_MIN_ABS_ALIGNMENT = 0.80

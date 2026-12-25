@@ -101,18 +101,9 @@ def test_live_builder_sends_near_object_reference_through_cem(monkeypatch):
 
 
 def test_small_plan_dispatch_sends_only_five_commands(service, monkeypatch):
-    import builtins
-    import io
     import threading
     from fcpg.v21_hardware_bridge import V21TransactionBridge
     from fcpg import v21_lewm_cem
-
-    original_open = builtins.open
-    def isolated_open(path, *args, **kwargs):
-        if str(path).endswith('/.cursor/debug-75d952.log'):
-            return io.StringIO()
-        return original_open(path, *args, **kwargs)
-    monkeypatch.setattr(builtins, 'open', isolated_open)
 
     service.lewm_cem = True
     service.replan_on_execute = False

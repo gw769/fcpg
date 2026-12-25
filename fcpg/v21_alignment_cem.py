@@ -28,7 +28,7 @@ Two things here are choices of this implementation, not of the paper:
   blocks too while the jaws are open (the fish), as the paper does; the box keeps the skip. On the robot the
   Actor's own approach turned too little and came down beside the fish in trials 5-7, and the geometric
   response got the direction of the fish's image shift right on big moves too (median cosine 0.9);
-- closing the gripper is admitted only when the forecast alignment (after CLOSE_CHECK commands) is within
+- closing the gripper is admitted only when the measured-pose alignment (at q) is within
   close_tolerance_px (2026-10-11: the Actor closed with the fish 30-120 px beside the jaws). After max_deferrals
   refusals in a row the close goes through, so a trial cannot stall on it.
 Nothing is planned when the object (below) is not seen either.
@@ -39,13 +39,7 @@ drop zone's role prototype from its column registration, or with its wrist-view 
 (fcpg/v21_target_tracker.py; training overhaul doc section 17.6), and put in the fish token's layout against the same
 jaw midpoint. The box is aligned exactly like the fish (same response, same bounds, same
 refining role); nothing is searched while the Actor is still closing the jaws, so the arm is left to it until the grip
-is made, and no close is deferred for the box. The gripper stays the Actor's. align_box=False (training overhaul doc
-section 17.116, 10/27 trial 14) leaves the whole carry to the Actor: the geometry puts every object on the table plane,
-the box's rim is about 7 cm above it, and on trial 14 each box correction moved the box about twice as far as forecast
-(pan swung 8 units left and right every block for 13 blocks) while right after the lift it pulled lift, elbow and wrist
-flex back by the most it may; the fish fell beside the box. Off (trial 15), the Actor carried the fish beside the box's
-wall about 3 cm above the table and let go there. box_height_m (James 10/27: the box is 12 cm tall) aligns the box on
-the plane of its rim instead of the table's: the same geometry, one measured number.
+is made, and no close is deferred for the box. The gripper stays the Actor's.
 
 Admission: a selection the service's physical gate would refuse is replaced by the admissible candidate nearest the
 Actor's proposal (offsets inside MAX_OFFSET, smallest first), else by holding the arm where it is (10/16 pure-system
@@ -53,7 +47,7 @@ trials 2 and 3: the Actor's own commands pressed the jaws into the table and the
 
 A trial that has had the fish between shut jaws records released_over_box at the first block that starts with the
 jaws open again, the fish no longer between them and the box in the wrist picture; fcpg/v21_capped_trial.py ends the
-trial there (James 10/16: home once the task is done). It is the planner's report, not a verified success. On the
+trial there (home once the task is done). It is the planner's report, not a verified success. On the
 eleven 10/16 control trials (analysis/v21/done_check_replay.py) it fires in the three that put the fish in the box, at
 the block the Actor let go, and in none of the others (the same blocks with the wrist-view registration, training
 overhaul doc section 17.6). The column picture cannot tell instead: its drop-zone support
@@ -63,16 +57,16 @@ open with the box in the wrist picture), until the next grasp: on 10/27 trial 24
 straight down into the box and still lay between the open jaws in the wrist picture (14.5 of the 15 px), the picture
 rule never fired, and the Actor shut the jaws on the fish below and lifted the arm to 25 cm until the budget ran out.
 
-The gripper rule (GripLatch, adapter option grip_latch; training overhaul doc section 17.45; James 10/20: "j6可以hack"):
+The gripper rule (GripLatch, adapter option grip_latch; training overhaul doc section 17.45):
 the one hand-written control here, on joint 6 only. In 4 of the 7 17.37 trials the Actor's jaw command crept open
 right after the grasp while lifting and the fish slipped; in the 2 successes it stayed at the read-back until the box.
 From the grasp the jaws are held a little below the read-back (never opening) until the Actor asks for open jaws with
 the box in the wrist picture, or nothing is held any more.
 
-The 10/15 column-camera approach and the 10/16 carry to the box were removed after audit 14.13 ("这是需要做的是具身
-智能，不是hardcode"; section 14.14): host geometry with hand-set heights and paths that drove the arm instead of
-refining the Actor. ColumnCamera and load_column_camera stayed for the analysis scripts. Since 10/27 (section 17.118;
-James 「不应该column+wrist都联合判断马？」) the adapter's box_solid_camera measures the box itself from the column picture:
+The 10/15 column-camera approach and the 10/16 carry to the box were removed after audit 14.13
+(section 14.14): host geometry with hand-set heights and paths that drove the arm instead of refining the Actor.
+ColumnCamera and load_column_camera stayed for the analysis scripts. Since 10/27 (section 17.118) the adapter's
+box_solid_camera measures the box itself from the column picture:
 a cuboid on the table fitted to the learned box finder's cells (fit_box_solid: where it stands, how big, how tall; no
 hand-set height), once at a trial's first block; with the jaws shut the search then ranks candidates by the forecast
 jaws' horizontal distance from the solid's centre (JawTable, forward kinematics, mm), within the same MAX_OFFSET of the
@@ -88,9 +82,12 @@ selection executes. Dispatch re-bases like fcpg/v21_c4_service.py: the Actor at 
 arm offset already chosen for this block (refused when the plan is older than DISPATCH_MAX_AGE_S).
 """
 import json
+import math
 import time
-from dataclasses import dataclass, replace
+from copy import copy
+from dataclasses import dataclass
 from pathlib import Path
+from scripts.serve_so101_prod_v17_7 import PATH_INTERPOLATION_STEP_POSITION, is_stationary_block
 
 import numpy as np
 import torch
@@ -99,54 +96,33 @@ MODES = ('shadow', 'control')
 SOURCES = dict(shadow='v21_actor_align_shadow', control='v21_lewm_align_cem')
 RECORD_KEY = 'alignment_cem'
 # what forecasts the arm for every candidate: the system LeWM, or (the ablation of the review's question "what does the
-# LeWM itself add", James 10/28 「全部改好」) the arm reaching every command exactly, as a planner without a world model
+# LeWM itself add") the arm reaching every command exactly, as a planner without a world model
 # assumes; everything else in the search stays the same
 DYNAMICS = dict(lewm='the system LeWM (fcpg/v21_full_patch_lewm.py)',
                 commands='none: the arm reaches every command exactly (ablation of the LeWM)')
 POPULATION, ELITES, ITERATIONS = 32, 8, 3      # the paper's live CEM configuration
+ADMISSION_SAMPLES = 32                         # nearest-admissible safety repair budget, independent of CEM POPULATION
 PREFIX = 5                                     # commands dispatched before the next picture; this state is scored.
                                                # Was 3 until 10/26: the service runs all five commands of a block
                                                # (--no-replan-on-execute) and takes the next picture after it, so
                                                # scoring the third command's state (60% of the ramped offset)
                                                # under-predicted the picture's shift 2.4-2.8 times and the arm swung
                                                # left and right (training overhaul doc section 17.109)
-CLOSE_CHECK = 3                                # the close gate still asks the alignment after three commands (as before
-                                               # 10/26): the Actor's close runs during the block, not at its end
 ARM = 5
 SEARCH_JOINTS = (0, 1, 2, 3)                   # pan, lift, elbow, wrist flex; wrist roll and the gripper stay the Actor's
-MAX_OFFSET = np.asarray((8., 4., 4., 3.))      # largest departure from the Actor's last command of the block (units)
-FAR_SCALE = 2.                                 # 11/03: while the column fish leads jaws further than NEAR_FISH_MM from
-                                               # it, the search may depart this many times as far (the Actor, which does
-                                               # not steer by the fish, took the arm elsewhere and the search sat at
-                                               # MAX_OFFSET in 98 of 114 such blocks of the rollc/rolld trials)
-# align_roll (11/03, James 「它现在不会转J6阿。全部版本阿」: the jaws shut along a fish lying across them; the two
+MAX_OFFSET = np.asarray((8., 4., 4., 3.))      # wrist/box non-law pixel search & _admit repair only (units)
+# align_roll (11/03: the jaws shut along a fish lying across them; the two
 # demonstrations never turn the wrist, so neither the Actor nor a search of four joints does): while the jaws are open
 # and aimed at the fish, the search also turns the wrist roll, and a candidate costs, besides the offset, how far the
-# fish's ends are from lying across the forecast jaw line, along the arc they turn on (half the fish's length times the
-# angle; for a small one, how far the fish reaches along the jaw line; a cost of the reach itself hardly changes near a
-# fish lying along the jaws, and the search turned either way there in a replay of 11/03's trials). Both lie on
-# the table in the column camera's base frame: the fish's axis from the column picture, which shows the whole fish
-# (James 「wrist 和 external都要看吧？」; the wrist picture near the fish sees it foreshortened and cut, and read a fish
-# lying across the jaws as lying along them: 11/03 trials 1-5, robot-20261103/roll-angles-trials-20261103.txt), the jaw
-# line by forward kinematics (at the robot's carried grasps of 10/31-11/02 it lay 75-88 degrees to that axis in 6 of 9,
-# robot-20261103/check_column_axis_20261103.py)
+# fish's ends are from lying across the forecast jaw line, along the arc they turn on (mm, 1:1 with table-plane aim).
 ROLL = 4                                       # the wrist roll (1.69 degrees of the jaw line per unit, the robot's
                                                # calibration)
-MAX_ROLL_OFFSET = 20.                          # largest roll departure from the Actor's last command of the block
-ORIENT_WEIGHT = 3.                             # cost per unit of that arc (in the cost's units: wrist px at the fish's
-                                               # depth, or mm with the column leading). Replay of 11/03's 92 plans
-                                               # (robot-20261103/replay_roll_20261103.py): at 1 the search turned the
-                                               # wrong way in 7 and turned 76% of the first-order turn; at 3 in none,
-                                               # 91%, the fish 6 px further from the jaw centre after the block
-ORIENT_TOLERANCE_PX = 20.                      # a close at the fish also waits while the arc is longer
-ELONGATED = 1.4                                # the fish's axis counts only for an outline this much longer than wide
-MAX_FISH_MM = 120.                             # ... and at most this long on the table (the fish measures 55-114 mm at
-                                               # 16 trial starts; 178 and 250 mm outlines took in more than the fish)
-FISH_LENGTH_AGREE = .25                        # a later outline replaces the axis only when its length on the table is
-                                               # within this share of the trial's first: with the arm near the fish the
-                                               # outlines measured 34-50 mm (part hidden) or 110-245 mm (more taken in),
-                                               # their axes up to 88 degrees off; the whole fish, pushed or not, 62-91 mm
-                                               # (robot-20261103/column-axis-steps-20261103.txt, trial 1)
+MAX_ROLL_OFFSET = 20.                          # largest roll departure from the Actor's last command of the block (the
+                                               # adapter option max_roll_offset sets another)
+# The column outline is a valid axis iff its table length agrees with the demonstrated object_length_mm within
+# +-FISH_LENGTH_AGREE (both sides). Its position stays usable up to 1.25 * L.
+FISH_LENGTH_AGREE = .25                        # dimensionless ratio: column outline is a valid axis when table length
+                                               # lies in [(1 - FISH_LENGTH_AGREE), (1 + FISH_LENGTH_AGREE)] * object_length_mm
 DROPPED_ABOVE_MM = 40.                         # 11/04 (sam31hb trial 1): a hold the grip latch finds empty with the jaws
                                                # this far above the table dropped the fish off the table: the kept whole
                                                # fish (its place and its length) is forgotten and the next outline sets
@@ -160,26 +136,22 @@ OPEN_GRIP = 15.                                # jaws count as open from this re
                                                # half-shuts to 18-20 on its last approach, so the alignment and its close
                                                # check were off and it closed with the fish 30 px off-centre, audit 14.12)
 CLOSE_STEP = 3.                                # the proposal closes when its last gripper command is this far below it
-SQUEEZE = 3.                                   # GripLatch: held this far below the read-back (demonstrations 0 and 3
-                                               # hold 4.9 and 5.2 below it; 17.37's Actor about 0; 5 that followed the
-                                               # read-back down squeezed the fish out on 10/20 trial 1)
-SQUEEZE_LIMIT = 4.                             # GripLatch: the hold never goes more than this below the grasp read-back
-EMPTY_GRIP = 4.                                # GripLatch: a grasp needs at least this read-back (shut on each other: 1.3)
-CLOSED_GRIP = 2.                               # GripLatch: a read-back below this: the jaws met, nothing held
-LOST_PLANS = 2                                 # GripLatch: plans in a row without the fish between the jaws: nothing held
+SQUEEZE = 3.                                   # GripLatch legacy v1..v4 fallback only (v5 reads grasp_hold_squeeze_units)
+# GripLatch locks grasp_reading once settled and holds the demonstrated grasp_hold_squeeze_units below it.
+KEPT_APART = .5                                # GripLatch: settled reading kept at least this far above the
+                                               # reference command (last_sent before hold; latch.command while holding)
+CLOSED_GRIP = 2.                               # GripLatch: hardware jaw-met floor (robot jaws touch at 1.3 u; KEPT_APART at
+                                               # cmd=0 does not exclude 1.3 u): below this nothing is held
+LOST_PLANS = 2                                 # GripLatch: plans in a row not kept apart by KEPT_APART: nothing held
 RELEASE_OPEN = 30.                             # GripLatch: a release opens at least this far (HOME opens to about 31)
-RELEASE_HIGH_MM = 80.                          # GripLatch without a measured box solid: over the box the jaws let go
-                                               # only this low (jaw clearance above the table); demonstration 0 let go
-                                               # at 34 mm inside the ~70 mm box, HLwb at 125-145 mm, and on 10/26 trial
-                                               # 12 the fish missed the box. With the solid (section 17.120) the jaws let
-                                               # go over its footprint at any height
+# No container height is typed in here: without a measured container the release rule is inactive.
 RELEASE_DEFERRALS = 6                          # GripLatch: after this many held-back releases in one hold it lets go
 WRIST_BOX_SIDE_PX = 40.                        # section 17.148 (10/31 trial 2: let go 19 mm inside a box solid
                                                # measured from the corner the column picture shows, the fish fell
                                                # beside the box): a release is held back while the wrist picture shows
                                                # the box reaching less than this to either side of the hold point
                                                # along x (today's 12 releases into the box: >= 78 px; the miss: 11)
-NEAR_FISH_MM = 100.                            # 11/03: the column camera's fish leads the open jaws until they are
+NEAR_FISH_MM = 100.                            # TASK-SPECIFIC (no v3 geometry field yet; 2 demos could give jaw-to-object XY when wrist first sees whole object): column leads open jaws until within this
                                                # within this of it on the table, even when the wrist reports a fish:
                                                # in rollb trials 2-5 the wrist finder reported one in every picture
                                                # (the table, a monitor, a red bottle cap) with the column fish 150-480 mm
@@ -187,7 +159,7 @@ NEAR_FISH_MM = 100.                            # 11/03: the column camera's fish
                                                # saw it from 165 mm (robot-20261103/wrist-vs-column-rollb-20261103.txt)
 NEAR_BOX_MM = 30.                              # section 17.148: within this of the measured box solid's footprint a
                                                # wrist picture that shows the box to one side leads the jaws instead
-MIN_GAIN_PX = 2.                               # a candidate replaces the proposal only when it is this much better
+BETWEEN_PX = 15.                               # non-latch wrist-image check only (released_over_box fallback)
 RANKED_CHECKS = 8                              # physical admission is asked for at most this many candidates, best first.
                                                # 10/26 (section 17.109) the whole ranking was tried: in replays it found
                                                # only ~3 px more at the table, and on the robot its picks beyond the
@@ -199,37 +171,214 @@ GEOMETRIC_NAMES = ('focal_px', 'principal_x_px', 'principal_y_px', 'mount_rotvec
                    'mount_x_m', 'mount_y_m', 'mount_z_m', 'table_z_m', 'jaw_midpoint_x_px', 'jaw_midpoint_y_px')
 FD_STEP = 1.                                   # joint units for the central differences of the geometric response
 COLUMN_SCHEMA = 'v21-column-self-calibration-v1'
-FISH_HALF_HEIGHT_M = .015                      # the fish centre above the table (ColumnCamera.fish_point, fish_on_table)
+# The object's height above the table is the demonstrations' (object_grasp_height_m, task_geometry).
 ARM_JOINT_NAMES = ('shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll')
-BOX_SOLID_LOW = np.asarray((.10, -.10, -np.pi / 2, .08, .08, .02))   # section 17.118: where the box solid is searched:
+BOX_SOLID_LOW = np.asarray((.0, -.10, -np.pi / 2, .08, .08, .02))    # section 17.118:
 BOX_SOLID_HIGH = np.asarray((.60, .50, np.pi / 2, .45, .45, .30))    # centre x, y, turn, length, width, height (m, rad)
 BOX_SOLID_POPULATION, BOX_SOLID_ELITES, BOX_SOLID_ROUNDS, BOX_SOLID_RESTARTS = 64, 8, 40, 3
-HEIGHT_SLACK_MM = 2.                           # section 17.118 b: aiming over the box solid, a candidate whose jaws
-                                               # end lower than the Actor's own forecast by more than this is never
-                                               # chosen (trial 18: the horizontal aim alone pressed the lift down)
-SAG_WEIGHT = 10.                               # section 17.120 (James 「狠狠惩罚这种」): carrying, each mm the forecast
+SAG_WEIGHT = 10.                               # section 17.120: carrying, each mm the forecast
                                                # jaws end below the Actor's own last command of the block costs this
                                                # much (mm of aim). The arm sags under the fish (trial 21: 5-10 mm a
                                                # block, 59 mm over the carry) and the system LeWM forecasts it (median
                                                # error 2.3 mm), so the search also lifts the commands until the arm
                                                # itself ends where the Actor commanded; how high stays the Actor's
 SAG_SLACK_MM = 1.
-CLOSE_HIGH_MM = 15.                            # section 17.140 (17.138's robot trials; James 「彻底改好」, the CEM is
-                                               # the designed part: 「CEM本来就是设计好的 要人工规则吧」): a close at
-                                               # the fish is admitted only while the jaws' forecast height above the
-                                               # table at the close check is at most this. The closes that held the
-                                               # fish began 4-11 mm up, two empty ones 22-24 mm (p16-1, p16-5)
-GRASP_MM = 8.                                  # section 17.140: while the Actor closes at the fish, the search lowers
-                                               # the jaws towards this height (the middle of the closes that held it)
-GRASP_LOW_MM = 4.                              # section 17.140 b: ... and not below this (the lowest close that held
-                                               # the fish began at 4 mm; the 17.140 replay chose 1.9 mm once)
-DESCEND_WEIGHT = 5.                            # section 17.140: each mm the forecast jaws are above GRASP_MM (or below
-                                               # GRASP_LOW_MM) at the close check costs this much (px of aim) while
-                                               # the Actor closes at the fish
+# The heights to close at are the demonstrations' closing band [closing_band_low_mm, closing_band_high_mm]
+# (the finder reference file's task_geometry).
+STEP_SUPPORT_SCHEMA = 'v21-plane-law-step-support-v1'
+STEP_SUPPORT_PATH = Path(__file__).resolve().with_name('plane-law-step-support-v1.json')
+PLANE_LAW_REACH_MM = 100.0                     # task-space trust region (mm): the planned blocks' envelope (p99 end-point
+                                               # departure = 98 mm over 3,751 planned blocks, max 122); limits
+                                               # ||[dx, dy[, rise]]||_2 from Actor's block end, direction kept
+PLANE_LAW_STOP_MM = 0.01                       # bounded exact-FK solver stopping tolerance (mm)
+PLANE_LAW_MAX_ITERS = 30                       # bounded exact-FK solver outer LM iteration cap
 BOX_SOLID_UNSEEN = .05                         # the fit's tie-break: cells of the box's floor beyond the picture (its
                                                # edges cut the box; how far it goes past them is not seen) count this
                                                # much each, against the finder's cell count: the smallest floor the
                                                # picture allows wins; the height stays the walls' the picture shows
+
+
+def load_step_support(path=None):
+    """Load and validate the LeWM real-data per-block joint step support JSON (missing or malformed -> hard error)."""
+    src = STEP_SUPPORT_PATH if path is None else Path(path)
+    if not src.is_file():
+        raise FileNotFoundError(f'missing plane-law step support file: {src}')
+    try:
+        data = json.loads(src.read_text())
+    except Exception as exc:
+        raise ValueError(f'malformed plane-law step support JSON {src}: {exc}') from exc
+    if not isinstance(data, dict) or data.get('schema') != STEP_SUPPORT_SCHEMA:
+        raise ValueError(f'{src}: expected schema {STEP_SUPPORT_SCHEMA!r}')
+    if data.get('joint_names') != list(ARM_JOINT_NAMES):
+        raise ValueError(f'{src}: joint_names must match {list(ARM_JOINT_NAMES)!r}')
+    r_j = data.get('r_j')
+    if not isinstance(r_j, list) or len(r_j) != ARM:
+        raise ValueError(f'{src}: r_j must be a list of {ARM} positive numbers')
+    arr = np.asarray(r_j, np.float64)
+    if arr.shape != (ARM,) or not np.isfinite(arr).all() or not np.all(arr > 0.):
+        raise ValueError(f'{src}: r_j values must be finite and strictly positive')
+    prov = data.get('provenance')
+    if not isinstance(prov, dict):
+        raise ValueError(f'{src}: missing provenance object')
+    for key in ('chains', 'blocks', 'episodes'):
+        val = prov.get(key)
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+            raise ValueError(f'{src}: provenance.{key} must be a positive int')
+    if prov.get('boundary_crossings') != 0 or prov.get('nonfinite_blocks') != 0:
+        raise ValueError(f'{src}: provenance reports boundary_crossings or nonfinite_blocks')
+    if prov.get('exam_1400_rows_used') != 0:
+        raise ValueError(f'{src}: provenance must report exam_1400_rows_used == 0')
+    return data
+
+
+STEP_SUPPORT = load_step_support()
+STEP_SUPPORT_R_J = np.asarray(STEP_SUPPORT['r_j'], np.float64)
+STEP_SUPPORT_R_J.setflags(write=False)
+
+
+def _validate_planner_task_geometry(task_geometry, *, require=False, require_wall_height=False):
+    """Validate task_geometry required by the planner (from v3/v4 finder reference file)."""
+    if task_geometry is None:
+        if require or require_wall_height:
+            want = 'v4' if require_wall_height else 'v3/v4'
+            raise ValueError(f'missing task_geometry: simulation path requires a {want} finder reference file')
+        return None
+    if not isinstance(task_geometry, dict):
+        raise ValueError(f'task_geometry must be a dict, got {type(task_geometry).__name__}')
+    req = ('object_length_mm', 'grasp_jaw_gap_mm')
+    if require or ('closing_band_low_mm' in task_geometry) or ('closing_band_high_mm' in task_geometry):
+        req = req + ('closing_band_low_mm', 'closing_band_high_mm')
+    if require_wall_height:
+        req = req + ('container_wall_height_mm',)
+    out = dict(task_geometry)
+    for key in req:
+        if key not in task_geometry:
+            raise ValueError(f'task_geometry missing required field {key!r}')
+        val = float(task_geometry[key])
+        if not np.isfinite(val):
+            raise ValueError(f'task_geometry field {key!r} must be finite, got {val}')
+        if key in ('object_length_mm', 'grasp_jaw_gap_mm', 'container_wall_height_mm') and val <= 0.:
+            raise ValueError(f'task_geometry field {key!r} must be > 0, got {val}')
+        out[key] = val
+    if 'container_wall_height_mm' in task_geometry and 'container_wall_height_mm' not in req:
+        wh = float(task_geometry['container_wall_height_mm'])
+        if not np.isfinite(wh) or wh <= 0.:
+            raise ValueError(f"task_geometry field 'container_wall_height_mm' must be finite > 0, got {wh}")
+        out['container_wall_height_mm'] = wh
+    for opt_pos in ('grasp_jaw_mid_clearance_mm', 'grasp_hold_squeeze_units'):
+        if opt_pos in task_geometry and task_geometry[opt_pos] is not None:
+            v = float(task_geometry[opt_pos])
+            if not np.isfinite(v) or v <= 0.:
+                raise ValueError(f'task_geometry field {opt_pos!r} must be finite > 0, got {v}')
+            out[opt_pos] = v
+    if 'grasp_pitch_rad' in task_geometry and task_geometry['grasp_pitch_rad'] is not None:
+        pr = float(task_geometry['grasp_pitch_rad'])
+        if not np.isfinite(pr) or abs(pr) > math.pi + 1e-6:
+            raise ValueError(f"task_geometry field 'grasp_pitch_rad' must be finite in [-pi, pi], got {pr}")
+        out['grasp_pitch_rad'] = pr
+    if 'closing_band_height_frame' in task_geometry and task_geometry['closing_band_height_frame'] is not None:
+        hf = str(task_geometry['closing_band_height_frame'])
+        if hf not in ('jaw_midpoint', 'lowest_anchor'):
+            raise ValueError(f"task_geometry closing_band_height_frame must be 'jaw_midpoint' or 'lowest_anchor', got {hf!r}")
+        out['closing_band_height_frame'] = hf
+    if 'closing_band_low_mm' in out and out['closing_band_low_mm'] > out['closing_band_high_mm']:
+        raise ValueError(
+            f"task_geometry closing_band_low_mm ({out['closing_band_low_mm']}) > "
+            f"closing_band_high_mm ({out['closing_band_high_mm']})"
+        )
+    return out
+
+
+def object_grasp_height_m(task_geometry):
+    """The demonstrated object height above table (m) read from v5 task_geometry
+    (grasp_jaw_mid_clearance_mm / 1000). On old v1..v4 refs lacking v5 grasp-point geometry,
+    preserves legacy 15 mm projection height with recorded reason."""
+    if (isinstance(task_geometry, dict)
+            and task_geometry.get('closing_band_height_frame') == 'jaw_midpoint'
+            and task_geometry.get('grasp_jaw_mid_clearance_mm') is not None):
+        val = float(task_geometry['grasp_jaw_mid_clearance_mm'])
+        if np.isfinite(val) and val > 0.:
+            return val / 1000., 'task_geometry.grasp_jaw_mid_clearance_mm'
+    return 0.015, 'legacy_ref_no_v5_grasp_height'
+
+
+def gripper_encoder_resolution(camera=None, *, kinematics=None):
+    """One tick of the gripper encoder in [0, 100] units (100 / tick span): the span of the robot's calibration when the
+    camera file names one, else 4096 * (hi - lo) / (2 * pi) of the kinematics model's gripper range."""
+    cal_span = None if camera is None else getattr(camera, 'gripper_cal_span_ticks', None)
+    if cal_span is not None and np.isfinite(float(cal_span)) and float(cal_span) > 0.:
+        return 100. / float(cal_span), 'robot_calibration_gripper_ticks'
+    kin = kinematics if kinematics is not None else getattr(camera, 'kinematics', None)
+    ranges = None if kin is None else getattr(kin, 'all_joint_ranges', None)
+    if ranges is not None and len(ranges) >= 6:
+        lo_r, hi_r = float(ranges[5][0]), float(ranges[5][1])
+        span = 4096. * (hi_r - lo_r) / (2. * math.pi)
+        if np.isfinite(span) and span > 0.:
+            return 100. / span, 'kinematics_gripper_range_ticks'
+    return None, 'encoder_resolution_unavailable'
+
+
+def _solve_box_qp_4d(H, g, a, b):
+    """Exact primal active-set solver for min_{a <= p <= b} 0.5 p^T H p + g^T p, H 4x4 SPD, a <= 0 <= b."""
+    p = np.zeros(4, dtype=np.float64)
+    act = [0, 0, 0, 0]
+    for j in range(4):
+        if b[j] - a[j] <= 1e-13:
+            act[j] = 2
+    for _ in range(16):
+        free = [j for j in range(4) if act[j] == 0]
+        p_sub = p.copy()
+        if free:
+            grad = H @ p + g
+            if len(free) == 1:
+                j0 = free[0]
+                p_sub[j0] = p[j0] - grad[j0] / H[j0, j0]
+            else:
+                H_ff = H[np.ix_(free, free)]
+                rhs = -grad[free]
+                try:
+                    d_f = np.linalg.solve(H_ff, rhs)
+                except np.linalg.LinAlgError:
+                    d_f = np.linalg.lstsq(H_ff, rhs, rcond=None)[0]
+                for idx_k, j in enumerate(free):
+                    p_sub[j] = p[j] + d_f[idx_k]
+        alpha = 1.0
+        blk_j = -1
+        blk_side = 0
+        for j in free:
+            dj = p_sub[j] - p[j]
+            if dj > 1e-14 and p_sub[j] > b[j] + 1e-12:
+                step = max(0.0, (b[j] - p[j]) / dj)
+                if step < alpha:
+                    alpha = step
+                    blk_j = j
+                    blk_side = 1
+            elif dj < -1e-14 and p_sub[j] < a[j] - 1e-12:
+                step = max(0.0, (a[j] - p[j]) / dj)
+                if step < alpha:
+                    alpha = step
+                    blk_j = j
+                    blk_side = -1
+        if blk_j < 0:
+            p = np.clip(p_sub, a, b)
+            mu = H @ p + g
+            worst_viol = 1e-11
+            rel_j = -1
+            for j in range(4):
+                if act[j] == -1 and -mu[j] > worst_viol:
+                    worst_viol = -mu[j]
+                    rel_j = j
+                elif act[j] == 1 and mu[j] > worst_viol:
+                    worst_viol = mu[j]
+                    rel_j = j
+            if rel_j < 0:
+                return p
+            act[rel_j] = 0
+        else:
+            p = np.clip(p + alpha * (p_sub - p), a, b)
+            p[blk_j] = b[blk_j] if blk_side == 1 else a[blk_j]
+            act[blk_j] = blk_side
+    return np.clip(p, a, b)
 
 
 @dataclass(frozen=True)
@@ -271,12 +420,13 @@ def fit_response(joint_change, offset_change_px):
     return np.linalg.lstsq(joint_change, offset_change_px, rcond=None)[0].T
 
 
-def fish_on_table(camera, record):
-    """align_roll: the fish on the table from a column finder record (fcpg/v21_object_finder.LearnedColumnFinder: centre
-    cog_px, axis_px, length_px and width_px in letterbox224 pixels): its outline's two ends, the centre +- half its
-    length along its axis, placed at the fish's half height by the column camera -> dict(centre [2], direction [2]
-    (unit), length_m), base frame; None when unseen, too round for an axis (ELONGATED), off the table or longer than
-    MAX_FISH_MM."""
+def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, height_m=None):
+    """align_roll & _column_fish_point: the object on the table from a column finder record
+    (fcpg/v21_object_finder.LearnedColumnFinder: centre cog_px, axis_px, length_px and width_px in letterbox224
+    pixels): its outline's two ends, the centre +- half its length along its axis, placed at height_m (demonstrated
+    object grasp height above table) by the column camera -> dict(centre [2], point [3], direction [2] (unit),
+    length_m, source='column'), base frame; None when unseen, missing/non-positive extent, off the table, shorter
+    than min_length_m, or longer than max_length_m."""
     if not record or not record.get('visible'):
         return None
     try:
@@ -286,19 +436,118 @@ def fish_on_table(camera, record):
     except (KeyError, TypeError, ValueError):
         return None
     if (not np.isfinite(centre).all() or not np.isfinite(axis).all() or not np.linalg.norm(axis) > 1e-9
-            or not length >= ELONGATED * max(width, 1e-6)):
+            or not (np.isfinite(length) and length > 0. and np.isfinite(width) and width >= 0.)):
         return None
-    half = .5 * length * axis / np.linalg.norm(axis)
-    ends = [camera.point_on_plane(centre - half, FISH_HALF_HEIGHT_M),
-            camera.point_on_plane(centre + half, FISH_HALF_HEIGHT_M)]
+    h_m = object_grasp_height_m(None)[0] if height_m is None else float(height_m)
+    unit_axis = axis / np.linalg.norm(axis)
+    half = .5 * length * unit_axis
+    ends = [camera.point_on_plane(centre - half, h_m),
+            camera.point_on_plane(centre + half, h_m)]
     if any(end is None or not np.isfinite(end).all() for end in ends):
         return None
     along = (ends[1] - ends[0])[:2]
     span = float(np.linalg.norm(along))
-    if not 0. < span <= MAX_FISH_MM / 1000.:
+    if (not span > 0. or (min_length_m is not None and span < float(min_length_m))
+            or (max_length_m is not None and span > float(max_length_m))):
         return None
-    return dict(centre=.5 * (ends[0] + ends[1])[:2], point=.5 * (ends[0] + ends[1]), direction=along / span,
-                length_m=span)
+    perp = np.array((-unit_axis[1], unit_axis[0]), np.float64)
+    half_w = .5 * max(width, 0.) * perp
+    sides = ([camera.point_on_plane(centre - half_w, h_m),
+              camera.point_on_plane(centre + half_w, h_m)] if width > 0. else [])
+    width_m = (float(np.linalg.norm((sides[1] - sides[0])[:2]))
+               if len(sides) == 2 and all(s is not None and np.isfinite(s).all() for s in sides) else None)
+    out = dict(centre=.5 * (ends[0] + ends[1])[:2], point=.5 * (ends[0] + ends[1]), direction=along / span,
+               length_m=span, source='column')
+    if width_m is not None and width_m > 0.:
+        out['width_m'] = width_m
+    return out
+
+
+def wrist_fish_on_table(camera, q, record, *, plane_z=None, wrist_camera=None, response=None,
+                        min_length_m=None, max_length_m=None, max_distance_m=None, col_point=None):
+    """The object's axis on the table from the wrist finder's record (LearnedObjectRelativeEncoder.last_record: cog_px,
+    theta_image, length_px, width_px, presence, cells) cast onto plane_z (the demonstrated grasp height) by the wrist
+    camera's calibration (wrist_camera) or, without one, by the fitted GeometricResponse. Valid when presence >=
+    record.get('presence_threshold', FOUND), cells >= MIN_CELLS, the jaws are within max_distance_m of the object on the
+    table (NEAR_FISH_MM; both col_point, when known, and the cast point) and the table length lies in (min_length_m,
+    max_length_m]
+    (min_length_m = grasp_jaw_gap_mm so a stub shorter than the object's own width cannot define its long axis)."""
+    from .v21_object_finder import FOUND, MIN_CELLS
+    if not isinstance(record, dict) or not record.get('available', True):
+        return None
+    presence = record.get('presence')
+    pres_thresh = float(record.get('presence_threshold', FOUND))
+    if presence is not None and (not np.isfinite(float(presence)) or float(presence) < pres_thresh):
+        return None
+    cells = record.get('cells')
+    if cells is not None and int(cells) < MIN_CELLS:
+        return None
+    try:
+        q = np.asarray(q, np.float64).reshape(6)
+        centre = np.asarray(record['cog_px'], np.float64).reshape(2)
+        theta = float(record['theta_image'])
+        length = float(record['length_px'])
+        width = float(record.get('width_px', 0.))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (not np.isfinite(q).all() or not np.isfinite(centre).all() or not np.isfinite(theta)
+            or not (np.isfinite(length) and length > 0. and np.isfinite(width) and width >= 0.)):
+        return None
+    if plane_z is None:
+        if camera is None or not hasattr(camera, 'table_z'):
+            return None
+        plane_z = float(camera.table_z) + object_grasp_height_m(None)[0]
+    if wrist_camera is not None:
+        def _cast_px(px):
+            return wrist_camera.cast(q, px, plane_z)
+    elif isinstance(response, GeometricResponse):
+        def _cast_px(px):
+            return response.cast_pixel(q, px, plane_z=plane_z)
+    else:
+        return None
+    jaw_xy = None
+    if max_distance_m is not None:
+        if camera is None:
+            return None
+        try:
+            jaw = np.asarray(camera.jaw(q[None]), np.float64).reshape(-1)[:2]
+        except Exception:
+            return None
+        if not np.isfinite(jaw).all():
+            return None
+        jaw_xy = jaw
+        if col_point is not None:
+            cp = np.asarray(col_point, np.float64).reshape(-1)[:2]
+            if np.isfinite(cp).all() and float(np.linalg.norm(cp - jaw_xy)) > float(max_distance_m):
+                return None
+    unit_axis = np.array((math.cos(theta), math.sin(theta)), np.float64)
+    half = .5 * length * unit_axis
+    ends = [_cast_px(centre - half), _cast_px(centre + half)]
+    if any(end is None or not np.isfinite(end).all() for end in ends):
+        return None
+    along = (ends[1] - ends[0])[:2]
+    span = float(np.linalg.norm(along))
+    point = .5 * (ends[0] + ends[1])
+    if not (np.isfinite(span) and span > 1e-6 and np.isfinite(point).all()):
+        return None
+    if max_distance_m is not None and float(np.linalg.norm(point[:2] - jaw_xy)) > float(max_distance_m):
+        return None
+    if max_length_m is not None and span > float(max_length_m):
+        return None
+    perp = np.array((-unit_axis[1], unit_axis[0]), np.float64)
+    half_w = .5 * width * perp
+    sides = ([_cast_px(centre - half_w), _cast_px(centre + half_w)] if width > 0. else [])
+    width_m = (float(np.linalg.norm((sides[1] - sides[0])[:2]))
+               if len(sides) == 2 and all(s is not None and np.isfinite(s).all() for s in sides) else None)
+    if min_length_m is not None:
+        if span <= float(min_length_m):
+            return None
+    elif width_m is not None and span <= width_m:
+        return None
+    out = dict(centre=point[:2], point=point, direction=along / span, length_m=span, source='wrist')
+    if width_m is not None and width_m > 0.:
+        out['width_m'] = width_m
+    return out
 
 
 def arc_from_across(fish, jaw_lines):
@@ -395,14 +644,29 @@ class GeometricResponse:
         except ValueError:
             return None
 
-    def table_scale(self, q, offset_px):
-        """align_roll: wrist pixels per metre on the table at the fish offset_px from the jaw midpoint at q (as local()
-        places it): the focal length over its depth in the camera; None where its ray misses the table in front."""
+    def table_point(self, q, offset_px, plane_z=None):
+        """Cast wrist fish offset_px from the jaw midpoint at pose q onto plane_z (default theta[9]) ->
+        (point_m [3], mm_per_px), or (None, None) when the ray misses the plane in front of the camera."""
         q = np.asarray(q, np.float64)
         pixel = (np.asarray(offset_px, np.float64) + self.theta[10:12]
                  + (0. if self.jaw is None else np.asarray(self.jaw(q), np.float64)))
-        _, depth = _cast(self.theta, self.kinematics.forward_gripper_poses(q[None]), pixel.reshape(1, 2))
-        return float(self.theta[0] / depth[0]) if np.isfinite(depth[0]) and depth[0] > 1e-3 else None
+        theta = self.theta if plane_z is None else np.r_[self.theta[:9], float(plane_z), self.theta[10:12]]
+        point, depth = _cast(theta, self.kinematics.forward_gripper_poses(q[None]), pixel.reshape(1, 2))
+        if not (np.isfinite(point[0]).all() and np.isfinite(depth[0]) and depth[0] > 1e-3):
+            return None, None
+        return point[0], float(depth[0] * 1000. / self.theta[0])
+
+    def cast_pixel(self, q, pixel, plane_z=None):
+        """Cast a letterbox224 wrist pixel at pose q onto plane_z (default theta[9]) -> point_m [3] or None."""
+        q = np.asarray(q, np.float64)
+        px = np.asarray(pixel, np.float64).reshape(1, 2)
+        if not np.isfinite(px).all():
+            return None
+        theta = self.theta if plane_z is None else np.r_[self.theta[:9], float(plane_z), self.theta[10:12]]
+        point, depth = _cast(theta, self.kinematics.forward_gripper_poses(q[None]), px)
+        if not (np.isfinite(point[0]).all() and np.isfinite(depth[0]) and depth[0] > 1e-3):
+            return None
+        return point[0]
 
 
 def calibrated_jaw_midpoint(wrist_reference, kinematics):
@@ -431,7 +695,8 @@ class ColumnCamera:
     [n, 3, 3] (jaw midpoint first); to_model_units: [n, 6] measured positions -> the positions forward_anchors expects
     (the joint conversion the camera was fitted with). to_hinges (align_roll's jaw line, with a kinematics that has
     forward_anchors_qpos): [n, 6] measured positions -> MuJoCo hinge positions by the same conversion, not clipped to
-    the model's joint ranges."""
+    the model's joint ranges. unclipped_jaw: the jaw midpoint by to_hinges as well. The robot's wrist turns further than
+    the official model's ranges; clipped to them, the jaws were placed up to 28 mm from where they were."""
     params: np.ndarray
     working_size: tuple
     raw_size: tuple
@@ -441,6 +706,8 @@ class ColumnCamera:
     source: str = ''
     conversion: str = ''
     to_hinges: object = None
+    gripper_cal_span_ticks: float = None
+    unclipped_jaw: bool = False
 
     def __post_init__(self):
         params = np.asarray(self.params, np.float64)
@@ -451,9 +718,10 @@ class ColumnCamera:
         object.__setattr__(self, 'rotation', rotation)
         object.__setattr__(self, 'center', -rotation.T @ params[3:6])
 
-    def fish_point(self, pixel_lb224):
-        """Letterbox224 column pixel of the fish -> its centre on the table, base frame [3]; None when the ray misses."""
-        return self.point_on_plane(pixel_lb224, FISH_HALF_HEIGHT_M)
+    def fish_point(self, pixel_lb224, height_m=None):
+        """Letterbox224 column pixel of the object -> its centre on the table at height_m, base frame [3]; None on miss."""
+        h_m = object_grasp_height_m(None)[0] if height_m is None else float(height_m)
+        return self.point_on_plane(pixel_lb224, h_m)
 
     def point_on_plane(self, pixel_lb224, height_m):
         """Letterbox224 column pixel -> where its ray meets the plane height_m above the table, base frame [3]; None
@@ -487,6 +755,8 @@ class ColumnCamera:
     def jaw(self, states):
         """[n, 6] measured positions -> jaw midpoints (between the fingertips) [n, 3], base frame."""
         states = np.asarray(states, np.float64).reshape(-1, 6)
+        if self.unclipped_jaw and self.to_hinges is not None:
+            return np.asarray(self.kinematics.forward_anchors_qpos(self.to_hinges(states)), np.float64)[:, 0]
         if self.to_model_units is not None:
             states = self.to_model_units(states)
         return np.asarray(self.kinematics.forward_anchors(states), np.float64)[:, 0]
@@ -507,14 +777,257 @@ class ColumnCamera:
         size = np.linalg.norm(line, axis=1, keepdims=True)
         return np.where(size > 1e-3, line / np.maximum(size, 1e-12), np.nan)
 
+    def jaw_gap_mm(self, q):
+        """Open tip-to-tip jaw separation (mm) at state q [6], from SO-101 forward kinematics."""
+        states = np.asarray(q, np.float64).reshape(-1, 6)
+        if self.to_hinges is not None:
+            anchors = np.asarray(self.kinematics.forward_anchors_qpos(self.to_hinges(states)), np.float64)
+        else:
+            if self.to_model_units is not None:
+                states = self.to_model_units(states)
+            anchors = np.asarray(self.kinematics.forward_anchors(states), np.float64)
+        gap = np.linalg.norm(anchors[:, 1] - anchors[:, 2], axis=1) * 1000.
+        return float(gap[0]) if len(gap) == 1 else gap
 
-def load_column_camera(path):
+    def jaw_length_mm(self):
+        """Moving jaw finger length (mm) from pivot to distal tip in the loaded kinematics model."""
+        tip = getattr(self.kinematics, 'moving_tip_local', None)
+        return float(np.linalg.norm(tip) * 1000.) if tip is not None else 85.
+
+    def jaw_pad_width_mm(self):
+        """Distal jaw pad width across the closing plane (mm), from the loaded SO-101 moving_jaw mesh."""
+        cached = getattr(self.kinematics, '_jaw_pad_width_mm', None)
+        if cached is not None:
+            return float(cached)
+        kin = self.kinematics
+        model = getattr(kin, 'model', None)
+        if model is not None and hasattr(kin, '_mujoco') and hasattr(kin, 'gripperframe_site_id'):
+            mj = kin._mujoco
+            mid = mj.mj_name2id(model, mj.mjtObj.mjOBJ_MESH, 'moving_jaw_so101_v1')
+            if mid >= 0:
+                with kin._forward_lock:
+                    d = mj.MjData(model)
+                    mj.mj_forward(model, d)
+                    r_site = np.asarray(d.site_xmat[kin.gripperframe_site_id], np.float64).reshape(3, 3)
+                    p_site = np.asarray(d.site_xpos[kin.gripperframe_site_id], np.float64)
+                    gids = np.flatnonzero((model.geom_dataid == mid) & (model.geom_bodyid == kin.moving_jaw_body_id))
+                    if len(gids):
+                        gid = int(gids[0])
+                        vs = int(model.mesh_vertadr[mid])
+                        ve = vs + int(model.mesh_vertnum[mid])
+                        vw = (np.asarray(model.mesh_vert[vs:ve], np.float64)
+                              @ np.asarray(d.geom_xmat[gid], np.float64).reshape(3, 3).T
+                              + np.asarray(d.geom_xpos[gid], np.float64))
+                        v_site = (vw - p_site) @ r_site
+                        distal = v_site[v_site[:, 0] > v_site[:, 0].max() - 0.04]
+                        if len(distal):
+                            w_mm = float((distal[:, 1].max() - distal[:, 1].min()) * 1000.)
+                            try:
+                                kin._jaw_pad_width_mm = w_mm
+                            except Exception:
+                                pass
+                            return w_mm
+        return 16.2
+
+    def gripper_pitch(self, states):
+        """plane_law: [n, 6] measured positions -> signed elevation of gripperframe +X in the vertical arm
+        plane [n] (rad), by the same forward kinematics and joint conversion as jaw / jaw_line."""
+        states = np.asarray(states, np.float64).reshape(-1, 6)
+        if hasattr(self.kinematics, 'gripper_pitch'):
+            return np.asarray(self.kinematics.gripper_pitch(states), np.float64).reshape(-1)
+        if self.to_hinges is not None:
+            hinges = self.to_hinges(states)
+        else:
+            from .so101_kinematics import normalized_positions_to_mujoco_qpos
+            model_states = self.to_model_units(states) if self.to_model_units is not None else states
+            hinges = normalized_positions_to_mujoco_qpos(model_states, self.kinematics.all_joint_ranges)
+        kin = self.kinematics
+        out = np.empty(len(states), np.float64)
+        with kin._forward_lock:
+            for i, qpos in enumerate(hinges):
+                kin._set_kinematic_state(qpos)
+                r_base = np.asarray(kin.data.site_xmat[kin.baseframe_site_id], np.float64).reshape(3, 3)
+                r_tool = np.asarray(kin.data.site_xmat[kin.gripperframe_site_id], np.float64).reshape(3, 3)
+                x_tool = (r_base.T @ r_tool)[:, 0]
+                ax1 = r_base.T @ np.asarray(kin.data.xaxis[kin.all_joint_ids[1]], np.float64)
+                ax1_xy = np.array((ax1[0], ax1[1], 0.), np.float64)
+                norm = float(np.linalg.norm(ax1_xy))
+                if norm <= 1e-9:
+                    out[i] = np.nan
+                    continue
+                rad = np.cross(ax1_xy / norm, np.array((0., 0., 1.), np.float64))
+                out[i] = float(np.arctan2(x_tool[2], float(x_tool[0] * rad[0] + x_tool[1] * rad[1])))
+        return out
+
+    def _can_fast_fk(self):
+        """jaw_pitch_and_jac_mm's exact pass reads the unclipped joints: it stands for jaw() only when jaw() does too."""
+        kin = self.kinematics
+        return (kin is not None and not hasattr(kin, 'gripper_pitch')
+                and hasattr(kin, '_forward_lock') and hasattr(kin, '_mujoco')
+                and hasattr(kin, 'all_joint_ids') and hasattr(kin, 'fixed_tip_local')
+                and hasattr(kin, 'moving_tip_local') and hasattr(kin, 'baseframe_site_id')
+                and hasattr(kin, 'gripperframe_site_id')
+                and (self.to_model_units is None or (self.unclipped_jaw and self.to_hinges is not None)))
+
+    def jaw_pitch_and_jac_mm(self, states, jaw_len_mm, need_jac=True):
+        """Exact FK [jaw_x, jaw_y, jaw_z] (mm), gripper_pitch (rad), and optional [N, 4, 4] Jacobian wrt SEARCH_JOINTS
+        in mm/unit. Uses a single MuJoCo mj_kinematics pass + analytic revolute Jacobian when available, and falls back
+        to (self.jaw, self.gripper_pitch) + batched central differences for mock or custom kinematics."""
+        if not self._can_fast_fk():
+            return _camera_jaw_pitch_and_jac_fd_mm(self, states, jaw_len_mm, need_jac=need_jac)
+        states = np.asarray(states, np.float64).reshape(-1, 6)
+        n = len(states)
+
+        kin = self.kinematics
+        if self.to_hinges is not None:
+            hinges = self.to_hinges(states)
+            dh_du = getattr(self, '_cached_dh_du', None)
+            if dh_du is None:
+                z0 = np.zeros((2, 6), np.float64)
+                z0[0, :4] = -1.0
+                z0[1, :4] = 1.0
+                dh_du = tuple(float(v) for v in (0.5 * (self.to_hinges(z0)[1, :4] - self.to_hinges(z0)[0, :4])))
+                object.__setattr__(self, '_cached_dh_du', dh_du)
+        else:
+            from .so101_kinematics import normalized_positions_to_mujoco_qpos
+            hinges = normalized_positions_to_mujoco_qpos(states, kin.all_joint_ranges)
+            dh_du = tuple(float(v) for v in ((kin.all_joint_ranges[:4, 1] - kin.all_joint_ranges[:4, 0]) / 200.0))
+
+        jaw_mm = np.empty((n, 3), np.float64)
+        pitch = np.empty(n, np.float64)
+        jac = np.empty((n, 4, 4), np.float64) if need_jac else None
+        j0, j1, j2, j3 = (int(kin.all_joint_ids[k]) for k in range(4))
+        jids = (j0, j1, j2, j3)
+        g_bid, m_bid = int(kin.gripper_body_id), int(kin.moving_jaw_body_id)
+        fl0, fl1, fl2 = float(kin.fixed_tip_local[0]), float(kin.fixed_tip_local[1]), float(kin.fixed_tip_local[2])
+        ml0, ml1, ml2 = float(kin.moving_tip_local[0]), float(kin.moving_tip_local[1]), float(kin.moving_tip_local[2])
+        b_sid, t_sid = int(kin.baseframe_site_id), int(kin.gripperframe_site_id)
+        qpos_addr = kin.all_qpos_addresses
+        mj_kin = kin._mujoco.mj_kinematics
+        model, d = kin.model, kin.data
+        d_qpos, d_xpos, d_xmat, d_sxm, d_xax, d_xan = d.qpos, d.xpos, d.xmat, d.site_xmat, d.xaxis, d.xanchor
+
+        with kin._forward_lock:
+            for i in range(n):
+                d_qpos[qpos_addr] = hinges[i]
+                mj_kin(model, d)
+                gp, gm = d_xpos[g_bid], d_xmat[g_bid]
+                mp, mm = d_xpos[m_bid], d_xmat[m_bid]
+                jx = 0.5 * ((gp[0] + gm[0] * fl0 + gm[1] * fl1 + gm[2] * fl2)
+                            + (mp[0] + mm[0] * ml0 + mm[1] * ml1 + mm[2] * ml2))
+                jy = 0.5 * ((gp[1] + gm[3] * fl0 + gm[4] * fl1 + gm[5] * fl2)
+                            + (mp[1] + mm[3] * ml0 + mm[4] * ml1 + mm[5] * ml2))
+                jz = 0.5 * ((gp[2] + gm[6] * fl0 + gm[7] * fl1 + gm[8] * fl2)
+                            + (mp[2] + mm[6] * ml0 + mm[7] * ml1 + mm[8] * ml2))
+                jaw_mm[i, 0], jaw_mm[i, 1], jaw_mm[i, 2] = jx * 1000., jy * 1000., jz * 1000.
+
+                bm, tm = d_sxm[b_sid], d_sxm[t_sid]
+                xw0, xw1, xw2 = tm[0], tm[3], tm[6]
+                b00, b10, b20 = bm[0], bm[3], bm[6]
+                b01, b11, b21 = bm[1], bm[4], bm[7]
+                b02, b12, b22 = bm[2], bm[5], bm[8]
+                xt0 = b00 * xw0 + b10 * xw1 + b20 * xw2
+                xt1 = b01 * xw0 + b11 * xw1 + b21 * xw2
+                xt2 = b02 * xw0 + b12 * xw1 + b22 * xw2
+
+                ax1w = d_xax[j1]
+                aw0, aw1, aw2 = ax1w[0], ax1w[1], ax1w[2]
+                ax0 = b00 * aw0 + b10 * aw1 + b20 * aw2
+                ax1 = b01 * aw0 + b11 * aw1 + b21 * aw2
+                norm = math.hypot(ax0, ax1)
+                if norm <= 1e-9:
+                    pitch[i] = math.nan
+                    if need_jac:
+                        jac[i] = math.nan
+                    continue
+                inv_n = 1.0 / norm
+                u1x, u1y = ax0 * inv_n, ax1 * inv_n
+                rad0, rad1 = u1y, -u1x
+                s_val = xt2
+                c_val = xt0 * rad0 + xt1 * rad1
+                pitch[i] = math.atan2(s_val, c_val)
+
+                if need_jac:
+                    denom = c_val * c_val + s_val * s_val
+                    inv_den = (1.0 / denom) if denom > 1e-18 else 0.0
+                    st_i = states[i]
+                    for j in range(4):
+                        sv = st_i[j]
+                        if sv < -100.0 or sv > 100.0:
+                            jac[i, 0, j] = jac[i, 1, j] = jac[i, 2, j] = jac[i, 3, j] = 0.0
+                            continue
+                        sl = dh_du[j]
+                        jid = jids[j]
+                        w, a = d_xax[jid], d_xan[jid]
+                        w0, w1, w2 = w[0], w[1], w[2]
+                        rx, ry, rz = jx - a[0], jy - a[1], jz - a[2]
+                        k_mm = 1000.0 * sl
+                        jac[i, 0, j] = (w1 * rz - w2 * ry) * k_mm
+                        jac[i, 1, j] = (w2 * rx - w0 * rz) * k_mm
+                        jac[i, 2, j] = (w0 * ry - w1 * rx) * k_mm
+                        dxw0 = w1 * xw2 - w2 * xw1
+                        dxw1 = w2 * xw0 - w0 * xw2
+                        dxw2 = w0 * xw1 - w1 * xw0
+                        dxt0 = b00 * dxw0 + b10 * dxw1 + b20 * dxw2
+                        dxt1 = b01 * dxw0 + b11 * dxw1 + b21 * dxw2
+                        dxt2 = b02 * dxw0 + b12 * dxw1 + b22 * dxw2
+                        ds = dxt2
+                        dc = dxt0 * rad0 + dxt1 * rad1
+                        if j == 0:
+                            daw0 = w1 * aw2 - w2 * aw1
+                            daw1 = w2 * aw0 - w0 * aw2
+                            daw2 = w0 * aw1 - w1 * aw0
+                            da0 = b00 * daw0 + b10 * daw1 + b20 * daw2
+                            da1 = b01 * daw0 + b11 * daw1 + b21 * daw2
+                            dot_u = u1x * da0 + u1y * da1
+                            du1x = (da0 - u1x * dot_u) * inv_n
+                            du1y = (da1 - u1y * dot_u) * inv_n
+                            dc += xt0 * du1y - xt1 * du1x
+                        jac[i, 3, j] = ((c_val * ds - s_val * dc) * inv_den) * (jaw_len_mm * sl)
+        return jaw_mm, pitch, jac
+
+
+def _camera_can_fast_fk(camera):
+    return isinstance(camera, ColumnCamera) and camera._can_fast_fk()
+
+
+def _camera_jaw_pitch_and_jac_fd_mm(camera, states, jaw_len_mm, need_jac=True):
+    states = np.asarray(states, np.float64).reshape(-1, 6)
+    n = len(states)
+    jaw_mm = np.asarray(camera.jaw(states), np.float64).reshape(n, 3) * 1000.
+    pitch = np.asarray(camera.gripper_pitch(states), np.float64).reshape(n)
+    if not need_jac:
+        return jaw_mm, pitch, None
+    eps = 1e-4
+    pert = np.repeat(states, 8, axis=0)
+    for j in range(4):
+        pert[2 * j::8, j] += eps
+        pert[2 * j + 1::8, j] -= eps
+    jw_p = np.asarray(camera.jaw(pert), np.float64).reshape(n, 8, 3) * 1000.
+    pt_p = np.asarray(camera.gripper_pitch(pert), np.float64).reshape(n, 8)
+    jac = np.empty((n, 4, 4), np.float64)
+    inv2e = 0.5 / eps
+    for j in range(4):
+        jac[:, :3, j] = (jw_p[:, 2 * j] - jw_p[:, 2 * j + 1]) * inv2e
+        dp = pt_p[:, 2 * j] - pt_p[:, 2 * j + 1]
+        jac[:, 3, j] = jaw_len_mm * np.arctan2(np.sin(dp), np.cos(dp)) * inv2e
+    return jaw_mm, pitch, jac
+
+
+def _camera_jaw_pitch_and_jac_mm(camera, states, jaw_len_mm, need_jac=True):
+    if _camera_can_fast_fk(camera):
+        return camera.jaw_pitch_and_jac_mm(states, jaw_len_mm, need_jac=need_jac)
+    return _camera_jaw_pitch_and_jac_fd_mm(camera, states, jaw_len_mm, need_jac=need_jac)
+
+
+def load_column_camera(path, *, unclipped_jaw=False):
     data = json.loads(Path(path).read_text())
     if data.get('schema') != COLUMN_SCHEMA:
         raise ValueError(f'{path} is not a {COLUMN_SCHEMA} file')
+    from .model_files import named_in
     from .so101_kinematics import (SO101MuJoCoKinematics, normalized_positions_to_mujoco_qpos,
                                    radians_to_normalized_arm_positions)
-    kinematics = SO101MuJoCoKinematics(data['model'])
+    kinematics = SO101MuJoCoKinematics(named_in(path, data['model']))
     to_model_units = None
 
     def to_hinges(states):
@@ -526,10 +1039,15 @@ def load_column_camera(path):
             raw = low + (np.clip(states[:, :ARM], -100, 100) + 100.) / 200. * (high - low)
             hinges[:, :ARM] = np.deg2rad((raw - 2047.) * 360. / 4096.)
         return hinges
+    gripper_span = None
     if data['conversion'] == 'robot_calibration':
-        calibration = json.loads(Path(data['robot_calibration']).read_text())
+        calibration = json.loads(named_in(path, data['robot_calibration']).read_text())
         low = np.array([calibration[n]['range_min'] for n in ARM_JOINT_NAMES], np.float64)
         high = np.array([calibration[n]['range_max'] for n in ARM_JOINT_NAMES], np.float64)
+        if 'gripper' in calibration and 'range_max' in calibration['gripper'] and 'range_min' in calibration['gripper']:
+            gspan = float(calibration['gripper']['range_max']) - float(calibration['gripper']['range_min'])
+            if np.isfinite(gspan) and gspan > 0.:
+                gripper_span = gspan
         ranges = np.asarray(kinematics.all_joint_ranges, np.float64)[:ARM]
 
         def to_model_units(states):
@@ -540,13 +1058,14 @@ def load_column_camera(path):
     elif data['conversion'] != 'model_ranges':
         raise ValueError(f'{path}: unknown joint conversion {data["conversion"]!r}')
     return ColumnCamera(np.asarray(data['params'], np.float64), tuple(data['working_size']), tuple(data['raw_size']),
-                        float(data['table_z_m']), kinematics, to_model_units, str(path), data['conversion'], to_hinges)
+                        float(data['table_z_m']), kinematics, to_model_units, str(path), data['conversion'], to_hinges,
+                        gripper_span, bool(unclipped_jaw))
 
 
 @dataclass(frozen=True)
 class BoxSolid:
     """The box as a cuboid standing on the table, measured from the column picture (training overhaul doc section
-    17.118; James 10/27 「为什么不能自己识别呢？」 about its height): centre (x, y), length, width and height in metres in
+    17.118): centre (x, y), length, width and height in metres in
     the column camera's base frame, turn in radians; overlap is the intersection over union of its outline with the
     learned box finder's cells inside the picture, cells how many cells the finder gave."""
     centre: tuple
@@ -556,12 +1075,13 @@ class BoxSolid:
     height: float
     overlap: float
     cells: int
+    source: str = 'free_6dof'
 
     def describe(self):
         return dict(centre_mm=[round(float(v) * 1000., 1) for v in self.centre],
                     turn_deg=round(float(np.degrees(self.turn)), 1), length_mm=round(self.length * 1000., 1),
                     width_mm=round(self.width * 1000., 1), height_mm=round(self.height * 1000., 1),
-                    overlap=round(self.overlap, 3), cells=self.cells)
+                    overlap=round(self.overlap, 3), cells=self.cells, source=self.source)
 
 
 def footprint_margin_mm(solid, point):
@@ -600,26 +1120,47 @@ def _hull(points):
 def box_outline(camera, params, grid, margin=0, floor=False):
     """[grid + 2 margin, grid + 2 margin] bool: the cells of the letterbox224 column grid, extended by margin cells on
     every side, inside the outline of the cuboid params (floor: of its floor only); None when a corner is behind the
-    camera."""
-    from PIL import Image, ImageDraw
+    camera.
+
+    A cell belongs to the outline when its CENTRE ((j + .5) cell, (i + .5) cell) lies inside the projected hull -
+    the convention the finder's mask is made with (the projected true container reproduces the demonstrations' mask
+    cell for cell). The polygon fill used before sat half a cell off and counted edge cells in (about 40 cells too
+    many on a 500-cell container), which biased size, centre and turn of the fit."""
     pixels = camera.project(cuboid_corners(params, camera.table_z)[:4 if floor else 8])
     if not np.isfinite(pixels).all():
         return None
+    side = grid + 2 * margin
+    out = np.zeros((side, side), bool)
+    poly = np.asarray(_hull(pixels), np.float64)
+    if len(poly) < 3:
+        return out
+    if float(np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1])) < 0.:
+        poly = poly[::-1]                                            # one sense of rotation for the side test
+    step = np.roll(poly, -1, axis=0) - poly
     cell = IMAGE / grid
-    image = Image.new('L', (grid + 2 * margin, grid + 2 * margin), 0)
-    ImageDraw.Draw(image).polygon([(u / cell + margin, v / cell + margin) for u, v in _hull(pixels)], fill=1)
-    return np.asarray(image) > 0
+    j0, j1 = (int(np.clip(v, 0, side)) for v in (np.floor(poly[:, 0].min() / cell + margin),
+                                                 np.ceil(poly[:, 0].max() / cell + margin) + 1))
+    i0, i1 = (int(np.clip(v, 0, side)) for v in (np.floor(poly[:, 1].min() / cell + margin),
+                                                 np.ceil(poly[:, 1].max() / cell + margin) + 1))
+    if j0 >= j1 or i0 >= i1:
+        return out
+    us = (np.arange(j0, j1) - margin + .5) * cell
+    vs = (np.arange(i0, i1) - margin + .5) * cell
+    side_of = (step[:, 0, None, None] * (vs[None, :, None] - poly[:, 1, None, None])
+               - step[:, 1, None, None] * (us[None, None, :] - poly[:, 0, None, None]))
+    out[i0:i1, j0:j1] = np.all(side_of >= 0., axis=0)
+    return out
 
 
-def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0):
+def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
+                  length_m=None, width_m=None, height_m=None):
     """The cuboid standing on the table whose outline in the column picture best covers the learned box finder's cells
-    (prob [grid, grid], probability >= found; fcpg/v21_object_finder.LearnedBoxFinder): the cross-entropy method over
-    centre, turn, sizes and height inside BOX_SOLID_LOW..HIGH, scored by intersection over union inside the picture
-    (the letterbox's empty bands are not picture). The picture's edges cut our box: how far it goes past them is not
-    seen, and boxes of any such size fit equally, so the floor's cells beyond the picture cost BOX_SOLID_UNSEEN each
-    (against the finder's cell count): the smallest floor the picture allows, whose centre errs towards the side seen,
-    inside the box; the height is left to the walls the picture shows. Nothing about the box is set by hand; the table plane and the camera are the 10/15 self-calibration. None when
-    the finder found no box."""
+    (prob [grid, grid], probability >= found; fcpg/v21_object_finder.LearnedBoxFinder).
+
+    When demonstrated container dimensions (length_m, width_m, height_m) are supplied from the task reference file,
+    only what changes between trials (centre x, y and yaw) is fitted (3 free parameters; BOX_SOLID_UNSEEN is omitted
+    when opening size is fixed). When none are supplied (old reference file or other task), the legacy 6-DOF search
+    runs bit-for-bit and records source='free_6dof'. None when the finder found no box."""
     prob = np.asarray(prob, np.float64)
     grid = prob.shape[0]
     if prob.shape != (grid, grid):
@@ -633,87 +1174,122 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0):
         return None
     rng = np.random.default_rng(seed)
 
-    def score(params):
+    if length_m is None and width_m is None and height_m is None:
+        def score_free(params):
+            full = box_outline(camera, params, grid, margin=grid)
+            floor = box_outline(camera, params, grid, margin=grid, floor=True)
+            if full is None or floor is None:
+                return -1.
+            outline = full[grid:2 * grid, grid:2 * grid] & inside
+            unseen = int(floor.sum() - (floor[grid:2 * grid, grid:2 * grid] & inside).sum())
+            union = (outline | target).sum()
+            return float((outline & target).sum() / union if union else 0.) - BOX_SOLID_UNSEEN * unseen / target.sum()
+
+        best, best_score = None, -1.
+        for _ in range(BOX_SOLID_RESTARTS):
+            mean, spread = (BOX_SOLID_LOW + BOX_SOLID_HIGH) / 2., (BOX_SOLID_HIGH - BOX_SOLID_LOW) / 3.
+            for _ in range(BOX_SOLID_ROUNDS):
+                samples = np.clip(rng.normal(mean, spread, (BOX_SOLID_POPULATION, 6)), BOX_SOLID_LOW, BOX_SOLID_HIGH)
+                if best is not None:
+                    samples[0] = best
+                scores = np.asarray([score_free(s) for s in samples])
+                elite = samples[np.argsort(scores, kind='stable')[-BOX_SOLID_ELITES:]]
+                mean, spread = elite.mean(0), elite.std(0) + 1e-3 * (BOX_SOLID_HIGH - BOX_SOLID_LOW)
+                if scores.max() > best_score:
+                    best_score, best = float(scores.max()), samples[int(np.argmax(scores))].copy()
+        x, y, turn, length, width, height = (float(v) for v in best)
+        return BoxSolid((x, y), turn, length, width, height, best_score, int(target.sum()), source='free_6dof')
+
+    fixed = [None, None, None,
+             None if length_m is None else float(length_m),
+             None if width_m is None else float(width_m),
+             None if height_m is None else float(height_m)]
+    for val in fixed[3:]:
+        if val is not None and (not math.isfinite(val) or val <= 0.):
+            raise ValueError(f'fixed container dimension must be finite > 0, got {val}')
+    free_idx = [i for i, v in enumerate(fixed) if v is None]
+    lo = BOX_SOLID_LOW[free_idx].copy()
+    hi = BOX_SOLID_HIGH[free_idx].copy()
+    turn_pos = free_idx.index(2)
+    fixed_floor = (fixed[3] is not None and fixed[4] is not None)
+    fit_source = 'reference_dims_3dof' if len(free_idx) == 3 else 'reference_partial'
+
+    def full_params(vec):
+        p = np.empty(6, np.float64)
+        for i, v in enumerate(fixed):
+            if v is not None:
+                p[i] = v
+        for k, i in enumerate(free_idx):
+            p[i] = vec[k]
+        return p
+
+    def score_known(vec):
+        params = full_params(vec)
         full = box_outline(camera, params, grid, margin=grid)
-        floor = box_outline(camera, params, grid, margin=grid, floor=True)
-        if full is None or floor is None:
+        if full is None:
             return -1.
         outline = full[grid:2 * grid, grid:2 * grid] & inside
-        unseen = int(floor.sum() - (floor[grid:2 * grid, grid:2 * grid] & inside).sum())
         union = (outline | target).sum()
-        return float((outline & target).sum() / union if union else 0.) - BOX_SOLID_UNSEEN * unseen / target.sum()
+        iou = float((outline & target).sum() / union if union else 0.)
+        if fixed_floor:
+            return iou
+        floor = box_outline(camera, params, grid, margin=grid, floor=True)
+        if floor is None:
+            return -1.
+        unseen = int(floor.sum() - (floor[grid:2 * grid, grid:2 * grid] & inside).sum())
+        return iou - BOX_SOLID_UNSEEN * unseen / target.sum()
 
-    best, best_score = None, -1.
-    for _ in range(BOX_SOLID_RESTARTS):
-        mean, spread = (BOX_SOLID_LOW + BOX_SOLID_HIGH) / 2., (BOX_SOLID_HIGH - BOX_SOLID_LOW) / 3.
-        for _ in range(BOX_SOLID_ROUNDS):
-            samples = np.clip(rng.normal(mean, spread, (BOX_SOLID_POPULATION, 6)), BOX_SOLID_LOW, BOX_SOLID_HIGH)
-            if best is not None:
-                samples[0] = best
-            scores = np.asarray([score(s) for s in samples])
-            elite = samples[np.argsort(scores, kind='stable')[-BOX_SOLID_ELITES:]]
-            mean, spread = elite.mean(0), elite.std(0) + 1e-3 * (BOX_SOLID_HIGH - BOX_SOLID_LOW)
-            if scores.max() > best_score:
-                best_score, best = float(scores.max()), samples[int(np.argmax(scores))].copy()
-    x, y, turn, length, width, height = (float(v) for v in best)
-    return BoxSolid((x, y), turn, length, width, height, best_score, int(target.sum()))
+    def search(turn_centre=None):
+        """The fit's search; turn_centre: only turns within a quarter turn's half (pi / 4) of it."""
+        best, best_score = None, -1.
+        for _ in range(BOX_SOLID_RESTARTS):
+            mean, spread = (lo + hi) / 2., (hi - lo) / 3.
+            if turn_centre is not None:
+                mean[turn_pos] = turn_centre
+            for _ in range(BOX_SOLID_ROUNDS):
+                samples = rng.normal(mean, spread, (BOX_SOLID_POPULATION, len(free_idx)))
+                if turn_centre is not None:
+                    off = ((samples[:, turn_pos] - turn_centre + np.pi / 2.) % np.pi) - np.pi / 2.
+                    samples[:, turn_pos] = turn_centre + np.clip(off, -np.pi / 4., np.pi / 4.)
+                samples[:, turn_pos] = ((samples[:, turn_pos] + np.pi / 2.) % np.pi) - np.pi / 2.
+                samples = np.clip(samples, lo, hi)
+                if best is not None:
+                    samples[0] = best
+                scores = np.asarray([score_known(s) for s in samples])
+                elite = samples[np.argsort(scores, kind='stable')[-BOX_SOLID_ELITES:]]
+                ang2 = 2. * elite[:, turn_pos]
+                t_mean = 0.5 * math.atan2(float(np.mean(np.sin(ang2))), float(np.mean(np.cos(ang2))))
+                t_diff = ((elite[:, turn_pos] - t_mean + np.pi / 2.) % np.pi) - np.pi / 2.
+                mean = elite.mean(0)
+                spread = elite.std(0) + 1e-3 * (hi - lo)
+                mean[turn_pos] = t_mean
+                spread[turn_pos] = float(np.std(t_diff)) + 1e-3 * np.pi
+                if scores.max() > best_score:
+                    best_score, best = float(scores.max()), samples[int(np.argmax(scores))].copy()
+        return best, best_score
 
-
-class JawTable:
-    """The jaws' response to the arm joints at one pose (section 17.118), for aiming them over the box solid: forward
-    kinematics of the jaw midpoint in the column camera's base frame (ColumnCamera.jaw, the conversion the camera was
-    calibrated with) by central differences, in mm per joint unit. The search's interface (as WristResponse):
-    shift(joint change [..., 5]) -> the change of the box's horizontal offset from the jaws (minus the jaws' move);
-    offset(wanted [..., 2]) -> the smallest change of the searched joints, each measured against what it may depart
-    (MAX_OFFSET), that moves the jaws so and keeps their height (the height stays the Actor's; the search's clip to
-    MAX_OFFSET can move it a little); offset_rise(wanted [..., 3]) the same with the jaws' rise (mm) as the third
-    column (section 17.120: carrying, the search makes up the forecast sag)."""
-
-    def __init__(self, camera, q):
-        q = np.asarray(q, np.float64).reshape(6)
-        states = np.repeat(q[None], 1 + 2 * ARM, 0)
-        for joint in range(ARM):
-            states[1 + 2 * joint, joint] += FD_STEP
-            states[2 + 2 * joint, joint] -= FD_STEP
-        jaw = np.asarray(camera.jaw(states), np.float64) * 1000.
-        derivative = ((jaw[1::2] - jaw[2::2]) / (2 * FD_STEP)).T          # [3, 5] mm per unit
-        if not np.isfinite(jaw).all() or not np.isfinite(derivative).all():
-            raise ValueError('the jaws cannot be placed at this pose')
-        self.q, self.jaw_mm = q, jaw[0]
-        self.jacobian = -derivative[:2]
-        self.height_row = derivative[2]
-        searched = np.vstack((self.jacobian, derivative[2:3]))[:, list(SEARCH_JOINTS)]
-        if np.linalg.matrix_rank(searched, tol=1e-6) < 3:
-            raise ValueError('the searched joints cannot move the jaws over the table and keep their height here')
-        weight = np.diag(MAX_OFFSET ** 2)
-        self.rise_inverse = weight @ searched.T @ np.linalg.inv(searched @ weight @ searched.T)
-        self.inverse = self.rise_inverse[:, :2]
-        self.source, self.pairs = 'forward kinematics in the column camera frame (section 17.118)', 0
-
-    def shift(self, joint_change):
-        return np.asarray(joint_change, np.float64)[..., :ARM] @ self.jacobian.T
-
-    def offset(self, shift_mm):
-        return np.asarray(shift_mm, np.float64) @ self.inverse.T
-
-    def offset_rise(self, wanted):
-        return np.asarray(wanted, np.float64) @ self.rise_inverse.T
-
-    def height(self, states):
-        """Jaw height (mm, column camera frame) at joint states [..., >= 5], linearised around this pose."""
-        return self.jaw_mm[2] + (np.asarray(states, np.float64)[..., :ARM] - self.q[:ARM]) @ self.height_row
+    best, best_score = search()
+    if fixed_floor and fixed[3] != fixed[4]:
+        # A nearly square footprint overlaps the mask almost as well a quarter turn away, and the search settles
+        # in whichever half it meets first. Both halves are searched; the better overlap is kept.
+        other, other_score = search(float(best[turn_pos]) + np.pi / 2.)
+        if other_score > best_score:
+            best, best_score = other, other_score
+    x, y, turn, length, width, height = (float(v) for v in full_params(best))
+    return BoxSolid((x, y), turn, length, width, height, best_score, int(target.sum()), source=fit_source)
 
 
 def load_response(path):
     data = json.loads(Path(path).read_text())
     if data.get('schema') == GEOMETRIC_SCHEMA:
+        from .model_files import named_in
         from .so101_kinematics import SO101MuJoCoKinematics
         if list(data.get('theta_names', [])) != list(GEOMETRIC_NAMES):
             raise ValueError(f'{path}: unexpected geometric response parameters')
-        kinematics = SO101MuJoCoKinematics(data['kinematics_model'])
+        kinematics = SO101MuJoCoKinematics(named_in(path, data['kinematics_model']))
         jaw = None
         if data.get('wrist_reference'):
-            jaw = calibrated_jaw_midpoint(data['wrist_reference'], kinematics)
+            jaw = calibrated_jaw_midpoint(named_in(path, data['wrist_reference']), kinematics)
             if not np.allclose(np.asarray(data['theta'])[10:12], 0.):
                 raise ValueError(f'{path}: a calibrated jaw midpoint needs the fitted one at zero')
         return GeometricResponse(np.asarray(data['theta'], np.float64), kinematics, int(data['pairs']), str(path), jaw)
@@ -722,59 +1298,100 @@ def load_response(path):
     return WristResponse(np.asarray(data['jacobian_px_per_unit'], np.float64), int(data['pairs']), str(path))
 
 
+from fcpg.v21_grasp_family import select_grasp_family
+
+
 class AlignmentCEM:
     """The search itself; knows nothing of the service. forecast(commands [n, 5, 6]) -> joints [n, 6, 6]."""
 
-    def __init__(self, response, *, target_px=(0., 0.), close_tolerance_px=15., max_deferrals=6, seed=0,
-                 lower=None, upper=None, clock=time.monotonic, steer_approach=False, align_box=True,
-                 box_height_m=None, column_camera=None, align_roll=False):
+    def __init__(self, response, *, target_px=(0., 0.), seed=0,
+                 lower=None, upper=None, clock=time.monotonic, steer_approach=False,
+                 column_camera=None, align_roll=False, jaw_term=False,
+                 task_geometry=None, require_task_geometry=False, require_wall_height=False,
+                 clearance_gate=None, wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET):
         if not isinstance(response, (WristResponse, GeometricResponse)):
             raise TypeError('alignment CEM needs a measured WristResponse or a GeometricResponse')
         if column_camera is not None and not isinstance(column_camera, ColumnCamera):
             raise TypeError('the box solid needs a ColumnCamera')
         if not isinstance(align_roll, bool) or (align_roll and not (isinstance(response, GeometricResponse)
                                                                      and column_camera is not None)):
-            raise ValueError('align_roll is a bool and needs a GeometricResponse (the wrist\'s scale at the fish) and '
+            raise ValueError('align_roll is a bool and needs a GeometricResponse and '
                              'the column camera (the fish\'s axis and the jaw line on the table)')
         self.align_roll = align_roll            # 11/03: also turn the wrist roll so the jaws close across the fish
         # section 17.118: with a column camera, the box measured as a solid from the column picture (fit_box_solid, set
         # by the adapter at a trial's first block) is what the shut jaws are aimed over, by forward kinematics
         self.camera = column_camera
         self.box_solid = None
+        # a calibrated wrist camera: cast(q [6], letterbox224 pixel, plane height) -> base-frame point [3] or None and
+        # mm_per_px(q, point); with it the wrist's fish is placed on the table exactly instead of by the fitted response
+        self.wrist_camera = wrist_camera
+        self._wrist_pixel = None                # the fish's pixel in this plan's wrist picture (plan's wrist_pixel)
+        self.max_roll_offset = float(max_roll_offset)
+        if not np.isfinite(self.max_roll_offset) or self.max_roll_offset <= 0.:
+            raise ValueError('max_roll_offset is a positive number of units')
         if not isinstance(steer_approach, bool):
             raise ValueError('steer_approach is a bool')
-        if not isinstance(align_box, bool):
-            raise ValueError('align_box is a bool')
-        if box_height_m is not None and not (isinstance(response, GeometricResponse) and np.isfinite(box_height_m)
-                                             and box_height_m >= 0):
-            raise ValueError('a box height needs a GeometricResponse and a finite height of at least 0')
+        if not isinstance(jaw_term, bool):
+            raise ValueError('jaw_term is a bool')
+        self.jaw_term = jaw_term
         self.response = response
         self.steer_approach = steer_approach    # section 17.101: search the fish approach while the Actor travels
-        self.align_box = align_box              # section 17.116: False leaves the carry to the box to the Actor
-        self.box_height_m = None if box_height_m is None else float(box_height_m)
-        self.box_response = None                # section 17.116: the geometry with the table plane at the box's rim
-        if self.box_height_m is not None:
-            theta = response.theta.copy()
-            theta[9] += self.box_height_m
-            self.box_response = replace(response, theta=theta)
         self.target = np.asarray(target_px, np.float64)
-        self.close_tolerance_px = float(close_tolerance_px)
-        self.max_deferrals = int(max_deferrals)
-        if self.target.shape != (2,) or not self.close_tolerance_px > 0 or self.max_deferrals < 0:
-            raise ValueError('invalid alignment target, close tolerance or deferral limit')
+        if self.target.shape != (2,):
+            raise ValueError('invalid alignment target')
         self.lower = None if lower is None else np.asarray(lower, np.float64)
         self.upper = None if upper is None else np.asarray(upper, np.float64)
         self.rng = np.random.default_rng(seed)
         self.clock = clock
-        self.deferrals = 0
-        self.height_deferrals = 0           # section 17.140 b: closes held back for height, counted apart
+        self.task_geometry = _validate_planner_task_geometry(
+            task_geometry, require=bool(require_task_geometry), require_wall_height=bool(require_wall_height)
+        )
+        self.clearance_gate = clearance_gate
+        self._solid_path_step_units = float(PATH_INTERPOLATION_STEP_POSITION)
+        self._last_plane_context = None
+        self.plane_law_attempts = 0
+        self.plane_law_fallbacks = 0
         self.grasped = False
 
     def reset(self):
-        self.deferrals = 0
-        self.height_deferrals = 0
+        self.plane_law_attempts = 0
+        self.plane_law_fallbacks = 0
         self.grasped = False
         self.box_solid = None
+        self._last_plane_context = None
+
+    def _object_height_m(self):
+        return object_grasp_height_m(self.task_geometry)
+
+    def _uses_jaw_mid_band(self):
+        return bool(isinstance(self.task_geometry, dict)
+                    and self.task_geometry.get('closing_band_height_frame') == 'jaw_midpoint')
+
+    def _grasp_pitch_rad(self):
+        if isinstance(self.task_geometry, dict) and self.task_geometry.get('grasp_pitch_rad') is not None:
+            return float(self.task_geometry['grasp_pitch_rad'])
+        return None
+
+    @staticmethod
+    def _is_near_fish(record, *, dist_mm=None):
+        """True when aiming at the fish within NEAR_FISH_MM on the table (same quantity as plan()'s far check)."""
+        if record.get('object') != 'fish':
+            return False
+        apart = record.get('column_fish_from_jaws_mm')
+        d = apart if apart is not None else dist_mm
+        return bool(d is not None and np.isfinite(d) and float(d) <= NEAR_FISH_MM)
+
+    @staticmethod
+    def _admit_check(admissible, commands5, expected_path=None):
+        """Invoke admissible(commands5, expected_path=...) when supported; backwards-compatible with 1-arg doubles."""
+        if expected_path is None:
+            return bool(admissible(commands5))
+        try:
+            return bool(admissible(commands5, expected_path=expected_path))
+        except TypeError as exc:
+            if 'expected_path' not in str(exc):
+                raise
+            return bool(admissible(commands5))
 
     def candidates(self, proposal, offsets):
         """The proposal plus each searched-joint offset ramped in over the five commands: [n, 4] -> [n, 5, 6]; a fifth
@@ -788,7 +1405,7 @@ class AlignmentCEM:
         return out
 
     def predicted_offset(self, q, token_px, forecast_q, response=None, state=PREFIX):
-        """Fish offset (px) at forecast state `state` (PREFIX, the block's end; the close gate asks CLOSE_CHECK) of
+        """Fish offset (px) at forecast state `state` (PREFIX, the block's end) of
         each candidate: [n, 6, 6] -> [n, 2]. response: the table of this plan (a GeometricResponse's local table);
         defaults to the measured WristResponse."""
         response = self.response if response is None else response
@@ -797,47 +1414,80 @@ class AlignmentCEM:
         forecast_q = np.asarray(forecast_q, np.float64)
         if forecast_q.ndim != 3 or forecast_q.shape[1:] != (6, 6) or not np.isfinite(forecast_q).all():
             raise ValueError('LeWM forecast must be finite [n, 6, 6] (source and five read-backs)')
-        return token_px + response.shift(forecast_q[:, state, :ARM] - q[:ARM])
+        out = token_px + response.shift(forecast_q[:, state, :ARM] - q[:ARM])
+        if (self.jaw_term and len(forecast_q) and isinstance(response, WristResponse)
+                and isinstance(self.response, GeometricResponse) and self.response.jaw is not None):
+            both = np.asarray(self.response.jaw(np.vstack((np.asarray(q, np.float64).reshape(1, 6),
+                                                           forecast_q[:, state]))), np.float64)
+            both = both.reshape(len(forecast_q) + 1, 2)
+            delta = both[1:] - both[:1]
+            out = np.where(np.isfinite(delta).all(axis=1, keepdims=True), out - delta, out)
+        return out
 
     def plan(self, q, proposal, token, forecast, admissible, *, commit=True, box_token=None, fish_point=None,
-             jaw_height=None, box_from_wrist=False, fish_axis=None):
+             jaw_height=None, box_from_wrist=False, fish_axis=None, last_sent=None, latch_event=None,
+             wrist_pixel=None):
         """-> (commands [5, 6], record). token: the fish's wrist token, box_token the box's in the same layout
         (fcpg/v21_object_relative.py), None when unseen. fish_point: the fish on the table from the column picture (base
         frame, m; section 17.118 d), None when the column finder does not see it. commit=False (shadow) leaves the
         deferral count alone. jaw_height (section 17.140): joint states [n, 6] -> the jaws' heights above the table
         (mm); with it a close at the fish waits until the jaws are low enough, and the search lowers them meanwhile.
         fish_axis (align_roll): the fish on the table (fish_on_table, from the column picture); with it the search
-        also turns the wrist roll while the jaws are open and aimed at the fish."""
+        also turns the wrist roll while the jaws are open and aimed at the fish. wrist_pixel: where the fish's centre lies
+        in the wrist picture (letterbox224), read only with a wrist_camera."""
         started = self.clock()
+        self._wrist_pixel = None if wrist_pixel is None else np.asarray(wrist_pixel, np.float64).reshape(2)
+        self._last_plane_context = None
         q = np.asarray(q, np.float64)
         proposal = np.asarray(proposal, np.float64)
         if q.shape != (6,) or proposal.shape != (5, 6) or not np.isfinite(q).all() or not np.isfinite(proposal).all():
             raise ValueError('alignment CEM needs finite q [6] and a proposal [5, 6]')
-        # 11/03 (rollg trial 3): the Actor also shuts the jaws slowly, less than CLOSE_STEP a block; the block that takes
-        # open jaws below OPEN_GRIP is a close too (after it the planner sees shut jaws and aims at the box)
-        closing = bool(proposal[-1, 5] < q[5] - CLOSE_STEP or (q[5] >= OPEN_GRIP > proposal[-1, 5]))
+        # One mechanical held statement for both GripLatch and what the planner aims at.
+        # When a GripLatch is attached, not held -> object ('fish'), held (or releasing over box) -> container ('box');
+        # one test for both.
+        latch = getattr(self, 'grip_latch', None)
+        latch_holding = bool(latch is not None and latch.holding)
+        latch_settled = bool(latch is None or getattr(latch, 'encoder_resolution', None) is None
+                             or getattr(latch, 'settled', True))
+        latch_settling = bool(latch_holding and not latch_settled and latch_event != 'release')
+        aim_box_latch = bool((latch_holding and latch_settled) or latch_event == 'release')
+        # The close gate governs the START of a close (open jaws q[5] >= OPEN_GRIP);
+        # once already below OPEN_GRIP without a latch, Actor squeeze passes so GripLatch sees kept_apart.
+        closing = bool(not aim_box_latch and q[5] >= OPEN_GRIP and (
+            proposal[-1, 5] < q[5] - CLOSE_STEP or proposal[-1, 5] < OPEN_GRIP))
         record = dict(population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX, searched=False,
-                      closing=closing, close_deferred=False, selected_is_actor=True, lewm_calls=0,
-                      response_source=self.response.source, target_px=self.target.tolist(),
-                      close_tolerance_px=self.close_tolerance_px)
+                      closing=closing, latch_held=latch_holding, latch_settled=latch_settled,
+                      close_deferred=False, selected_is_actor=True,
+                      lewm_calls=0, response_source=self.response.source, target_px=self.target.tolist())
         fish, box = _seen(token), _seen(box_token)
         opened = bool(q[5] >= OPEN_GRIP)
-        between = bool(fish is not None and np.linalg.norm(fish[2:4] * IMAGE - self.target) <= self.close_tolerance_px)
+        between = bool(fish is not None and np.linalg.norm(fish[2:4] * IMAGE - self.target) <= BETWEEN_PX)
         if self.grasped and opened and not between and box is not None:
             record.update(released_over_box=True)
-        if not opened and between:
-            self.grasped = True
-        name, item = ('fish', fish) if opened else ('box', box)
-        # section 17.118: the measured box solid stands for the box whether or not the wrist sees it (the wrist only
-        # says the box is in its picture; tilted up it reads "centred" while the jaws are at the near wall)
-        # section 17.148: near the measured box with the wrist showing it to one side (box_from_wrist), the wrist
-        # picture leads the jaws over it instead of the solid measured from the part the column picture shows
-        solid = (name == 'box' and self.grasped and self.box_solid is not None and self.camera is not None
-                 and not box_from_wrist)
+        if latch is not None:
+            held_source = 'grip_latch'
+            self.grasped = bool(latch_holding and latch_settled)
+            grasp_seen = bool(latch_holding and latch_settled)
+            name, item = ('box', box) if aim_box_latch else ('fish', fish)
+            solid = bool(name == 'box' and aim_box_latch and self.box_solid is not None and self.camera is not None
+                         and not box_from_wrist)
+        else:
+            # Standalone no-latch legacy path (unit tests without a GripLatch).
+            held_source = 'legacy_no_latch'
+            sent = None if last_sent is None else float(last_sent)
+            mech_apart = bool(sent is not None and (float(q[5]) - float(sent)) >= KEPT_APART)
+            sent_shut = bool(sent is not None and sent < OPEN_GRIP)
+            grasp_seen = bool(sent_shut and not opened and float(q[5]) >= CLOSED_GRIP and mech_apart)
+            if grasp_seen:
+                self.grasped = True
+            name, item = ('fish', fish) if opened else ('box', box)
+            solid = bool(name == 'box' and self.grasped and self.box_solid is not None and self.camera is not None
+                         and not box_from_wrist)
+        record['held_source'] = held_source
         # (trial 19: jaws shut on nothing are no carry; the solid is aimed at only after a grasp)
-        # section 17.118 d (trial 20, James 「不应该column+wrist都联合判断马？」): jaws open and the fish not in the wrist
-        # picture, the column camera's fish leads the jaws towards it until the wrist sees it and takes over; 11/03
-        # (James 「这个模型在干嘛呢」): also while the jaws are further than NEAR_FISH_MM from it on the table, whatever
+        # section 17.118 d (trial 20): jaws open and the fish not in the wrist
+        # picture, the column camera's fish leads the jaws towards it until the wrist sees it and takes over; since
+        # 11/03 also while the jaws are further than NEAR_FISH_MM from it on the table, whatever
         # the wrist reports (the column picture shows the whole table; the wrist far from the fish reported other things)
         apart_mm = None
         if name == 'fish' and fish_point is not None and self.camera is not None:
@@ -851,51 +1501,58 @@ class AlignmentCEM:
         guided = (name == 'fish' and fish_point is not None and self.camera is not None and (fish is None or far))
         column_target = (np.asarray(self.box_solid.centre, np.float64) if solid else
                          np.asarray(fish_point, np.float64).reshape(-1)[:2] if guided else None)
-        table = None
+        jaw_mm = None
         if column_target is not None:
             try:
-                table = JawTable(self.camera, q)
-            except ValueError:
-                table = None
+                j0 = np.asarray(self.camera.jaw(q[None]), np.float64)[0] * 1000.
+                jaw_mm = j0 if j0.shape == (3,) and np.isfinite(j0).all() else None
+            except Exception:
+                jaw_mm = None
         travelling = bool(np.abs(proposal[:, :ARM] - q[:ARM]).max() > TRAVEL)
         record.update(object=name, box_seen=box is not None, grasped=self.grasped,
-                      grasp_seen=bool(not opened and between),          # this block's grasp condition (GripLatch)
-                      travelling=travelling, align_box=self.align_box, box_height_m=self.box_height_m,
+                      grasp_seen=bool(grasp_seen),                      # mechanical kept-apart hold/grasp condition
+                      travelling=travelling,
                       box_solid=None if self.box_solid is None else self.box_solid.describe(),
                       column_fish_mm=None if fish_point is None else
                       [round(float(v) * 1000., 1) for v in np.asarray(fish_point, np.float64).reshape(-1)],
                       aimed_by='box_solid' if solid else 'column_fish' if guided else 'wrist',
                       column_fish_from_jaws_mm=apart_mm, column_leads_far=bool(guided and fish is not None),
                       box_from_wrist=bool(box_from_wrist))
-        if item is None and column_target is None:
+        if latch_settling:
+            reason = 'grip_settling'
+        elif item is None and column_target is None:
             reason = name + '_not_seen'
-        elif name == 'box' and not self.align_box:
-            reason = 'box_alignment_off'
         elif name == 'box' and closing:
             reason = 'actor_closing'
         elif travelling and not (self.steer_approach and (name == 'fish' or solid)):
             reason = 'actor_travelling'
-        elif column_target is not None and table is None:
+        elif column_target is not None and jaw_mm is None:
             reason = 'jaws_not_placed'
         else:
             reason = None
         if reason is None and column_target is not None:
-            offset_mm = column_target * 1000. - table.jaw_mm[:2]
-            record.update(jaw_mm=table.jaw_mm.round(1).tolist())
-            # a close while the column leads (the fish not between the jaws in the wrist) waits like a close beside it
-            selected = self._align(q, proposal, offset_mm, forecast, admissible, record, closing and guided, commit, table,
-                                   target=np.zeros(2), units='mm', floor=table, lift=solid,
-                                   fish_axis=self._roll_axis(fish_axis, record) if guided else None,
-                                   reach=FAR_SCALE if guided and far else 1.)
+            offset_mm = column_target * 1000. - jaw_mm[:2]
+            record.update(jaw_mm=jaw_mm.round(1).tolist())
+            selected = self._align(q, proposal, offset_mm, forecast, admissible, record, closing and guided, commit,
+                                   target=np.zeros(2), units='mm', target_xy_mm=column_target * 1000., lift=solid,
+                                   jaw_height=jaw_height if guided else None,
+                                   fish_axis=self._roll_axis(fish_axis, record) if guided else None)
         elif reason is None:
+            fish_size_px = (None if name != 'fish' or len(item) < 6 or not np.isfinite(item[4:6]).all()
+                            or item[4] <= 0. or item[5] <= 0. else (float(item[4] * IMAGE), float(item[5] * IMAGE)))
             selected = self._align(q, proposal, item[2:4] * IMAGE, forecast, admissible, record,
-                                   closing and name == 'fish', commit, self.box_response if name == 'box' else None,
+                                   closing and name == 'fish', commit,
+                                   units='mm' if name == 'fish' else 'px',
                                    jaw_height=jaw_height if name == 'fish' else None,
-                                   fish_axis=self._roll_axis(fish_axis, record) if name == 'fish' else None)
+                                   fish_axis=self._roll_axis(fish_axis, record) if name == 'fish' else None,
+                                   fish_size_px=fish_size_px)
+        elif reason == 'grip_settling':
+            selected = np.repeat(q[None], PREFIX, axis=0)
+            record.update(reason=reason, selected_is_actor=False)
         else:
             selected = proposal.copy()
             record.update(reason=reason)
-        selected = self._admit(q, proposal, selected, admissible, record)
+        selected = self._admit(q, proposal, selected, admissible, record, forecast=forecast)
         record.update(planning_s=self.clock() - started)
         return selected, record
 
@@ -912,57 +1569,572 @@ class AlignmentCEM:
         if not np.isfinite(direction).all() or abs(np.linalg.norm(direction) - 1.) > 1e-6 or not length > 0.:
             record.update(roll=dict(reason='no_fish_axis'))
             return None
-        return dict(direction=direction, length_m=length)
+        out = dict(direction=direction, length_m=length, source=str(fish_axis.get('source') or 'column'))
+        width = fish_axis.get('width_m')
+        if width is not None:
+            width = float(width)
+            if np.isfinite(width) and width > 0.:
+                out['width_m'] = width
+        return out
 
-    def _descent(self, q, response, jaw_height):
-        """Section 17.140: [4, 3] smallest change of the searched joints for a wanted (fish shift px [2], jaw rise mm),
-        each joint measured against what it may depart (as WristResponse.offset), from the response and the jaws'
-        height row at q by central differences; None where the heights cannot be had or the searched joints cannot
-        move the fish in the picture and the jaws' height apart."""
-        states = np.repeat(np.asarray(q, np.float64)[None], 2 * ARM, 0)
-        for joint in range(ARM):
-            states[2 * joint, joint] += FD_STEP
-            states[2 * joint + 1, joint] -= FD_STEP
+    def _plane_law_box(self, q, proposal, roll):
+        """Per-joint 5-DOF offset box [lo5, hi5] = physical limits (all five RAMP steps) intersect LeWM Archive step
+        support r_j (|proposal[-1, j] + offset[j] - q[j]| <= r_j; when Actor proposal already exceeds r_j, offset may
+        only reduce that step so 0 is always inside the box). Roll offset bounded by +-max_roll_offset in _align."""
+        prop = np.asarray(proposal, np.float64)[:, :ARM]
+        lo_p = np.full(ARM, -np.inf, np.float64)
+        hi_p = np.full(ARM, np.inf, np.float64)
+        if self.lower is not None and self.upper is not None:
+            lo_p[:4] = np.max((self.lower[:4][None] - prop[:, :4]) / RAMP[:, None], axis=0)
+            hi_p[:4] = np.min((self.upper[:4][None] - prop[:, :4]) / RAMP[:, None], axis=0)
+        if self.lower is not None and self.upper is not None:
+            low_r, high_r = float(self.lower[ROLL]), float(self.upper[ROLL])
+        else:
+            low_r = high_r = None
+        if low_r is not None:
+            lo_p[ROLL] = float(np.max((low_r - prop[:, ROLL]) / RAMP))
+            hi_p[ROLL] = float(np.min((high_r - prop[:, ROLL]) / RAMP))
+        lo_p = np.minimum(lo_p, 0.)
+        hi_p = np.maximum(hi_p, 0.)
+
+        d0 = prop[-1] - np.asarray(q, np.float64)[:ARM]
+        lo_s = np.minimum(-STEP_SUPPORT_R_J - d0, 0.)
+        hi_s = np.maximum(STEP_SUPPORT_R_J - d0, 0.)
+
+        lo5 = np.maximum(lo_p, lo_s)
+        hi5 = np.minimum(hi_p, hi_s)
+        lo_kind = ['both' if abs(lo_p[j] - lo_s[j]) <= 1e-9 else ('phys' if lo_p[j] > lo_s[j] else 'support')
+                   for j in range(ARM)]
+        hi_kind = ['both' if abs(hi_p[j] - hi_s[j]) <= 1e-9 else ('phys' if hi_p[j] < hi_s[j] else 'support')
+                   for j in range(ARM)]
+        return lo5, hi5, lo_kind, hi_kind
+
+    @staticmethod
+    def _plane_law_active_bounds(off4, grad4, raw_roll, lo5, hi5, lo_kind, hi_kind, lo_fk, hi_fk):
+        """Active bounds dict {joint_name: 'phys'|'support'|'both'} for one solved candidate."""
+        ab = {}
+        for j in range(4):
+            v, g = float(off4[j]), float(grad4[j])
+            if np.isfinite(lo5[j]) and v <= lo5[j] + 1e-3 and (lo5[j] < -1e-3 or g > 1e-4):
+                ab[ARM_JOINT_NAMES[j]] = lo_kind[j]
+            elif np.isfinite(hi5[j]) and v >= hi5[j] - 1e-3 and (hi5[j] > 1e-3 or g < -1e-4):
+                ab[ARM_JOINT_NAMES[j]] = hi_kind[j]
+            elif lo_fk[j] > lo5[j] + 1e-6 and v <= lo_fk[j] + 1e-3 and g > 1e-4:
+                ab[ARM_JOINT_NAMES[j]] = 'phys'
+            elif hi_fk[j] < hi5[j] - 1e-6 and v >= hi_fk[j] - 1e-3 and g < -1e-4:
+                ab[ARM_JOINT_NAMES[j]] = 'phys'
+        if raw_roll is not None:
+            if np.isfinite(lo5[ROLL]) and raw_roll < lo5[ROLL] - 1e-6:
+                ab[ARM_JOINT_NAMES[ROLL]] = lo_kind[ROLL]
+            elif np.isfinite(hi5[ROLL]) and raw_roll > hi5[ROLL] + 1e-6:
+                ab[ARM_JOINT_NAMES[ROLL]] = hi_kind[ROLL]
+        return ab
+
+    @staticmethod
+    def _summarize_bound_by(active_bounds):
+        if not active_bounds:
+            return 'none'
+        kinds = set(active_bounds.values())
+        if 'both' in kinds or ('phys' in kinds and 'support' in kinds):
+            return 'both'
+        return 'phys' if 'phys' in kinds else 'support'
+
+    def _plane_law_solve(self, plane, wanted_xyz, roll_cand, lo4, hi4, *, pitch_target_rad=None,
+                         priority_on_bound=False):
+        """Bounded exact-FK nonlinear least squares per candidate inside physical limits ∩ step support:
+            argmin_{lo4 <= dq <= hi4} || r(q_hat0 + [dq, droll, 0]) - r* ||_2^2
+        with r = [x, y, z, L_jaw * wrap(pitch - pitch_target)] in mm (1:1 weighted, zero new weights).
+        When priority_on_bound=True and the full 4-coordinate pose hits a bound (||r|| > PLANE_LAW_STOP_MM),
+        solves lexicographically in order position (XY) -> [turn on roll joint] -> height (Z) -> pitch."""
+        wanted_xyz = np.atleast_2d(np.asarray(wanted_xyz, np.float64))
+        n = len(wanted_xyz)
+        r_cand = (np.zeros(n, np.float64) if roll_cand is None
+                  else np.broadcast_to(np.asarray(roll_cand, np.float64), (n,)).copy())
+        lo4 = np.asarray(lo4, np.float64).reshape(4)
+        hi4 = np.asarray(hi4, np.float64).reshape(4)
+        q_hat0 = plane['q_hat0']
+        jaw0_mm = plane['jaw0_mm']
+        pitch0_rad = float(plane['pitch0_rad']) if pitch_target_rad is None else float(pitch_target_rad)
+        jaw_len = float(plane['jaw_length_mm'])
+        target_xyz = jaw0_mm[None, :] + wanted_xyz
+
+        # On real SO-101 kinematics, to_hinges clips arm joints to [-100, 100]; solve over the non-flat FK sub-box
+        # [lo_fk, hi_fk] <= [lo4, hi4] so iterates never stall on the constant plateau |q_hat0 + dq| > 100.
+        if _camera_can_fast_fk(self.camera):
+            q4 = q_hat0[:4]
+            lo_fk = np.maximum(lo4, np.minimum(-100.0 - q4, hi4))
+            hi_fk = np.minimum(hi4, np.maximum(100.0 - q4, lo4))
+            lo_fk = np.minimum(lo_fk, hi_fk)
+        else:
+            lo_fk, hi_fk = lo4.copy(), hi4.copy()
+        x_init = np.clip(np.zeros(4, np.float64), lo_fk, hi_fk)
+
+        x = np.repeat(x_init[None, :], n, axis=0)
+        lam = np.full(n, 1e-3, np.float64)
+        iters = np.zeros(n, np.int32)
+        fk_calls = 0
+
+        def eval_states(idx, x_sub, need_jac=True):
+            nonlocal fk_calls
+            q6 = np.repeat(q_hat0[None, :], len(idx), axis=0)
+            q6[:, :4] += x_sub
+            q6[:, ROLL] += r_cand[idx]
+            jw, pt, jac = _camera_jaw_pitch_and_jac_mm(self.camera, q6, jaw_len, need_jac=need_jac)
+            fk_calls += len(idx)
+            res = np.empty((len(idx), 4), np.float64)
+            res[:, :3] = jw - target_xyz[idx]
+            dp = pt - pitch0_rad
+            res[:, 3] = jaw_len * np.arctan2(np.sin(dp), np.cos(dp))
+            return res, jac
+
+        if np.all(r_cand == r_cand[0]):
+            q0_6 = q_hat0.copy()
+            q0_6[:4] += x_init
+            q0_6[ROLL] += r_cand[0]
+            jw0, pt0, jac0 = _camera_jaw_pitch_and_jac_mm(self.camera, q0_6[None, :], jaw_len, need_jac=True)
+            fk_calls += 1
+            r = np.empty((n, 4), np.float64)
+            r[:, :3] = jw0[0][None, :] - target_xyz
+            dp0 = float(pt0[0]) - pitch0_rad
+            r[:, 3] = jaw_len * math.atan2(math.sin(dp0), math.cos(dp0))
+            J = np.repeat(jac0, n, axis=0)
+        else:
+            r, J = eval_states(np.arange(n), x, need_jac=True)
+
+        r0_norm = np.linalg.norm(r, axis=1)
+        active = np.isfinite(r).all(axis=1) & np.isfinite(J).all(axis=(1, 2)) & (r0_norm > PLANE_LAW_STOP_MM)
+        diag_idx = np.arange(4)
+
+        for _ in range(PLANE_LAW_MAX_ITERS):
+            idx = np.flatnonzero(active)
+            if len(idx) == 0:
+                break
+            iters[idx] += 1
+            r_a, J_a, x_a, lam_a = r[idx], J[idx], x[idx], lam[idx]
+            JtJ = np.einsum('nji,njk->nik', J_a, J_a)
+            g = np.einsum('nji,nj->ni', J_a, r_a)
+            col_norm2 = np.maximum(np.sum(J_a * J_a, axis=1), 1e-6)
+            H = JtJ.copy()
+            H[:, diag_idx, diag_idx] += lam_a[:, None] * col_norm2
+            a = lo_fk[None, :] - x_a
+            b = hi_fk[None, :] - x_a
+            try:
+                p = np.linalg.solve(H, -g[..., None])[..., 0]
+                unc_ok = np.isfinite(p).all(axis=1) & np.all(p >= a - 1e-12, axis=1) & np.all(p <= b + 1e-12, axis=1)
+            except np.linalg.LinAlgError:
+                p = np.zeros_like(x_a)
+                unc_ok = np.zeros(len(idx), dtype=bool)
+            for k in np.flatnonzero(~unc_ok):
+                p[k] = _solve_box_qp_4d(H[k], g[k], a[k], b[k])
+            p = np.clip(p, a, b)
+
+            Jp = np.einsum('nij,nj->ni', J_a, p)
+            Jp_norm = np.linalg.norm(Jp, axis=1)
+            cur_cost = 0.5 * np.sum(r_a * r_a, axis=1)
+            lin_r = r_a + Jp
+            pred_cost = 0.5 * np.sum(lin_r * lin_r, axis=1)
+            pred_red = cur_cost - pred_cost
+            d_rn_model = np.sqrt(2.0 * cur_cost) - np.sqrt(2.0 * np.maximum(pred_cost, 0.0))
+
+            done_local = (lam_a <= 1e-1) & (Jp_norm <= PLANE_LAW_STOP_MM) & (d_rn_model <= 0.1 * PLANE_LAW_STOP_MM)
+            done_local |= (pred_red <= 1e-14) & (lam_a >= 1e5)
+            if done_local.any():
+                active[idx[done_local]] = False
+                keep = ~done_local
+                if not keep.any():
+                    break
+                idx, p, x_a, cur_cost, pred_red = idx[keep], p[keep], x_a[keep], cur_cost[keep], pred_red[keep]
+
+            x_trial = np.clip(x_a + p, lo_fk[None, :], hi_fk[None, :])
+            r_trial, J_trial = eval_states(idx, x_trial, need_jac=True)
+            trial_ok = np.isfinite(r_trial).all(axis=1) & np.isfinite(J_trial).all(axis=(1, 2))
+            trial_cost = np.where(trial_ok, 0.5 * np.sum(r_trial * r_trial, axis=1), np.inf)
+            act_red = cur_cost - trial_cost
+            rho = np.where(pred_red > 1e-18, act_red / np.maximum(pred_red, 1e-18), -1.0)
+            acc = trial_ok & (act_red > 0.0) & (rho > 1e-4)
+            for k, gi in enumerate(idx):
+                if acc[k]:
+                    x[gi], r[gi], J[gi] = x_trial[k], r_trial[k], J_trial[k]
+                    if rho[k] > 0.75:
+                        lam[gi] = max(lam[gi] / 3.0, 1e-7)
+                    elif rho[k] > 0.25:
+                        lam[gi] = max(lam[gi] / 1.5, 1e-7)
+                    else:
+                        lam[gi] = min(lam[gi] * 2.0, 1e8)
+                    if float(np.linalg.norm(r_trial[k])) <= PLANE_LAW_STOP_MM:
+                        active[gi] = False
+                else:
+                    lam[gi] = min(lam[gi] * 5.0, 1e8)
+                    if lam[gi] >= 1e8:
+                        active[gi] = False
+
+        if np.any(x_init != 0.0):
+            no_imp = np.linalg.norm(r, axis=1) >= r0_norm - 1e-9
+            if no_imp.any():
+                x[no_imp] = 0.0
+        if priority_on_bound:
+            # Where the full 5-DOF pose hits a bound (||r|| > PLANE_LAW_STOP_MM),
+            # enforce priority position (XY) -> turn (independent roll joint) -> height (Z) -> pitch
+            # with zero new weights by relaxing pitch first, then height if XY still unbound.
+            def _refine_subset(sub_idx, rows_slice):
+                if len(sub_idx) == 0:
+                    return
+                xs = x[sub_idx].copy()
+                rs, Js = r[sub_idx].copy(), J[sub_idx].copy()
+                ls = np.full(len(sub_idx), 1e-3, np.float64)
+                act_s = np.linalg.norm(rs[:, rows_slice], axis=1) > PLANE_LAW_STOP_MM
+                for _ in range(PLANE_LAW_MAX_ITERS):
+                    loc = np.flatnonzero(act_s)
+                    if len(loc) == 0:
+                        break
+                    g_idx = sub_idx[loc]
+                    iters[g_idx] += 1
+                    ra = rs[loc][:, rows_slice]
+                    Ja = Js[loc][:, rows_slice, :]
+                    xa = xs[loc]
+                    la = ls[loc]
+                    JtJ_s = np.einsum('nji,njk->nik', Ja, Ja)
+                    g_s = np.einsum('nji,nj->ni', Ja, ra)
+                    cn2 = np.maximum(np.sum(Ja * Ja, axis=1), 1e-6)
+                    Hs = JtJ_s.copy()
+                    Hs[:, diag_idx, diag_idx] += la[:, None] * cn2
+                    a_s = lo_fk[None, :] - xa
+                    b_s = hi_fk[None, :] - xa
+                    try:
+                        ps = np.linalg.solve(Hs, -g_s[..., None])[..., 0]
+                        uok = np.isfinite(ps).all(axis=1) & np.all(ps >= a_s - 1e-12, axis=1) & np.all(ps <= b_s + 1e-12, axis=1)
+                    except np.linalg.LinAlgError:
+                        ps = np.zeros_like(xa)
+                        uok = np.zeros(len(loc), dtype=bool)
+                    for kk in np.flatnonzero(~uok):
+                        ps[kk] = _solve_box_qp_4d(Hs[kk], g_s[kk], a_s[kk], b_s[kk])
+                    ps = np.clip(ps, a_s, b_s)
+                    Jp_s = np.einsum('nij,nj->ni', Ja, ps)
+                    cc_s = 0.5 * np.sum(ra * ra, axis=1)
+                    pc_s = 0.5 * np.sum((ra + Jp_s) ** 2, axis=1)
+                    pr_s = cc_s - pc_s
+                    dr_s = np.sqrt(2.0 * cc_s) - np.sqrt(2.0 * np.maximum(pc_s, 0.0))
+                    dn_s = (la <= 1e-1) & (np.linalg.norm(Jp_s, axis=1) <= PLANE_LAW_STOP_MM) & (dr_s <= 0.1 * PLANE_LAW_STOP_MM)
+                    dn_s |= (pr_s <= 1e-14) & (la >= 1e5)
+                    if dn_s.any():
+                        act_s[loc[dn_s]] = False
+                        kp = ~dn_s
+                        if not kp.any():
+                            break
+                        loc, g_idx, ps, xa, cc_s, pr_s = loc[kp], g_idx[kp], ps[kp], xa[kp], cc_s[kp], pr_s[kp]
+                    xt = np.clip(xa + ps, lo_fk[None, :], hi_fk[None, :])
+                    rt, Jt = eval_states(g_idx, xt, need_jac=True)
+                    rt_sub = rt[:, rows_slice]
+                    tok = np.isfinite(rt).all(axis=1) & np.isfinite(Jt).all(axis=(1, 2))
+                    tc = np.where(tok, 0.5 * np.sum(rt_sub * rt_sub, axis=1), np.inf)
+                    ar = cc_s - tc
+                    rh = np.where(pr_s > 1e-18, ar / np.maximum(pr_s, 1e-18), -1.0)
+                    ac_s = tok & (ar > 0.0) & (rh > 1e-4)
+                    for kk, li in enumerate(loc):
+                        if ac_s[kk]:
+                            xs[li], rs[li], Js[li] = xt[kk], rt[kk], Jt[kk]
+                            ls[li] = max(ls[li] / 3.0, 1e-7) if rh[kk] > 0.75 else (max(ls[li] / 1.5, 1e-7) if rh[kk] > 0.25 else min(ls[li] * 2.0, 1e8))
+                            if float(np.linalg.norm(rt_sub[kk])) <= PLANE_LAW_STOP_MM:
+                                act_s[li] = False
+                        else:
+                            ls[li] = min(ls[li] * 5.0, 1e8)
+                            if ls[li] >= 1e8:
+                                act_s[li] = False
+                x[sub_idx], r[sub_idx], J[sub_idx] = xs, rs, Js
+
+            need_xyz = np.flatnonzero(np.linalg.norm(r, axis=1) > PLANE_LAW_STOP_MM)
+            if len(need_xyz):
+                _refine_subset(need_xyz, slice(0, 3))
+                need_xy = need_xyz[np.linalg.norm(r[need_xyz, :2], axis=1) > PLANE_LAW_STOP_MM]
+                if len(need_xy):
+                    _refine_subset(need_xy, slice(0, 2))
+        grads = np.einsum('nji,nj->ni', J, r)
+        return x, r, iters, fk_calls, grads, lo_fk, hi_fk
+
+    def _close_gate_check(self, q, target_xy_mm, mm_per_px, fish_size_px, fish_token_cs, fish_axis, *, pose=None):
+        """Physical close gate in the table plane (zero free constants): the measured jaw midpoint at `q` (or optional
+        override `pose`) must lie inside the 2D capture rectangle of open jaw gap G(q), pad width P, object (L, W) and
+        misalignment angle alpha."""
+        q_use = np.asarray(q if pose is None else pose, np.float64)
+        jaw_xy = np.asarray(self.camera.jaw(q_use[None]), np.float64)[0, :2] * 1000.
+        d = np.asarray(target_xy_mm, np.float64) - jaw_xy
+        dist_mm = float(np.linalg.norm(d))
+        u_close = np.asarray(self.camera.jaw_line(q_use[None]), np.float64)[0]
+        gap_mm = float(self.camera.jaw_gap_mm(q))
+        pad_mm = float(self.camera.jaw_pad_width_mm())
+        obj_l_mm = obj_w_mm = None
+        size_source = 'unavailable'
+        if self.task_geometry is not None:
+            obj_l_mm = float(self.task_geometry['object_length_mm'])
+            obj_w_mm = float(self.task_geometry['grasp_jaw_gap_mm'])
+            size_source = 'task_geometry'
+        elif fish_size_px is not None and mm_per_px is not None and np.isfinite(mm_per_px) and mm_per_px > 0.:
+            obj_l_mm = float(fish_size_px[0] * mm_per_px)
+            obj_w_mm = float(fish_size_px[1] * mm_per_px)
+            size_source = 'wrist_finder'
+        elif fish_axis is not None and fish_axis.get('length_m', 0.) > 0. and fish_axis.get('width_m', 0.) > 0.:
+            obj_l_mm = float(fish_axis['length_m'] * 1000.)
+            obj_w_mm = float(fish_axis['width_m'] * 1000.)
+            size_source = 'column_finder'
+        # One object axis, shared with the roll law (wrist, then column, then none).
+        if fish_axis is not None and np.isfinite(u_close).all():
+            cos_c = float(np.clip(abs(float(u_close @ np.asarray(fish_axis['direction'], np.float64))), 0., 1.))
+            alpha = float(np.arcsin(cos_c))
+            axis_source = str(fish_axis.get('source') or 'column')
+        elif self.align_roll:
+            alpha = None
+            axis_source = 'none'
+        else:
+            alpha = 0.
+            axis_source = 'disabled'
+        d_close = d_across = tol_close = tol_across = w_eff = None
+        aimed = False
+        if (alpha is not None and np.isfinite(u_close).all() and np.isfinite(gap_mm) and gap_mm > 0.
+                and obj_l_mm is not None and obj_w_mm is not None and obj_l_mm > 0. and obj_w_mm > 0.):
+            u_across = np.array((-u_close[1], u_close[0]), np.float64)
+            d_close = float(abs(d @ u_close))
+            d_across = float(abs(d @ u_across))
+            ca, sa = math.cos(alpha), math.sin(alpha)
+            w_whole = obj_w_mm * ca + obj_l_mm * sa
+            w_strip = (obj_w_mm / ca + pad_mm * math.tan(alpha)) if ca > 1e-6 else float('inf')
+            w_eff = float(min(w_whole, w_strip))
+            tol_close = float(.5 * (gap_mm - w_eff))
+            tol_across = float(.5 * (obj_l_mm * ca + obj_w_mm * sa))
+            aimed = bool(tol_close > 0. and tol_across > 0. and d_close <= tol_close and d_across <= tol_across)
+        info = dict(units='mm', pose='measured' if pose is None else 'override', aimed=aimed, size_source=size_source,
+                    axis_source=axis_source,
+                    open_gap_mm=gap_mm, pad_width_mm=pad_mm,
+                    obj_length_mm=obj_l_mm, obj_width_mm=obj_w_mm,
+                    angle_deg=None if alpha is None else float(math.degrees(alpha)), w_eff_mm=w_eff,
+                    d_mm=dist_mm, d_close_mm=d_close, d_across_mm=d_across,
+                    tol_close_mm=tol_close, tol_across_mm=tol_across)
+        if alpha is None:
+            info['reason'] = 'no_fish_axis'
+        return aimed, d, dist_mm, info
+
+    def _plane_law_target(self, q, token_px, target_xy_mm, gate_close, jaw_height, record, response):
+        """Resolve table-plane target_xy_mm and mm_per_px from measured q (before any forecast)."""
+        aimed = record.get('aimed_by')
+        obj = record.get('object')
+        mm_per_px = None
+        if aimed == 'box_solid' and target_xy_mm is not None:
+            phase, target_source = 'box_solid', 'box_solid'
+            target_xy = np.asarray(target_xy_mm, np.float64).reshape(2)
+        elif aimed == 'column_fish' and target_xy_mm is not None:
+            phase, target_source = 'column_fish', 'column_fish'
+            target_xy = np.asarray(target_xy_mm, np.float64).reshape(2)
+        elif aimed == 'wrist' and obj == 'fish':
+            phase = ('wrist_fish_closing' if (gate_close and jaw_height is not None and not self.grasped)
+                     else 'wrist_fish_approach')
+            exact = None
+            if self.wrist_camera is not None and self._wrist_pixel is not None and self.camera is not None:
+                exact = self.wrist_camera.cast(q, self._wrist_pixel,
+                                               float(self.camera.table_z) + self._object_height_m()[0])
+            if exact is not None:
+                target_xy = np.asarray(exact[:2], np.float64) * 1000.
+                target_source = 'wrist_camera'
+                mm_per_px = self.wrist_camera.mm_per_px(q, exact)
+            elif isinstance(response, GeometricResponse):
+                plane_z = None if self.camera is None else float(self.camera.table_z) + self._object_height_m()[0]
+                pt, mm_per_px = response.table_point(q, token_px, plane_z=plane_z)
+                if pt is not None and np.isfinite(pt[:2]).all():
+                    target_xy = np.asarray(pt[:2], np.float64) * 1000.
+                    target_source = 'wrist_geometric'
+                else:
+                    target_xy, target_source = None, None
+            else:
+                target_xy, target_source = None, None
+        else:
+            return None
+        return phase, target_source, target_xy, mm_per_px
+
+    def _plane_law_setup(self, q, token_px, paths0, target_xy_mm, gate_close, jaw_height, record, response,
+                         *, target_info=None):
+        """Prepare the table-plane law for box_solid, column_fish, and wrist/fish; returns None for wrist/box."""
+        if target_info is None:
+            target_info = self._plane_law_target(q, token_px, target_xy_mm, gate_close, jaw_height, record, response)
+        if target_info is None:
+            return None
+        phase, target_source, target_xy, mm_per_px = target_info
+        self.plane_law_attempts += 1
+        if target_xy is None or not np.isfinite(target_xy).all():
+            self.plane_law_fallbacks += 1
+            return dict(active=False, fallback=True, phase=phase, target_source=target_source,
+                        target_xy_mm=None, mm_per_px=mm_per_px, reason='target_point_unavailable',
+                        attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
+        if self.camera is None:
+            self.plane_law_fallbacks += 1
+            return dict(active=False, fallback=True, phase=phase, target_source=target_source,
+                        target_xy_mm=target_xy.tolist(), mm_per_px=mm_per_px, reason='camera_unavailable',
+                        attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
+        q_hat0 = np.asarray(paths0[0, PREFIX], np.float64).reshape(6)
+        if not np.isfinite(q_hat0).all():
+            self.plane_law_fallbacks += 1
+            return dict(active=False, fallback=True, phase=phase, target_source=target_source,
+                        target_xy_mm=target_xy.tolist(), mm_per_px=mm_per_px, reason='non_finite',
+                        attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
         try:
-            heights = np.asarray(jaw_height(states), np.float64).reshape(-1)
+            jaw_len = float(self.camera.jaw_length_mm())
+            jw0, pt0, _ = _camera_jaw_pitch_and_jac_mm(self.camera, q_hat0[None], jaw_len, need_jac=False)
+            jaw0 = np.asarray(jw0[0], np.float64)
+            pit0 = float(pt0[0])
         except Exception:
-            return None
-        if heights.shape != (2 * ARM,) or not np.isfinite(heights).all():
-            return None
-        row = (heights[0::2] - heights[1::2]) / (2 * FD_STEP)
-        searched = np.vstack((np.asarray(response.jacobian, np.float64), row[None]))[:, list(SEARCH_JOINTS)]
-        if np.linalg.matrix_rank(searched, tol=1e-6) < 3:
-            return None
-        weight = np.diag(MAX_OFFSET ** 2)
-        return weight @ searched.T @ np.linalg.inv(searched @ weight @ searched.T)
+            jaw0, pit0, jaw_len = None, np.nan, np.nan
+        if jaw0 is None or not (np.isfinite(jaw0).all() and np.isfinite(pit0) and np.isfinite(jaw_len) and jaw_len > 0.):
+            self.plane_law_fallbacks += 1
+            return dict(active=False, fallback=True, phase=phase, target_source=target_source,
+                        target_xy_mm=target_xy.tolist(), mm_per_px=mm_per_px, reason='kinematics_unavailable',
+                        attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
+        return dict(active=True, fallback=False, phase=phase, target_source=target_source,
+                    target_xy_mm=target_xy, mm_per_px=mm_per_px, q_hat0=q_hat0,
+                    jaw0_mm=jaw0, pitch0_rad=pit0, jaw_length_mm=jaw_len,
+                    attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
+
+    def _plane_law_solid_avoid(self, q, proposal, plane, roll, plane_lo5, plane_hi5,
+                               plane_lo_kind, plane_hi_kind, forecast, admissible,
+                               plane_err, sagged, descended, arc, *, wanted_rise_prop=0.0,
+                               pitch_target_rad=None, priority_on_bound=False, pitched=None):
+        """One-parameter solid-avoidance family (no move table, no hand-set numbers):
+        wanted shift from q is (need_xy, wanted_rise + r) for r >= 0, limited to the same
+        PLANE_LAW_REACH_MM (100 mm) reach by the existing scaling (direction kept: larger r makes
+        the block steeper and shorter; r -> inf is a pure vertical lift from q), solved inside
+        physical_limits intersect STEP_SUPPORT_R_J. Takes the SMALLEST r whose block the gate
+        admits via bisection between r = 0 and r_max (vertical to within the gate's own path
+        resolution). If no r is admitted, returns best_idx=None so nothing new happens."""
+        jaw_q = np.asarray(self.camera.jaw(np.asarray(q, np.float64)[None])[0], np.float64) * 1000.
+        jaw0 = np.asarray(plane['jaw0_mm'], np.float64)
+        delta_prop = jaw0 - jaw_q
+        need_xy = np.asarray(plane['target_xy_mm'], np.float64) - jaw_q[:2]
+        wanted_rise = float(delta_prop[2]) + float(wanted_rise_prop)
+        rmax = float(PLANE_LAW_REACH_MM)
+
+        # Gate's own path resolution in XY mm at the current pose: interpolation_step_position * ||J_xy||.
+        step_u = float(getattr(self, '_solid_path_step_units', PATH_INTERPOLATION_STEP_POSITION))
+        base_q = np.asarray(proposal[-1], np.float64)
+        fd_pts = np.repeat(base_q[None], 5, 0)
+        for ji in range(4):
+            fd_pts[ji + 1, ji] += 1.0
+        fd_jaws = np.asarray(self.camera.jaw(fd_pts), np.float64) * 1000.0
+        jac_xy = (fd_jaws[1:, :2] - fd_jaws[0:1, :2]).T
+        eps_mm = max(step_u * float(np.max(np.linalg.norm(jac_xy, axis=0))), step_u)
+
+        raw_roll = None if roll is None else np.array([float(roll['guess'])], np.float64)
+        roll_cand = (
+            np.clip(raw_roll, plane_lo5[ROLL], plane_hi5[ROLL])
+            if raw_roll is not None else None
+        )
+
+        def move_q_of_r(r_val):
+            v = np.array([need_xy[0], need_xy[1], wanted_rise + float(r_val)], np.float64)
+            nv = float(np.linalg.norm(v))
+            return v * (rmax / nv) if nv > rmax else v
+
+        checks = 0
+        fk_total = 0
+        lewm_calls = 0
+
+        def eval_r(r_val):
+            nonlocal checks, fk_total, lewm_calls
+            mq = move_q_of_r(r_val)
+            w_xyz = mq - delta_prop
+            offset, cand_res, cand_it, fkc, cand_grad, lo_fk, hi_fk = self._plane_law_solve(
+                plane, w_xyz[None], roll_cand, plane_lo5[:4], plane_hi5[:4],
+                pitch_target_rad=pitch_target_rad, priority_on_bound=priority_on_bound,
+            )
+            fk_total += int(fkc)
+            full_off = np.c_[offset, roll_cand] if roll_cand is not None else offset
+            cand = self.candidates(proposal, full_off)
+            checks += 1
+            if not self._admit_check(admissible, cand[0]):
+                return False, cand, full_off, offset, cand_res, cand_it, cand_grad, lo_fk, hi_fk, mq, w_xyz, None
+            cand_path = np.asarray(forecast(cand), np.float64)
+            lewm_calls += 1
+            ok = self._admit_check(admissible, cand[0], cand_path[0, 1:])
+            return ok, cand, full_off, offset, cand_res, cand_it, cand_grad, lo_fk, hi_fk, mq, w_xyz, cand_path
+
+        dxy = float(np.linalg.norm(need_xy))
+        alpha_max = math.acos(min(0.999999, eps_mm / rmax))
+        if dxy <= eps_mm or math.atan2(wanted_rise, dxy) >= alpha_max:
+            r_max = max(0.0, rmax - wanted_rise)
+            hi_res = eval_r(r_max)
+            if not hi_res[0]:
+                return dict(best_idx=None, checks=checks, fk_calls=fk_total, lewm_calls=lewm_calls, candidates=checks,
+                            r_star_mm=None, r_max_mm=float(r_max), eps_mm=float(eps_mm))
+            lo_r, hi_r, best_res = 0.0, r_max, hi_res
+            n_steps = 0 if hi_r <= eps_mm else int(math.ceil(math.log2(hi_r / eps_mm)))
+            for _ in range(n_steps):
+                mid_r = 0.5 * (lo_r + hi_r)
+                m_res = eval_r(mid_r)
+                if m_res[0]:
+                    hi_r, best_res = mid_r, m_res
+                else:
+                    lo_r = mid_r
+            r_star = hi_r
+        else:
+            alpha_0 = math.atan2(wanted_rise, dxy)
+            r_max = max(0.0, dxy * math.tan(alpha_max) - wanted_rise)
+            hi_res = eval_r(r_max)
+            if not hi_res[0]:
+                return dict(best_idx=None, checks=checks, fk_calls=fk_total, lewm_calls=lewm_calls, candidates=checks,
+                            r_star_mm=None, r_max_mm=float(r_max), eps_mm=float(eps_mm))
+            lo_a, hi_a, best_res = alpha_0, alpha_max, hi_res
+            n_steps = max(1, int(math.ceil(math.log2(max(1.0, rmax * (hi_a - lo_a) / eps_mm)))))
+            for _ in range(n_steps):
+                mid_a = 0.5 * (lo_a + hi_a)
+                r_mid = max(0.0, dxy * math.tan(mid_a) - wanted_rise)
+                m_res = eval_r(r_mid)
+                if m_res[0]:
+                    hi_a, best_res = mid_a, m_res
+                else:
+                    lo_a = mid_a
+            r_star = max(0.0, dxy * math.tan(hi_a) - wanted_rise)
+
+        _, cand, full_off, offset, cand_res, cand_it, cand_grad, lo_fk, hi_fk, mq_win, w_win, path = best_res
+        if path is None:
+            path = np.asarray(forecast(cand), np.float64)
+            lewm_calls += 1
+        guess = plane_err(path)
+        p_cost = np.zeros(len(path)) if pitched is None else pitched(path)
+        costs = np.linalg.norm(guess, axis=1) + sagged(path) + descended(path) + arc(path) + p_cost
+        ab = self._plane_law_active_bounds(
+            offset[0], cand_grad[0],
+            None if raw_roll is None else float(raw_roll[0]),
+            plane_lo5, plane_hi5, plane_lo_kind, plane_hi_kind, lo_fk, hi_fk,
+        )
+        return dict(
+            best_idx=0,
+            checks=checks,
+            fk_calls=fk_total,
+            lewm_calls=lewm_calls,
+            candidates=checks,
+            batch=cand,
+            path=path,
+            guess=guess,
+            costs=costs,
+            offset=full_off,
+            wanted_from_q=mq_win[None],
+            wanted_xyz=w_win[None],
+            reach_lim=np.array([float(np.linalg.norm(mq_win)) >= rmax - 1e-6]),
+            res_mm=cand_res,
+            iters=cand_it,
+            ab=ab,
+            roll_clipped=np.array([bool(raw_roll is not None and abs(float(roll_cand[0]) - float(raw_roll[0])) > 1e-6)]),
+            r_star_mm=float(r_star),
+            r_max_mm=float(r_max),
+            eps_mm=float(eps_mm),
+        )
 
     def _align(self, q, proposal, token_px, forecast, admissible, record, gate_close, commit, response=None,
-               target=None, units='px', floor=None, lift=False, jaw_height=None, fish_axis=None, reach=1.):
-        """The paper's step on one object: candidates ranked by the forecast offset of the object from the jaw centre
-        (token_px: its offset now, in the response's units); a close (gate_close) is deferred while that offset exceeds
-        close_tolerance_px. response: another geometry for this object (the box's rim plane; section 17.118 a JawTable,
-        in mm against the box solid's centre), default the planner's; target in its units, default target_px.
-        floor (a JawTable, section 17.118 b): no candidate whose forecast jaws end more than HEIGHT_SLACK_MM lower than
-        the Actor's own forecast is chosen; the height, and lifting over what is in the way, stay the Actor's.
-        lift (with floor; section 17.120, the carry): the search also moves the jaws' height, and each mm the forecast
-        jaws end below the Actor's own last command of the block costs SAG_WEIGHT, so the arm ends where the Actor
-        commanded although it sags under the fish.
-        jaw_height (section 17.140; aiming at the fish in the wrist picture, no floor): while the Actor closes, the
-        search also moves the jaws' height, each mm the forecast jaws are above GRASP_MM at the close check costs
-        DESCEND_WEIGHT, and the close is also held back while they are above CLOSE_HIGH_MM there.
-        fish_axis (align_roll; the fish on the table, fish_on_table): the search also turns the wrist roll from a
-        first-order guess of the turn that lays the jaw line across the fish (both on the table; the jaw line by forward
-        kinematics in the column camera's frame, its turn per roll unit by central differences), each unit of the arc
-        the fish's ends are from lying across the forecast jaw line (arc_from_across; in the cost's units: wrist px at
-        the fish's depth, or mm) costs ORIENT_WEIGHT, and a close is also held back while that arc is longer than
-        ORIENT_TOLERANCE_PX at the close check. reach: the search box's scale (FAR_SCALE while the column fish leads
-        far jaws)."""
+               target=None, units='px', target_xy_mm=None, lift=False, jaw_height=None, fish_axis=None,
+               fish_size_px=None, fish_token_cs=None):
+        """Table-plane CEM search (box_solid, column_fish, wrist/fish in mm via bounded exact-FK NLS inside
+        physical_limits intersect LeWM step support r_j) and non-law pixel search for wrist/box (px, MAX_OFFSET)."""
         token_px = np.asarray(token_px, np.float64)
         target = self.target if target is None else np.asarray(target, np.float64)
-        record.update(units=units, search_scale=float(reach))
+        record.update(units=units)
         response = self.response if response is None else response
-        geometry = response if isinstance(response, GeometricResponse) else None
-        if isinstance(response, GeometricResponse):
+        is_plane_phase = bool(record.get('object') == 'fish' or record.get('aimed_by') == 'box_solid')
+        if not is_plane_phase and isinstance(response, GeometricResponse):
             response = response.local(q, token_px)
             if response is None:
                 record.update(reason='geometry_unavailable')
@@ -970,14 +2142,13 @@ class AlignmentCEM:
             record.update(local_jacobian_px_per_unit=response.jacobian.tolist())
         roll = None
         if fish_axis is not None:
-            # the cost's units per metre on the table: mm, or the wrist's px at the fish's depth
-            scale = 1000. if units == 'mm' else None if geometry is None else geometry.table_scale(q, token_px)
+            scale = 1000.
             around = np.repeat(q[None], 3, 0)
             around[1, ROLL] += FD_STEP
             around[2, ROLL] -= FD_STEP
             lines = self.camera.jaw_line(around)
-            if scale is None or not np.isfinite(lines).all():
-                record.update(roll=dict(reason='geometry_unavailable' if scale is None else 'jaw_line_upright'))
+            if not np.isfinite(lines).all():
+                record.update(roll=dict(reason='jaw_line_upright'))
             else:
                 axis = fish_axis['direction']
                 normal = np.asarray((-axis[1], axis[0]))           # the jaw line lies across the fish along a normal
@@ -985,144 +2156,460 @@ class AlignmentCEM:
                 turn = float(np.arctan2(lines[0, 0] * normal[1] - lines[0, 1] * normal[0], lines[0] @ normal))
                 yaw = np.arctan2(lines[1:, 1], lines[1:, 0])
                 rate = float(np.angle(np.exp(1j * (yaw[0] - yaw[1])))) / (2 * FD_STEP)   # jaw line turn, rad per unit
-                guess = float(np.clip(turn / rate, -MAX_ROLL_OFFSET, MAX_ROLL_OFFSET)) if abs(rate) > 1e-4 else 0.
+                guess = (float(np.clip(turn / rate, -self.max_roll_offset, self.max_roll_offset))
+                         if abs(rate) > 1e-4 else 0.)
                 roll = dict(scale=scale, rate=rate, turn=turn, guess=guess, line=lines[0])
 
-        def arc(path, state=PREFIX):
+        def close_symmetric_arc(path, state=PREFIX):
             if roll is None:
                 return np.zeros(len(path))
             distance = arc_from_across(fish_axis, self.camera.jaw_line(np.asarray(path)[:, state]))
             # an upright forecast jaw line holds nothing across: the longest arc
             return roll['scale'] * np.where(np.isfinite(distance), distance, .25 * np.pi * fish_axis['length_m'])
+
+        def arc(path, state=PREFIX):
+            if roll is None:
+                return np.zeros(len(path))
+            if 'target_units' in roll:
+                remaining = (roll['target_units'] - np.asarray(path)[:, state, ROLL]) * roll['rate']
+                distance = .5 * fish_axis['length_m'] * np.abs(remaining)
+                return roll['scale'] * np.where(np.isfinite(distance), distance, math.pi * fish_axis['length_m'])
+            return close_symmetric_arc(path, state)
+
+        def jaw_z_mm(states):
+            s = np.asarray(states, np.float64)
+            return np.asarray(self.camera.jaw(s.reshape(-1, 6)), np.float64)[:, 2].reshape(s.shape[:-1]) * 1000.
+
+        band_low =(None if (self.task_geometry is None or self.task_geometry.get('closing_band_low_mm') is None)
+                    else float(self.task_geometry['closing_band_low_mm']))
+        band_high = (None if (self.task_geometry is None or self.task_geometry.get('closing_band_high_mm') is None)
+                     else float(self.task_geometry['closing_band_high_mm']))
+        has_closing_band = bool(band_low is not None and band_high is not None)
+        use_mid_band = bool(self._uses_jaw_mid_band() and self.camera is not None)
+        height_mode = 'jaw_midpoint' if use_mid_band else 'legacy_lowest_anchor_no_v5_band'
+        has_height_source = bool(use_mid_band or jaw_height is not None)
+        # The closing band and the grasp-point height are measured in the demonstrations with the jaws ON the
+        # object (closed frames). The same quantity is evaluated here in the same jaw state: the jaw-midpoint height
+        # this arm pose has at the demonstrated held reading. The fixed finger sets the grasp height; the present
+        # opening does not (open jaws read 3.4-6.1 mm higher at the same arm pose, which put the band's top below
+        # the table for wide-open jaws). XY aim stays at the present opening (the object sits in the open gap).
+        held_reading = (float(self.task_geometry['grasp_jaw_reading'])
+                        if use_mid_band and self.task_geometry.get('grasp_jaw_reading') is not None else None)
+        height_jaw_state = 'held_reading' if held_reading is not None else 'present_opening'
+        # Whether the jaws are DOWN is a statement about the table, so the close is gated with the quantity the
+        # table constraint itself uses: the gripper's lowest clearance above the table in its present state, against
+        # the highest such clearance at which the demonstrations were closing (same gate function, same present
+        # state). The grasp-point height above stays the pose the descent steers to; it cannot be the gate: with the
+        # moving finger underneath, the open fingertip reaches the table before the grasp point reaches its height.
+        if use_mid_band and jaw_height is not None:
+            if self.task_geometry.get('v4_closing_band_high_mm') is None:
+                raise ValueError('task_geometry lacks v4_closing_band_high_mm (highest lowest-clearance of the '
+                                 'demonstrated closing frames)')
+            clearance_high = float(self.task_geometry['v4_closing_band_high_mm'])
+        else:
+            clearance_high = None
+
+        def grasp_z_mm(states):
+            s = np.array(states, np.float64)
+            if held_reading is not None:
+                s[..., 5] = held_reading
+            return jaw_z_mm(s)
+
+        def measured_close_height_mm(q_vec):
+            if use_mid_band:
+                return float(grasp_z_mm(q_vec) - float(self.camera.table_z) * 1000.)
+            return float(np.asarray(jaw_height(np.asarray(q_vec, np.float64)[None]), np.float64).reshape(-1)[0])
+
+        # Decide close deferral from measured q BEFORE any forecast/search so every
+        # scored candidate (paths[0], plane_err, close_heights, descended, h0_close, selector) uses the sent jaw.
+        pre_target = (self._plane_law_target(q, token_px, target_xy_mm, gate_close, jaw_height, record, response)
+                      if is_plane_phase else None)
+        pre_plane_ok = bool(pre_target is not None and pre_target[2] is not None
+                            and np.isfinite(pre_target[2]).all() and self.camera is not None)
+        close_gate_info = None
+        if pre_plane_ok:
+            aimed, close_px, close_cost, close_gate_info = self._close_gate_check(
+                q, pre_target[2], pre_target[3], fish_size_px, fish_token_cs, fish_axis)
+        elif pre_target is not None:
+            close_px = np.zeros(2, np.float64)
+            close_cost = float('inf')
+            aimed = False
+            close_gate_info = dict(units='mm', aimed=False,
+                                   reason='camera_unavailable' if pre_target[2] is not None else 'target_point_unavailable')
+        else:
+            close_px = None
+            close_cost = None
+            aimed = True
+        near_fish = self._is_near_fish(record, dist_mm=close_cost)
+        pre_aimed_over_fish = bool(pre_plane_ok and aimed and has_height_source
+                                   and not lift and not self.grasped and near_fish)
+        pre_use_descend = bool(pre_aimed_over_fish and has_closing_band)
+        measured_close_height = None if not pre_use_descend else measured_close_height_mm(q)
+        if pre_use_descend and clearance_high is not None:
+            gate_quantity, gate_high = 'table_clearance_present', clearance_high
+            gate_height = float(np.asarray(jaw_height(np.asarray(q, np.float64)[None]), np.float64).reshape(-1)[0])
+        else:
+            gate_quantity, gate_high, gate_height = 'close_height', band_high, measured_close_height
+        high = bool(aimed and gate_height is not None and gate_high is not None and gate_height > gate_high)
+        deferred = bool(gate_close and (not aimed or high))
+        if deferred:
+            proposal = proposal.copy()
+            proposal[:, 5] = float(q[5])
         commands = [proposal[None].copy()]
         paths = [np.asarray(forecast(commands[0]), np.float64)]
-        predicted = [self.predicted_offset(q, token_px, paths[0], response)]
+        plane = (self._plane_law_setup(q, token_px, paths[0], target_xy_mm, gate_close, jaw_height, record, response,
+                                       target_info=pre_target)
+                 if is_plane_phase else None)
+        plane_active = bool(plane is not None and plane['active'])
+        plane_fallback = bool(plane is not None and plane['fallback'])
+        if plane_fallback and pre_plane_ok:
+            close_px = np.zeros(2, np.float64)
+            close_cost = float('inf')
+            aimed = False
+            close_gate_info = dict(units='mm', aimed=False, reason=plane['reason'])
+            measured_close_height = None
+            high = False
+            if gate_close and not deferred:
+                deferred = True
+                proposal = proposal.copy()
+                proposal[:, 5] = float(q[5])
+                commands = [proposal[None].copy()]
+                paths = [np.asarray(forecast(commands[0]), np.float64)]
+
+        def plane_err(path, state=PREFIX):
+            jaws = np.asarray(self.camera.jaw(np.asarray(path)[:, state]), np.float64)[:, :2] * 1000.
+            return plane['target_xy_mm'][None] - jaws
+
+        predicted = ([plane_err(paths[0])] if plane_active else
+                     [np.zeros((1, 2), np.float64)] if plane_fallback else
+                     [self.predicted_offset(q, token_px, paths[0], response)])
         offsets = [np.zeros((1, len(SEARCH_JOINTS) + (roll is not None)))]
-        lowest = None if floor is None else float(floor.height(paths[0][:, PREFIX])[0]) - HEIGHT_SLACK_MM
-        commanded = float(floor.height(proposal[PREFIX - 1])) if lift and floor is not None else None
-        descend = None
-        # section 17.140 b: only on the last approach -- the fish in the wrist picture with the jaws near it and nothing
-        # grasped yet in this trial (those after a release are none of the descent's business). 11/03: near it is where
-        # the wrist aims at all (the column fish leads jaws further than NEAR_FISH_MM); the fish within the close
-        # tolerance of the jaw centre is no longer asked for (rollf trial 1: with it 35 px off the Actor's close went
-        # ahead with the jaws 45-76 mm above it, no height asked)
-        if gate_close and jaw_height is not None and floor is None and not self.grasped:
-            descend = self._descent(q, response, jaw_height)
-            if descend is None:
-                record.update(descend='height_unavailable')
+        carry_height_source = None
+        if lift and plane_active:
+            actor_z_mm = float(jaw_z_mm(proposal[PREFIX - 1]))
+            ov_cl = (None if self.task_geometry is None
+                     else self.task_geometry.get('container_over_opening_min_clearance_mm'))
+            if (ov_cl is not None and np.isfinite(float(ov_cl)) and float(ov_cl) > 0.
+                    and self.camera is not None):
+                carry_z_mm = float(self.camera.table_z) * 1000. + float(ov_cl)
+                commanded = max(actor_z_mm, carry_z_mm)
+                carry_height_source = 'task_geometry.container_over_opening_min_clearance_mm'
+            else:
+                commanded = actor_z_mm
+                carry_height_source = 'legacy_actor_height_no_over_opening'
+        else:
+            commanded = None
+        obj_h_m, obj_h_source = self._object_height_m()
+        # Over an aimed open object, 5 joints solve 5 demonstrated coordinates:
+        # position (XY), turn (roll), grasp-point height (jaw_mid), and grasp pitch (grasp_pitch_rad).
+        aimed_over_fish = bool(plane_active and aimed and has_height_source
+                               and not lift and not self.grasped and near_fish)
+        use_descend = bool(aimed_over_fish and has_closing_band)
+        use_approach_floor = bool(plane_active and not aimed_over_fish and has_height_source and has_closing_band
+                                  and not lift and not self.grasped and near_fish)
+        grasp_family_rec = None
+        gf_pitch_rad = None
+        open_fish_aim = bool(plane_active and not lift and not self.grasped
+                             and record.get('object') == 'fish' and fish_axis is not None
+                             and self.camera is not None)
+        if open_fish_aim and self.clearance_gate is not None:
+            gf_q5_open = (float(proposal[-1, 5]) if float(proposal[-1, 5]) >= OPEN_GRIP else
+                          (float(q[5]) if float(q[5]) >= OPEN_GRIP else float(RELEASE_OPEN)))
+            gf_q, _, gf_pr, grasp_family_rec = select_grasp_family(
+                object_xy_mm=plane['target_xy_mm'],
+                object_axis=fish_axis['direction'],
+                box_solid=self.box_solid,
+                gate=self.clearance_gate,
+                camera=self.camera,
+                q_measured=q,
+                task_geometry=self.task_geometry,
+                lower=self.lower,
+                upper=self.upper,
+                q5_open=gf_q5_open,
+            )
+            if gf_q is not None:
+                gf_pitch_rad = float(gf_pr)
+                if roll is not None:
+                    target_roll_u = float(gf_q[ROLL])
+                    roll = dict(
+                        roll,
+                        target_units=target_roll_u,
+                        turn=float((target_roll_u - q[ROLL]) * roll['rate']),
+                        guess=float(np.clip(target_roll_u - proposal[-1, ROLL],
+                                            -self.max_roll_offset, self.max_roll_offset)),
+                    )
+        elif open_fish_aim:
+            grasp_family_rec = dict(
+                grasp_family='legacy', branch=None, pitch_deg=None, d_pitch_deg=None,
+                travel=None, near_admitted=False, flip_admitted=False,
+                reason='no clearance gate',
+            )
+        grasp_pitch_rad = self._grasp_pitch_rad()
+        if gf_pitch_rad is not None:
+            use_grasp_pitch = True
+            pitch_target_rad = gf_pitch_rad
+            pitch_mode = 'admitted_grasp_family'
+        else:
+            use_grasp_pitch = bool(use_descend and grasp_pitch_rad is not None and self.camera is not None)
+            pitch_target_rad = grasp_pitch_rad if use_grasp_pitch else None
+            pitch_mode = 'demonstrated_grasp_pitch' if use_grasp_pitch else 'legacy_hold_actor_pitch_no_v5_pitch'
 
         def close_heights(path):
-            return np.asarray(jaw_height(np.asarray(path)[:, CLOSE_CHECK]), np.float64).reshape(-1)
+            if use_mid_band:
+                return (grasp_z_mm(np.asarray(path)[:, PREFIX]) - float(self.camera.table_z) * 1000.).reshape(-1)
+            return np.asarray(jaw_height(np.asarray(path)[:, PREFIX]), np.float64).reshape(-1)
 
         def descended(path):
-            if descend is None:
-                return np.zeros(len(path))
-            height = close_heights(path)
-            return DESCEND_WEIGHT * (np.maximum(height - GRASP_MM, 0.) + np.maximum(GRASP_LOW_MM - height, 0.))
+            if use_descend:
+                height = close_heights(path)
+                return np.maximum(height - band_high, 0.) + np.maximum(band_low - height, 0.)
+            if use_approach_floor:
+                height = close_heights(path)
+                return np.maximum(band_low - height, 0.)
+            return np.zeros(len(path))
 
-        def lowered(path):
-            if lowest is None:
+        def pitched(path):
+            if not use_grasp_pitch:
                 return np.zeros(len(path))
-            return np.where(floor.height(path[:, PREFIX]) < lowest, np.inf, 0.)
+            pt = np.asarray(self.camera.gripper_pitch(np.asarray(path)[:, PREFIX]), np.float64)
+            dp = pt - pitch_target_rad
+            return float(plane['jaw_length_mm']) * np.abs(np.arctan2(np.sin(dp), np.cos(dp)))
 
         def sagged(path):
             if commanded is None:
                 return np.zeros(len(path))
-            return SAG_WEIGHT * np.maximum(commanded - SAG_SLACK_MM - floor.height(path[:, PREFIX]), 0.)
-        need = target - predicted[0][0]
-        if roll is not None:        # the roll's own shift of the fish at its guess, made up by the other joints
-            need = need - response.jacobian[:, ROLL] * roll['guess']
+            return SAG_WEIGHT * np.maximum(commanded - SAG_SLACK_MM - jaw_z_mm(path[:, PREFIX]), 0.)
+
+        need = (plane['target_xy_mm'] - plane['jaw0_mm'][:2] if plane_active else
+                np.zeros(2, np.float64) if plane_fallback else target - predicted[0][0])
         mean, spread = need.copy(), np.maximum(np.abs(need) / 2., 4.)
         if commanded is not None:
-            rise = commanded - float(floor.height(paths[0][:, PREFIX])[0])      # the sag the LeWM forecasts
+            rise = commanded - float(jaw_z_mm(paths[0][0, PREFIX]))             # the sag the LeWM forecasts
             mean, spread = np.r_[mean, rise], np.r_[spread, max(abs(rise) / 2., 2.)]
-        if descend is not None:
-            rise = GRASP_MM - float(close_heights(paths[0])[0])                 # how far the jaws are to go down
+        approach_floor_rise = 0.
+        target_height_mm = None
+        if use_descend:
+            if use_mid_band and self.task_geometry.get('grasp_jaw_mid_clearance_mm') is not None:
+                t_h = float(self.task_geometry['grasp_jaw_mid_clearance_mm'])
+                target_height_mm = t_h if band_low <= t_h <= band_high else .5 * (band_low + band_high)
+            else:
+                target_height_mm = .5 * (band_low + band_high)
+            h0_close = float(close_heights(paths[0])[0])
+            rise = 0. if band_low <= h0_close <= band_high else target_height_mm - h0_close
             mean, spread = np.r_[mean, rise], np.r_[spread, max(abs(rise) / 2., 2.)]
-            # 11/03 (rollg trial 2): the Actor kept the jaws 29-48 mm up through six held closes while the search,
-            # within MAX_OFFSET, lowered them a few mm a block; above CLOSE_HIGH_MM it may depart as far as for far jaws
-            if GRASP_MM - rise > CLOSE_HIGH_MM:
-                reach = max(reach, FAR_SCALE)
-                record.update(search_scale=float(reach))
+        elif use_approach_floor:
+            h0_approach = float(close_heights(paths[0])[0])
+            approach_floor_rise = max(band_low - h0_approach, 0.)
         if roll is not None:                                                    # the roll itself, last
             mean, spread = np.r_[mean, roll['guess']], np.r_[spread, max(abs(roll['guess']) / 2., 2.)]
+        if plane_active:
+            plane_lo5, plane_hi5, plane_lo_kind, plane_hi_kind = self._plane_law_box(q, proposal, roll)
+            if roll is not None:
+                roll = dict(roll, guess=float(np.clip(roll['guess'], plane_lo5[ROLL], plane_hi5[ROLL])))
+                mean[-1] = roll['guess']
+                spread[-1] = max(abs(roll['guess']) / 2., 2.)
+        plane_need_rhs = (mean[:-1] if roll is not None else mean).copy() if plane_active else None
+        plane_wanted = [np.zeros((1, len(plane_need_rhs)))] if plane_active else None
+        plane_reach_lim = [np.zeros(1, np.bool_)] if plane_active else None
+        plane_res_mm = [np.zeros((1, 4), np.float64)] if plane_active else None
+        plane_iters = [np.zeros(1, np.int32)] if plane_active else None
+        plane_active_bounds = [{}] if plane_active else None
+        plane_roll_clipped = [np.zeros(1, np.bool_)] if plane_active else None
+        plane_fk_calls = 0
+        plane_cand_total = 0
+        plane_cand_any_bound = 0
+        plane_cand_by_joint = [[0, 0, 0] for _ in range(ARM)]
         rounds = []
-        for _ in range(ITERATIONS):
+        for _ in range(0 if plane_fallback else ITERATIONS):
             wanted = np.concatenate((mean[None], mean + spread * self.rng.standard_normal((POPULATION - 1, len(mean)))))
             main = wanted[:, :-1] if roll is not None else wanted
-            offset = np.clip(floor.offset_rise(main) if commanded is not None else
-                             main @ descend.T if descend is not None else response.offset(main),
-                             -reach * MAX_OFFSET, reach * MAX_OFFSET)
+            if plane_active:
+                norm_m = np.linalg.norm(main, axis=1)
+                over_m = norm_m > PLANE_LAW_REACH_MM
+                if over_m.any():
+                    main = main.copy()
+                    main[over_m] *= (PLANE_LAW_REACH_MM / norm_m[over_m])[:, None]
+                    if roll is not None:
+                        wanted = wanted.copy()
+                        wanted[:, :-1] = main
+                    else:
+                        wanted = main
+                plane_reach_lim.append(over_m)
+                raw_roll = (np.clip(wanted[:, -1], -self.max_roll_offset, self.max_roll_offset)
+                            if roll is not None else None)
+                roll_cand = (np.clip(raw_roll, plane_lo5[ROLL], plane_hi5[ROLL])
+                             if raw_roll is not None else None)
+                if main.shape[1] == 3:
+                    rise_vec = main[:, 2]
+                elif use_approach_floor and approach_floor_rise > 0.:
+                    rise_vec = np.full(len(main), approach_floor_rise, np.float64)
+                else:
+                    rise_vec = np.zeros(len(main), np.float64)
+                wanted_xyz = np.c_[main[:, :2], rise_vec]
+                offset, cand_res, cand_it, fkc, cand_grad, lo_fk, hi_fk = self._plane_law_solve(
+                    plane, wanted_xyz, roll_cand, plane_lo5[:4], plane_hi5[:4],
+                    pitch_target_rad=pitch_target_rad, priority_on_bound=use_grasp_pitch)
+                plane_wanted.append(main)
+                plane_res_mm.append(cand_res)
+                plane_iters.append(cand_it)
+                plane_roll_clipped.append(
+                    np.zeros(len(offset), np.bool_) if raw_roll is None
+                    else (np.abs(roll_cand - raw_roll) > 1e-6)
+                )
+                plane_fk_calls += fkc
+                plane_cand_total += len(offset)
+                for ci in range(len(offset)):
+                    ab = self._plane_law_active_bounds(
+                        offset[ci], cand_grad[ci], None if raw_roll is None else float(raw_roll[ci]),
+                        plane_lo5, plane_hi5, plane_lo_kind, plane_hi_kind, lo_fk, hi_fk)
+                    plane_active_bounds.append(ab)
+                    if ab:
+                        plane_cand_any_bound += 1
+                        for jn, jk in ab.items():
+                            ji = ARM_JOINT_NAMES.index(jn)
+                            plane_cand_by_joint[ji][0 if jk == 'phys' else (1 if jk == 'support' else 2)] += 1
+                plane_roll_cand = roll_cand
+            else:
+                offset = np.clip(response.offset(main), -MAX_OFFSET, MAX_OFFSET)
+                plane_roll_cand = None
             if roll is not None:
-                offset = np.c_[offset, np.clip(wanted[:, -1], -MAX_ROLL_OFFSET, MAX_ROLL_OFFSET)]
+                offset = np.c_[offset, plane_roll_cand if plane_roll_cand is not None else
+                               np.clip(wanted[:, -1], -self.max_roll_offset, self.max_roll_offset)]
             batch = self.candidates(proposal, offset)
             path = np.asarray(forecast(batch), np.float64)
-            guess = self.predicted_offset(q, token_px, path, response)
-            cost = (np.linalg.norm(guess - target, axis=1) + lowered(path) + sagged(path) + descended(path)
-                    + ORIENT_WEIGHT * arc(path))
+            guess = plane_err(path) if plane_active else self.predicted_offset(q, token_px, path, response)
+            aim_cost = np.linalg.norm(guess, axis=1) if plane_active else np.linalg.norm(guess - target, axis=1)
+            cost = aim_cost + sagged(path) + descended(path) + arc(path) + pitched(path)
             keep = np.argsort(cost, kind='stable')[:ELITES]
             mean, spread = wanted[keep].mean(0), np.maximum(wanted[keep].std(0), 1.)
             commands.append(batch)
             paths.append(path)
             predicted.append(guess)
             offsets.append(offset)
-            finite = np.isfinite(cost)      # section 17.118 b: candidates below the Actor's height cost inf; never recorded
+            finite = np.isfinite(cost)
             rounds.append(dict(best_px=float(cost[finite].min()) if finite.any() else None,
-                               elite_mean_px=float(cost[keep][finite[keep]].mean()) if finite[keep].any() else None,
-                               lowered=int((~finite).sum())))
+                               elite_mean_px=float(cost[keep][finite[keep]].mean()) if finite[keep].any() else None))
         commands, predicted, offsets = np.concatenate(commands), np.concatenate(predicted), np.concatenate(offsets)
         paths = np.concatenate(paths)
-        costs = (np.linalg.norm(predicted - target, axis=1) + lowered(paths) + sagged(paths) + descended(paths)
-                 + ORIENT_WEIGHT * arc(paths))
+        aim_costs = (np.linalg.norm(predicted, axis=1) if (plane_active or plane_fallback) else
+                     np.linalg.norm(predicted - target, axis=1))
+        costs = aim_costs + sagged(paths) + descended(paths) + arc(paths) + pitched(paths)
+        nominal_rise = (
+            float(plane_need_rhs[2]) if (plane_active and len(plane_need_rhs) == 3) else
+            (float(approach_floor_rise) if (plane_active and use_approach_floor and approach_floor_rise > 0.) else 0.0)
+        )
+        if plane_active:
+            self._last_plane_context = dict(
+                target_xy_mm=np.asarray(plane['target_xy_mm'], np.float64).copy(),
+                jaw_length_mm=float(plane['jaw_length_mm']),
+                roll=None if roll is None else dict(roll),
+                wanted_rise_prop=float(nominal_rise),
+                pitch_target_rad=pitch_target_rad,
+                priority_on_bound=bool(use_grasp_pitch),
+            )
         chosen, checked = 0, 0
+        any_refused = False
         for index in np.argsort(costs, kind='stable')[:RANKED_CHECKS]:
-            if costs[index] > costs[0] - MIN_GAIN_PX:
+            if costs[index] >= costs[0] - 1e-9:
                 break
             checked += 1
-            if admissible(commands[index]):
+            if self._admit_check(admissible, commands[index], paths[index, 1:]):
                 chosen = int(index)
                 break
+            any_refused = True
+        chosen_admitted = (chosen != 0) or self._admit_check(admissible, commands[0], paths[0, 1:])
+        solid_avoid_note = None
+        solid_avoid_lewm = 0
+        if plane_active and (any_refused or not chosen_admitted):
+            sa = self._plane_law_solid_avoid(
+                q, proposal, plane, roll, plane_lo5, plane_hi5, plane_lo_kind, plane_hi_kind,
+                forecast, admissible, plane_err, sagged, descended, arc,
+                wanted_rise_prop=nominal_rise, pitch_target_rad=pitch_target_rad,
+                priority_on_bound=use_grasp_pitch, pitched=pitched,
+            )
+            b_idx = sa['best_idx']
+            solid_avoid_lewm = int(sa.get('lewm_calls', 1 if b_idx is not None else 0))
+            plane_fk_calls += sa['fk_calls']
+            checked += sa['checks']
+            took = bool(b_idx is not None and (not chosen_admitted or sa['costs'][b_idx] < costs[chosen] - 1e-9))
+            if took:
+                new_idx = len(commands)
+                commands = np.concatenate((commands, sa['batch'][b_idx:b_idx + 1]))
+                paths = np.concatenate((paths, sa['path'][b_idx:b_idx + 1]))
+                predicted = np.concatenate((predicted, sa['guess'][b_idx:b_idx + 1]))
+                offsets = np.concatenate((offsets, sa['offset'][b_idx:b_idx + 1]))
+                costs = np.concatenate((costs, sa['costs'][b_idx:b_idx + 1]))
+                w_sel = sa['wanted_from_q'][b_idx]
+                w_fit = w_sel[:plane_wanted[0].shape[1]] if plane_wanted[0].shape[1] < 3 else w_sel
+                plane_wanted.append(w_fit[None])
+                plane_reach_lim.append(sa['reach_lim'][b_idx:b_idx + 1])
+                plane_res_mm.append(sa['res_mm'][b_idx:b_idx + 1])
+                plane_iters.append(sa['iters'][b_idx:b_idx + 1])
+                plane_active_bounds.append(sa['ab'])
+                plane_roll_clipped.append(sa['roll_clipped'])
+                chosen = new_idx
+            solid_avoid_note = dict(
+                triggered=True,
+                checks=sa['checks'],
+                r_star_mm=sa['r_star_mm'],
+                r_max_mm=sa['r_max_mm'],
+                eps_mm=sa['eps_mm'],
+                selected=took,
+                wanted_shift_from_q_mm=None if not took else sa['wanted_from_q'][b_idx].tolist(),
+                wanted_shift_xyz_mm=None if not took else sa['wanted_xyz'][b_idx].tolist(),
+            )
         selected = commands[chosen].copy()
-        close_px = self.predicted_offset(q, token_px, paths[chosen:chosen + 1], response, state=CLOSE_CHECK)[0]
-        close_cost = float(np.linalg.norm(close_px - target))
-        close_height = None if descend is None else float(close_heights(paths[chosen:chosen + 1])[0])
-        close_arc = float(arc(paths[chosen:chosen + 1], CLOSE_CHECK)[0])
-        aimed = close_cost <= self.close_tolerance_px and close_arc <= ORIENT_TOLERANCE_PX
-        # section 17.140 b: a close aimed at the fish but too high is held back on its own count
-        high = bool(aimed and close_height is not None and close_height > CLOSE_HIGH_MM
-                    and self.height_deferrals < self.max_deferrals)
-        deferred = bool(gate_close and ((not aimed and self.deferrals < self.max_deferrals) or high))
-        if deferred:
-            held = selected.copy()
-            held[:, 5] = q[5]
-            if admissible(held):
-                selected = held
-            else:
-                deferred = False
-        if commit:
-            self.deferrals = self.deferrals + 1 if deferred and not high else 0 if gate_close and aimed else (
-                0 if gate_close and not deferred else self.deferrals)
-            self.height_deferrals = self.height_deferrals + 1 if deferred and high else (
-                0 if gate_close and not deferred else self.height_deferrals)
+        forecast_close_height = None if not use_descend else float(close_heights(paths[chosen:chosen + 1])[0])
+        close_arc = float(close_symmetric_arc(paths[chosen:chosen + 1], PREFIX)[0])
+        if not plane_active and not plane_fallback:
+            close_px = self.predicted_offset(q, token_px, paths[chosen:chosen + 1], response, state=PREFIX)[0]
+            close_cost = float(np.linalg.norm(close_px - target))
         record.update(
             searched=True, reason=None if chosen else ('no_gain' if checked == 0 else 'not_admitted'),
-            selected_is_actor=chosen == 0, close_deferred=deferred, deferrals=self.deferrals,
-            lewm_calls=1 + ITERATIONS, candidates=int(len(costs)), admission_checks=checked,
+            selected_is_actor=chosen == 0, close_deferred=deferred,
+            lewm_calls=1 + (0 if plane_fallback else ITERATIONS) + solid_avoid_lewm, candidates=int(len(costs)), admission_checks=checked,
             token_px=token_px.tolist(), proposal_predicted_px=predicted[0].tolist(), proposal_cost_px=float(costs[0]),
             selected_predicted_px=predicted[chosen].tolist(), selected_cost_px=float(costs[chosen]),
             close_check_px=close_px.tolist(), close_check_cost_px=close_cost,
             best_cost_px=float(costs.min()), offset=offsets[chosen].tolist(), rounds=rounds)
-        if descend is not None:
-            record.update(height_deferrals=self.height_deferrals)
-            record.update(descend=dict(section='17.140', grasp_mm=GRASP_MM, grasp_low_mm=GRASP_LOW_MM,
-                                       close_high_mm=CLOSE_HIGH_MM,
-                                       weight=DESCEND_WEIGHT, held_back_high=bool(high and deferred),
+        if gate_close and close_gate_info is not None:
+            record['close_gate'] = close_gate_info
+        if solid_avoid_note is not None:
+            record['solid_avoid'] = solid_avoid_note
+        if grasp_family_rec is not None:
+            record['grasp_family'] = grasp_family_rec
+        if use_descend:
+            record.update(descend=dict(section='aimed-closing-band', active=True, aimed=True,
+                                       closing=bool(gate_close),
+                                       height_mode=height_mode,
+                                       height_jaw_state=height_jaw_state,
+                                       present_opening_height_mm=(
+                                           float(jaw_z_mm(q) - float(self.camera.table_z) * 1000.)
+                                           if use_mid_band else None),
+                                       pitch_mode=pitch_mode,
+                                       target_height_mm=target_height_mm,
+                                       closing_band_low_mm=band_low, closing_band_high_mm=band_high,
+                                       close_high_mm=gate_high, gate_quantity=gate_quantity,
+                                       gate_height_mm=gate_height,
+                                       held_back_high=bool(high and deferred),
+                                       measured_close_height_mm=measured_close_height,
                                        proposal_close_height_mm=float(close_heights(paths[:1])[0]),
-                                       selected_close_height_mm=close_height))
+                                       selected_close_height_mm=forecast_close_height,
+                                       grasp_pitch_target_deg=(None if pitch_target_rad is None else round(math.degrees(pitch_target_rad), 2))))
+        elif aimed_over_fish and not has_closing_band:
+            record.update(descend=dict(section='aimed-closing-band', active=False,
+                                       reason='no_closing_band', aimed=True, closing=bool(gate_close)))
+        elif use_approach_floor:
+            record.update(approach_height_floor=dict(closing_band_low_mm=band_low,
+                                                     proposal_height_mm=float(close_heights(paths[:1])[0]),
+                                                     selected_height_mm=float(close_heights(paths[chosen:chosen + 1])[0]),
+                                                     floor_rise_mm=float(approach_floor_rise)))
         if roll is not None:
             ahead = self.camera.jaw_line(paths[[0, chosen], PREFIX])
+            axis_source = str(fish_axis.get('source') or 'column')
             record.update(roll=dict(
-                source='the column picture\'s fish and the forward-kinematics jaw line, on the table',
+                axis_source=axis_source,
+                source=(f'the {axis_source} picture\'s fish and the forward-kinematics jaw line, on the table'),
                 fish_direction=np.asarray(fish_axis['direction']).tolist(), fish_length_mm=fish_axis['length_m'] * 1e3,
                 jaw_line=roll['line'].tolist(), scale_per_m=roll['scale'], units=units,
                 rate_rad_per_unit=roll['rate'], turn_rad=roll['turn'], guess_units=roll['guess'],
@@ -1130,44 +2617,147 @@ class AlignmentCEM:
                 across_deg_proposal=float(across_deg(fish_axis, ahead[:1])[0]),
                 across_deg_selected=float(across_deg(fish_axis, ahead[1:])[0]),
                 proposal_arc=float(arc(paths[:1])[0]), selected_arc=float(arc(paths[chosen:chosen + 1])[0]),
-                close_arc=close_arc, offset_units=float(offsets[chosen][-1]), weight=ORIENT_WEIGHT,
-                tolerance=ORIENT_TOLERANCE_PX, max_offset_units=MAX_ROLL_OFFSET))
-        if floor is not None:
-            record.update(height_floor='the Actor\'s own forecast (section 17.118 b)',
-                          proposal_height_mm=float(floor.height(paths[0][PREFIX])),
-                          selected_height_mm=float(floor.height(paths[chosen][PREFIX])),
-                          lowered_candidates=int(np.isinf(costs).sum()))
+                close_arc=close_arc, offset_units=float(offsets[chosen][-1]),
+                target_units=roll.get('target_units'),
+                max_offset_units=self.max_roll_offset))
+        if plane_active and record.get('aimed_by') in ('box_solid', 'column_fish'):
+            record.update(proposal_height_mm=float(jaw_z_mm(paths[0][PREFIX])),
+                          selected_height_mm=float(jaw_z_mm(paths[chosen][PREFIX])))
         if commanded is not None:
-            record.update(commanded_height_mm=commanded, sag_weight=SAG_WEIGHT,
-                          proposal_shortfall_mm=max(commanded - float(floor.height(paths[0][PREFIX])), 0.),
-                          selected_shortfall_mm=max(commanded - float(floor.height(paths[chosen][PREFIX])), 0.))
+            record.update(commanded_height_mm=commanded, carry_height_source=carry_height_source,
+                          sag_weight=SAG_WEIGHT,
+                          proposal_shortfall_mm=max(commanded - float(jaw_z_mm(paths[0][PREFIX])), 0.),
+                          selected_shortfall_mm=max(commanded - float(jaw_z_mm(paths[chosen][PREFIX])), 0.))
+        if plane_fallback:
+            record.update(
+                searched=False, reason=plane['reason'], lewm_calls=1,
+                plane_law=dict(
+                    active=False, fallback=True, phase=plane['phase'],
+                    target_source=plane['target_source'], target_xy_mm=plane['target_xy_mm'],
+                    reason=plane['reason'],
+                    attempts=plane['attempts'], fallbacks=plane['fallbacks'],
+                    reach_mm=float(PLANE_LAW_REACH_MM), reach_limited=False,
+                    wanted_shift=None, roll_offset_units=0.,
+                    residuals_mm=None, residual_norm_mm=None,
+                    active_bounds={}, bound_by='none',
+                    block_step_units=(selected[-1, :ARM] - np.asarray(q, np.float64)[:ARM]).tolist(),
+                    step_support_units=STEP_SUPPORT_R_J.tolist(),
+                    solver_iters=0, solver_fk_calls=0, cand_active_bounds=None,
+                    forecast_delta_height_mm=0., forecast_delta_pitch_deg=0.,
+                    forecast_delta_xy_mm=[0., 0.], forecast_delta_horiz_mm=0.,
+                ),
+            )
+        elif plane_active:
+            all_wanted = np.concatenate(plane_wanted)
+            all_reach_lim = np.concatenate(plane_reach_lim)
+            all_res = np.concatenate(plane_res_mm)
+            all_iters = np.concatenate(plane_iters)
+            all_roll_clipped = np.concatenate(plane_roll_clipped)
+            sel_wanted = all_wanted[chosen]
+            sel_res = np.asarray(all_res[chosen], np.float64)
+            gave_way = []
+            if float(np.linalg.norm(sel_res[:2])) > PLANE_LAW_STOP_MM:
+                gave_way.append('position')
+            if bool(all_roll_clipped[chosen]):
+                gave_way.append('turn')
+            if abs(float(sel_res[2])) > PLANE_LAW_STOP_MM:
+                gave_way.append('height')
+            if abs(float(sel_res[3])) > PLANE_LAW_STOP_MM:
+                gave_way.append('pitch')
+            sel_ab = dict(plane_active_bounds[chosen])
+            sel_bound = self._summarize_bound_by(sel_ab)
+            sel_roll = float(offsets[chosen, ROLL]) if roll is not None else 0.
+            q_hat_sel = paths[chosen, PREFIX]
+            jw_sel, pt_sel, _ = _camera_jaw_pitch_and_jac_mm(
+                self.camera, q_hat_sel[None], float(plane['jaw_length_mm']), need_jac=False)
+            jaw_sel = np.asarray(jw_sel[0], np.float64)
+            pit_sel = float(pt_sel[0])
+            prop_err_xy = plane['target_xy_mm'] - plane['jaw0_mm'][:2]
+            sel_err_xy = plane['target_xy_mm'] - jaw_sel[:2]
+            dxy_hat = jaw_sel[:2] - plane['jaw0_mm'][:2]
+            dh_hat = float(jaw_sel[2] - plane['jaw0_mm'][2])
+            dp_hat_deg = float(np.degrees(math.atan2(math.sin(pit_sel - plane['pitch0_rad']),
+                                                     math.cos(pit_sel - plane['pitch0_rad']))))
+            cand_ab_summary = dict(
+                total=int(plane_cand_total),
+                any=int(plane_cand_any_bound),
+                by_joint={ARM_JOINT_NAMES[j]: dict(phys=c[0], support=c[1], both=c[2])
+                          for j, c in enumerate(plane_cand_by_joint) if sum(c) > 0},
+            )
+            record.update(plane_law=dict(
+                active=True, fallback=False, phase=plane['phase'],
+                target_source=plane['target_source'], target_xy_mm=plane['target_xy_mm'].tolist(),
+                reason=None, jaw_length_mm=float(plane['jaw_length_mm']),
+                attempts=plane['attempts'], fallbacks=plane['fallbacks'],
+                proposal_error_xy_mm=prop_err_xy.tolist(),
+                proposal_error_mm=float(np.linalg.norm(prop_err_xy)),
+                selected_error_xy_mm=sel_err_xy.tolist(),
+                selected_error_mm=float(np.linalg.norm(sel_err_xy)),
+                reach_mm=float(PLANE_LAW_REACH_MM), reach_limited=bool(all_reach_lim[chosen]),
+                wanted_shift=sel_wanted.tolist(), roll_offset_units=sel_roll,
+                residuals_mm=sel_res.tolist(),
+                residual_norm_mm=float(np.linalg.norm(sel_res)),
+                active_bounds=sel_ab, bound_by=sel_bound,
+                block_step_units=(selected[-1, :ARM] - np.asarray(q, np.float64)[:ARM]).tolist(),
+                step_support_units=STEP_SUPPORT_R_J.tolist(),
+                solver_iters=int(all_iters[chosen]),
+                solver_fk_calls=int(plane_fk_calls),
+                cand_active_bounds=cand_ab_summary,
+                forecast_delta_height_mm=dh_hat,
+                forecast_delta_pitch_deg=dp_hat_deg,
+                forecast_delta_xy_mm=dxy_hat.tolist(),
+                forecast_delta_horiz_mm=float(np.linalg.norm(dxy_hat)),
+                height_mode=height_mode,
+                object_height_mm=round(obj_h_m * 1000., 2),
+                object_height_source=obj_h_source,
+                pitch_mode=pitch_mode,
+                pitch_target_deg=round(math.degrees(plane['pitch0_rad'] if pitch_target_rad is None else pitch_target_rad), 2),
+                proposal_pitch_deg=round(math.degrees(plane['pitch0_rad']), 2),
+                selected_pitch_deg=round(math.degrees(pit_sel), 2),
+                gave_way=gave_way,
+                priority_order=['position', 'turn', 'height', 'pitch'],
+            ))
         return selected
 
-    def _admit(self, q, proposal, selected, admissible, record):
-        """The selection when the physical gate admits it, else the admissible candidate nearest the Actor's
-        proposal (offsets inside MAX_OFFSET, smallest first), else the arm held where it is (gripper the proposal's)."""
-        if admissible(selected):
+    def _admit(self, q, proposal, selected, admissible, record, *, forecast=None):
+        """The selection when the physical gate admits it (commands and forecast), else the admissible candidate
+        nearest the Actor's proposal, else hold at the measured pose (all 6 joints if jaw-moving hold is refused)."""
+        def check(cand):
+            if not self._admit_check(admissible, cand):
+                return False
+            if forecast is None or is_stationary_block(q, cand, step_position=self._solid_path_step_units):
+                return True
+            pred = np.asarray(forecast(cand[None]), np.float64)
+            return self._admit_check(admissible, cand, pred[0, 1:])
+
+        if check(selected):
             record.update(admission='selected')
             return selected
-        offsets = self.rng.uniform(-1., 1., (POPULATION, len(SEARCH_JOINTS))) * MAX_OFFSET
+        offsets = self.rng.uniform(-1., 1., (ADMISSION_SAMPLES, len(SEARCH_JOINTS))) * MAX_OFFSET
         offsets = offsets[np.argsort(np.linalg.norm(offsets / MAX_OFFSET, axis=1), kind='stable')]
         for index, candidate in enumerate(self.candidates(proposal, offsets)):
-            if admissible(candidate):
+            if check(candidate):
                 record.update(admission='nearest_admissible', admission_offset=offsets[index].tolist(),
                               admission_tries=index + 1, selected_is_actor=False, close_deferred=False)
                 return candidate
         hold = np.repeat(q[None], 5, 0)
         hold[:, 5] = proposal[:, 5]
-        if admissible(hold):
+        if check(hold):
             record.update(admission='hold', admission_tries=len(offsets) + 1, selected_is_actor=False,
                           close_deferred=False)
             return hold
+        if self.box_solid is not None:
+            pure_hold = np.repeat(q[None], 5, 0)
+            if self._admit_check(admissible, pure_hold):
+                record.update(admission='hold', admission_tries=len(offsets) + 2, selected_is_actor=False,
+                              close_deferred=False)
+                return pure_hold
         record.update(admission='none_admissible', admission_tries=len(offsets) + 1)
         return selected
 
 
 class GripLatch:
-    """The gripper rule of training overhaul doc section 17.45 (James 10/20: "j6可以hack"); joint 6 only.
+    """The gripper rule of training overhaul doc section 17.45; joint 6 only.
 
     A hold starts at the block whose plan sees the fish between shut jaws (the planner's grasp condition) with
     something between them (read-back at least EMPTY_GRIP). The hold level starts SQUEEZE below the read-back, follows
@@ -1186,48 +2776,110 @@ class GripLatch:
     the box's centre at 80-110 mm, no model lowers the jaws into the box, so the height hold-back only waited out its
     six deferrals, 7-16 s, and every fish fell into the box from 90-145 mm)."""
 
-    def __init__(self, lower=0.):
+    def __init__(self, lower=0., *, encoder_resolution=None, hold_squeeze=None, grasp_jaw_reading=None):
         self.lower = float(lower)
+        self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
+        self.hold_squeeze = None if hold_squeeze is None else float(hold_squeeze)
+        self.grasp_jaw_reading = None if grasp_jaw_reading is None else float(grasp_jaw_reading)
         self.reset()
 
     def reset(self):
         self.holding, self.command, self.grasp_reading, self.unseen, self.held_back = False, None, None, 0, 0
+        self.settled, self.prev_reading = False, None
+        self.last_note = {}
 
-    def step(self, reading, actor5, grasp_seen, box_seen, hold_back=False):
-        """reading: the jaw read-back; actor5: the Actor's five gripper commands of this block; hold_back: a release asked
-        for now would miss the box (the adapter's test; False when it cannot tell) and is held back, at most
-        RELEASE_DEFERRALS times in one hold (training overhaul doc sections 17.109, 17.120).
+    def step(self, reading, actor5, last_sent, box_seen, hold_back=False, *, over_box=None):
+        """One mechanical statement of whether something is held:
+        - Not holding: grasp when jaws were sent shut (last_sent < OPEN_GRIP), read-back is in
+          [CLOSED_GRIP, OPEN_GRIP), and kept apart from last_sent by >= KEPT_APART.
+        - Settled reading: grasp_reading tracks the closing jaws until two consecutive readings match
+          within the encoder's 1-tick resolution (encoder_resolution), then locks.
+        - Hold command (v5): max(lower, grasp_reading - hold_squeeze) from the demonstrations' hold
+          frames (grasp_hold_squeeze_units). Old v1..v4 refs lacking hold_squeeze preserve legacy
+          behaviour with recorded squeeze_source='legacy_no_hold_squeeze'.
+        - Empty: withdrawn on reading < CLOSED_GRIP or LOST_PLANS plans with gap < KEPT_APART.
         -> (five gripper commands, or None for the Actor's; event: free / grasp / hold / release_held / release / empty)"""
+        if isinstance(last_sent, (bool, np.bool_)):
+            raise TypeError('GripLatch.step takes last_sent gripper command (float or None), not boolean grasp_seen')
         reading, actor5 = float(reading), np.asarray(actor5, np.float64).reshape(-1)
         if actor5.shape != (5,) or not np.isfinite(reading) or not np.isfinite(actor5).all():
             raise ValueError('gripper rule needs a finite read-back and five finite Actor commands')
-        if not self.holding:
-            if grasp_seen and reading >= EMPTY_GRIP:
-                self.holding, self.grasp_reading, self.unseen, self.held_back = True, reading, 0, 0
-                self.command = max(self.lower, reading - SQUEEZE)
-                return np.clip(actor5, self._squeeze_floor(), self.command), 'grasp'
+        sent = None if last_sent is None else float(last_sent)
+        if sent is not None and not np.isfinite(sent):
+            raise ValueError('gripper rule needs a finite last_sent command or None')
+        was_holding = self.holding
+        reference = self.command if was_holding else sent
+        gap = None if reference is None else reading - reference
+        apart = bool(gap is not None and gap >= KEPT_APART)
+        over_flag = None if over_box is None else bool(over_box)
+        use_v5_sq = self.hold_squeeze is not None
+        sq_source = 'task_geometry.grasp_hold_squeeze_units' if use_v5_sq else 'legacy_no_hold_squeeze'
+        note = dict(kept_apart=apart, kept_apart_units=gap, kept_apart_threshold=KEPT_APART,
+                    gap_reference='latch_command' if was_holding else 'last_sent_command',
+                    reference_command=reference, started_by=None,
+                    release_over_box_rule=True, release_held_outside=False, release_over_box=over_flag,
+                    settled=self.settled, grasp_reading=self.grasp_reading,
+                    encoder_resolution=self.encoder_resolution,
+                    hold_squeeze=self.hold_squeeze, squeeze_source=sq_source,
+                    demo_grasp_jaw_reading=self.grasp_jaw_reading,
+                    reading_vs_demo_units=(None if self.grasp_jaw_reading is None else reading - self.grasp_jaw_reading))
+        if not was_holding:
+            sent_shut = bool(sent is not None and sent < OPEN_GRIP)
+            if sent_shut and CLOSED_GRIP <= reading < OPEN_GRIP and apart:
+                self.holding, self.grasp_reading, self.prev_reading = True, reading, reading
+                self.settled = (self.encoder_resolution is None)
+                self.unseen, self.held_back = 0, 0
+                if use_v5_sq:
+                    self.command = max(self.lower, self.grasp_reading - self.hold_squeeze)
+                    cmd_out = np.full(5, self.command, np.float64)
+                else:
+                    self.command = max(self.lower, reading - SQUEEZE)
+                    cmd_out = np.clip(actor5, self._legacy_squeeze_floor(), self.command)
+                note.update(started_by='kept_apart', settled=self.settled, grasp_reading=self.grasp_reading)
+                self.last_note = note
+                return cmd_out, 'grasp'
+            self.last_note = note
             return None, 'free'
-        self.unseen = 0 if grasp_seen else self.unseen + 1
+        if not self.settled:
+            if self.encoder_resolution is None:
+                self.settled = True
+            else:
+                tol = float(self.encoder_resolution) * 1.01
+                if self.prev_reading is not None and abs(reading - self.prev_reading) <= tol:
+                    self.settled = True
+                    self.grasp_reading = reading
+                else:
+                    self.grasp_reading = min(self.grasp_reading, reading)
+                self.prev_reading = reading
+        self.unseen = 0 if apart else self.unseen + 1
         if reading < CLOSED_GRIP or self.unseen >= LOST_PLANS:
-            # section 17.140 (17.138 p16-1, p16-5, p16-6): nothing held, so the jaws open again as at a release and
-            # the adapter sends the planner back to the fish (it had kept the grasp and taken the empty jaws to the box)
             self.reset()
+            self.last_note = note
             return reading + (max(RELEASE_OPEN, reading) - reading) * RAMP, 'empty'
         event = 'hold'
-        if box_seen and actor5[-1] >= OPEN_GRIP:
-            if not (hold_back and self.held_back < RELEASE_DEFERRALS):
+        if (over_flag is True or box_seen) and actor5[-1] >= OPEN_GRIP:
+            if not (hold_back and (over_flag is False or self.held_back < RELEASE_DEFERRALS)):
                 self.reset()
+                self.last_note = note
                 return reading + (max(float(actor5[-1]), RELEASE_OPEN) - reading) * RAMP, 'release'
             self.held_back += 1
             event = 'release_held'
-        self.command = max(self.lower, self.grasp_reading - SQUEEZE_LIMIT, min(self.command, reading - SQUEEZE))
-        return np.clip(actor5, self._squeeze_floor(), self.command), event
+        note.update(release_held_outside=bool(event == 'release_held' and over_flag is False),
+                    settled=self.settled, grasp_reading=self.grasp_reading)
+        if use_v5_sq:
+            self.command = max(self.lower, self.grasp_reading - self.hold_squeeze)
+            cmd_out = np.full(5, self.command, np.float64)
+        else:
+            legacy_cap = SQUEEZE + 1.
+            self.command = max(self.lower, self.grasp_reading - legacy_cap, min(self.command, reading - SQUEEZE))
+            cmd_out = np.clip(actor5, self._legacy_squeeze_floor(), self.command)
+        self.last_note = note
+        return cmd_out, event
 
-    def _squeeze_floor(self):
-        """11/03: the Actor's own commands are held at most SQUEEZE_LIMIT below the grasp read-back too (the release
-        Actor closes to 0: in 3 of the day's 4 holds the read-back sank 6-9 below the grasp's and the fish slipped out,
-        as the hold level that chased the read-back on 10/20)."""
-        return min(self.command, max(self.lower, self.grasp_reading - SQUEEZE_LIMIT))
+    def _legacy_squeeze_floor(self):
+        """Legacy v1..v4 fallback floor only (when task_geometry lacks grasp_hold_squeeze_units)."""
+        legacy_cap = SQUEEZE + 1.
+        return min(self.command, max(self.lower, self.grasp_reading - legacy_cap))
 
 
 def wrist_box_sides_px(box_token):
@@ -1256,20 +2908,39 @@ class AlignmentCEMAdapter:
     record_key = RECORD_KEY
 
     def __init__(self, mode, response, *, bf16=True, save_inputs=True, grip_latch=False, box_solid_camera=None,
-                 dynamics='lewm', **planner_options):
+                 dynamics='lewm', wrist_token_memory=False, target_px=(0., 0.), seed=0, clock=None,
+                 steer_approach=False, align_roll=False, jaw_term=False,
+                 task_geometry=None, require_task_geometry=False, require_wall_height=False,
+                 wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET, unclipped_jaw=False, encoder_resolution=None,
+                 final_admission=False):
+        """wrist_camera, max_roll_offset: AlignmentCEM's. unclipped_jaw: ColumnCamera's. encoder_resolution: one gripper
+        tick in units, instead of the calibration's. final_admission: a block the physical gate refuses after every other
+        rule is replaced by holding the measured pose, instead of ending the trial."""
         if mode not in MODES:
             raise ValueError('alignment CEM mode must be shadow or control')
         if not isinstance(grip_latch, bool):
             raise ValueError('grip_latch is a bool')
+        if not isinstance(wrist_token_memory, bool):
+            raise ValueError('wrist_token_memory is a bool')
         if dynamics not in DYNAMICS:
             raise ValueError(f'alignment CEM dynamics must be one of {sorted(DYNAMICS)}')
         self.dynamics = dynamics
         self.mode, self.source = mode, SOURCES[mode]
         self.response, self.bf16, self.save_inputs = response, bool(bf16), bool(save_inputs)
-        self.planner_options = planner_options
+        self.wrist_token_memory = wrist_token_memory
+        self.wrist_memory = None
+        self.wrist_camera = wrist_camera
+        self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
+        self.final_admission, self._final_hold = bool(final_admission), False
+        self.planner_options = dict(target_px=target_px, seed=seed, steer_approach=steer_approach,
+                                    align_roll=align_roll, jaw_term=jaw_term, wrist_camera=wrist_camera,
+                                    max_roll_offset=max_roll_offset)
+        if clock is not None:
+            self.planner_options['clock'] = clock
         # section 17.118: the column camera that measures the box solid (a v21-column-self-calibration-v1 file)
         self.box_solid_camera = None if box_solid_camera is None else Path(box_solid_camera)
-        self.column_camera = None if box_solid_camera is None else load_column_camera(box_solid_camera)
+        self.column_camera = (None if box_solid_camera is None else
+                              load_column_camera(box_solid_camera, unclipped_jaw=unclipped_jaw))
         self.box_solid_fit = None
         self.grip_latch = grip_latch       # section 17.45: control executes it, shadow only records it
         self.latch = None
@@ -1281,25 +2952,59 @@ class AlignmentCEMAdapter:
         self.grip_override = None
         self.planned_at_s = None
         self.input_errors = 0
-        self.fish_axis = None              # the whole fish on the table this trial (_fish_axis)
-        self.fish_length_m = None
+        self.fish_axis = None              # the kept column fish on the table this trial (_fish_axis)
         self.grasp_s = None                # when the grip latch last took a grasp this trial (_fish_in_box)
         self.column_reference_of = None    # the wrist text finder's column reference (_choose_wrist_reference)
+        self._explicit_task_geometry = _validate_planner_task_geometry(task_geometry, require=False)
+        self.require_task_geometry = bool(require_task_geometry)
+        self.require_wall_height = bool(require_wall_height)
+        self.task_geometry = self._explicit_task_geometry
+        self._last_sent_grip = None
+        self._lewm_calls = 0
 
     def attach(self, service):
         self.service, self.clock = service, service.clock
+        rt = getattr(getattr(service, 'owner', None), 'runtime', None)
+        if rt is not None and hasattr(rt, 'configure_dynamics'):
+            rt.configure_dynamics(self.dynamics, owner=self)
         self.column_reference_of = getattr(getattr(service.owner, 'object_relative', None), 'reference_of', None)
         actor = service.owner.runtime.core.actor
         bounds = [None if getattr(actor, name, None) is None else getattr(actor, name).detach().float().cpu().numpy()
                   for name in ('position_lower', 'position_upper')]
         if (bounds[0] is None) != (bounds[1] is None):
             raise ValueError('alignment CEM needs both joint limits or neither')
+        options = self.planner_options if self.clock is None else {'clock': self.clock, **self.planner_options}
+        geom_src = (self._explicit_task_geometry if self._explicit_task_geometry is not None
+                    else getattr(service, 'task_geometry', None))
+        self.task_geometry = _validate_planner_task_geometry(
+            geom_src,
+            require=self.require_task_geometry,
+            require_wall_height=self.require_wall_height,
+        )
         self.planner = AlignmentCEM(self.response, lower=bounds[0], upper=bounds[1], column_camera=self.column_camera,
-                                    **self.planner_options)
+                                    task_geometry=self.task_geometry, require_task_geometry=self.require_task_geometry,
+                                    require_wall_height=self.require_wall_height,
+                                    **options)
         if self.column_camera is not None and (getattr(service, 'object_finder', None) or {}).get('box') is None:
             raise ValueError('the box solid is measured from the learned box finder\'s column map (section 17.57)')
+        tg_dict = self.task_geometry or {}
+        kin_for_enc = (getattr(self.column_camera, 'kinematics', None)
+                       or getattr(self.response, 'kinematics', None)
+                       or getattr(service.owner, 'kinematics', None))
+        enc_res, enc_src = ((self.encoder_resolution, 'given') if self.encoder_resolution is not None else
+                            gripper_encoder_resolution(self.column_camera, kinematics=kin_for_enc))
+        self._encoder_resolution, self._encoder_resolution_source = enc_res, enc_src
         if self.grip_latch:
-            self.latch = GripLatch(lower=0. if bounds[0] is None else float(bounds[0][5]))
+            self.latch = GripLatch(
+                lower=0. if bounds[0] is None else float(bounds[0][5]),
+                encoder_resolution=enc_res,
+                hold_squeeze=tg_dict.get('grasp_hold_squeeze_units'),
+                grasp_jaw_reading=tg_dict.get('grasp_jaw_reading'),
+            )
+            self.planner.grip_latch = self.latch
+        if self.wrist_token_memory:
+            from .wrist_token_memory import WristTokenMemory
+            self.wrist_memory = WristTokenMemory()
         # A model that reads where the object goes (V21Config.place_relative, training overhaul doc section 17) carries
         # that token in its state; the CEM then aligns to the very token the Actor sees. Earlier models: the service's
         # DINO targets, as before.
@@ -1325,8 +3030,7 @@ class AlignmentCEMAdapter:
                                 dict(geometric_theta=dict(zip(GEOMETRIC_NAMES, self.response.theta.tolist())))),
                              lewm=type(service.owner.runtime.core.lewm).__name__, bf16=self.bf16,
                              dynamics=dict(kind=self.dynamics, forecast=DYNAMICS[self.dynamics]),
-                             population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX,
-                             close_check=CLOSE_CHECK)
+                             population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX)
         self.identity.update(
             objects=dict(open='fish: the policy wrist token' + (
                              ' (its hold-convention centre moved back to the jaw midpoint, section 17.117)'
@@ -1338,20 +3042,40 @@ class AlignmentCEMAdapter:
             hold_px=None if self.hold_px is None else self.hold_px.tolist(),
             wrist_drop_zone=None if registration is None else {key: registration[key] for key in
                                                                ('path', 'sha256', 'source', 'centre_px', 'radius_px')},
-            open_from=OPEN_GRIP, max_offset=MAX_OFFSET.tolist(), close_tolerance_px=self.planner.close_tolerance_px,
-            travel=TRAVEL, steer_approach=self.planner.steer_approach, align_box=self.planner.align_box,
-            box_height_m=self.planner.box_height_m,
-            align_roll=dict(on=self.planner.align_roll, max_offset=MAX_ROLL_OFFSET, weight=ORIENT_WEIGHT,
-                            tolerance=ORIENT_TOLERANCE_PX, elongated=ELONGATED, max_fish_mm=MAX_FISH_MM,
+            open_from=OPEN_GRIP, max_offset_wrist_box=MAX_OFFSET.tolist(),
+            plane_law=dict(solver='bounded_fk_lm_box_qp', reach_mm=PLANE_LAW_REACH_MM,
+                           stop_mm=PLANE_LAW_STOP_MM, max_iters=PLANE_LAW_MAX_ITERS,
+                           step_support_schema=STEP_SUPPORT['schema'],
+                           step_support_r_j=STEP_SUPPORT_R_J.tolist(),
+                           close_gate='table_plane_geometry_measured', close_height_gate='measured'),
+            travel=TRAVEL, steer_approach=self.planner.steer_approach,
+            task_geometry=None if self.task_geometry is None else {
+                **{
+                    k: float(self.task_geometry[k])
+                    for k in ('object_length_mm', 'grasp_jaw_gap_mm', 'closing_band_low_mm', 'closing_band_high_mm',
+                              'container_length_mm', 'container_width_mm', 'container_wall_height_mm',
+                              'grasp_jaw_mid_clearance_mm', 'grasp_pitch_rad', 'grasp_hold_squeeze_units',
+                              'grasp_jaw_reading')
+                    if k in self.task_geometry and self.task_geometry[k] is not None
+                },
+                **(dict(closing_band_height_frame=str(self.task_geometry['closing_band_height_frame']))
+                   if self.task_geometry.get('closing_band_height_frame') is not None else {}),
+            },
+            align_roll=dict(on=self.planner.align_roll, max_offset=self.planner.max_roll_offset,
+                            axis_order=('wrist', 'column', 'none'),
+                            min_object_mm=(None if self.task_geometry is None else
+                                           round((1. - FISH_LENGTH_AGREE) * self.task_geometry['object_length_mm'], 2)),
+                            max_object_mm=(None if self.task_geometry is None else
+                                           round((1. + FISH_LENGTH_AGREE) * self.task_geometry['object_length_mm'], 2)),
                             length_agree=FISH_LENGTH_AGREE,
-                            fish='the learned column finder\'s outline, its ends placed on the table at the fish\'s '
-                                 'half height (fish_on_table); the trial\'s first sets the fish\'s length, a later one '
-                                 'replaces the axis when its length agrees',
+                            fish='one object axis: wrist outline on table when presence >= FOUND, '
+                                 'cells >= MIN_CELLS, within NEAR_FISH_MM, length in (grasp_jaw_gap_mm, 1.25*L]; '
+                                 'else column outline with table length in [0.75*L, 1.25*L]; else none',
                             jaw_line='forward kinematics in the column camera\'s frame (ColumnCamera.jaw_line)'),
             box_solid=None if self.column_camera is None else dict(
                 camera=str(self.box_solid_camera), section='17.118',
                 measured='a cuboid on the table fitted to the learned box finder\'s column cells at the trial\'s first '
-                         'block (fit_box_solid); the shut jaws aimed over its centre by forward kinematics (JawTable), '
+                         'block (fit_box_solid); the shut jaws aimed over its centre by forward kinematics (table-plane law), '
                          'their height left to the Actor; the wrist box only for released_over_box and the grip latch; '
                          'jaws open with the fish not in the wrist picture, the column finder\'s fish (ColumnCamera.'
                          'fish_point) leads the jaws the same way until the wrist sees it (section 17.118 d), and '
@@ -1366,22 +3090,31 @@ class AlignmentCEMAdapter:
                               'the wrist picture; or, the grip latch in control, jaws open after the latch let go '
                               '(released_over_box_by grip_latch; section 17.120 trial 24)',
             gripper=('the Actor\'s' if self.latch is None else
-                     dict(rule='GripLatch (training overhaul doc section 17.45)', executed=self.mode == 'control',
-                          squeeze=SQUEEZE, squeeze_limit=SQUEEZE_LIMIT, empty_grip=EMPTY_GRIP, closed_grip=CLOSED_GRIP,
+                     dict(rule='GripLatch mechanical settled', executed=self.mode == 'control',
+                          hold_squeeze=self.latch.hold_squeeze,
+                          squeeze_source=('task_geometry.grasp_hold_squeeze_units' if self.latch.hold_squeeze is not None else 'legacy_no_hold_squeeze'),
+                          encoder_resolution=self._encoder_resolution,
+                          encoder_resolution_source=self._encoder_resolution_source,
+                          grasp_jaw_reading=self.latch.grasp_jaw_reading,
+                          kept_apart=KEPT_APART, closed_grip=CLOSED_GRIP,
                           lost_plans=LOST_PLANS, release_open=RELEASE_OPEN, open_from=OPEN_GRIP,
-                          release_held_back=('while the jaws are not over the measured box solid (section 17.120)'
+                          release_held_back=('while the gate held_object_solid is not inside the measured container '
+                                             'opening (unlimited when over_box=False; releases on over_box=True)'
                                              if self.column_camera is not None else
-                                             f'while the jaws are more than {RELEASE_HIGH_MM:g} mm above the table '
-                                             '(section 17.109)'),
+                                             'inactive without a measured container solid'),
                           release_deferrals=RELEASE_DEFERRALS,
                           dropped=f'a hold found empty more than {DROPPED_ABOVE_MM:g} mm above the table forgets the kept '
                                   'whole fish; the next column outline sets it again (11/04)',
                           fish_in_box='open jaws holding nothing with the whole fish an outline showed after the last '
                                       'grasp inside the measured box solid\'s footprint: released_over_box by '
-                                      'column_fish_in_box (11/04)')))
+                                      'column_fish_in_box (11/04)')),
+            **(dict(wrist_token_memory=True) if self.wrist_token_memory else {}),
+            **(dict(jaw_term=True) if self.planner.jaw_term else {}))
 
     def close(self):
-        pass
+        rt = getattr(getattr(getattr(self, 'service', None), 'owner', None), 'runtime', None)
+        if rt is not None and hasattr(rt, 'configure_dynamics') and getattr(rt, '_dynamics_owner', None) is self:
+            rt.configure_dynamics('lewm', owner=None)
 
     def _forecast(self, state, command_offsets):
         """-> forecast(commands [n, 5, 6] numpy) -> [n, 6, 6] numpy: the system LeWM, as V21ResearchCore.predict
@@ -1421,14 +3154,31 @@ class AlignmentCEMAdapter:
                     visual.update(memory=_repeat_visual_memory(state.memory, n), now_time=state.time.expand(n))
             if getattr(lewm, 'controller_input', False):     # 17.153: the arm's control setting of this runtime
                 visual['controller'] = self.service.owner.runtime.core.lewm_controller(n, state.q)
+            self._lewm_calls = getattr(self, '_lewm_calls', 0) + 1
             with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
                 out = lewm(state.q.expand(n, -1), trace, repeat_history(state.history, n), (offsets + .1).expand(n, -1), **visual)
             return out.predicted_q_path.float().cpu().numpy()
         return forecast
 
     def _token(self, state):
+        if self.wrist_memory is not None:
+            active = self.wrist_memory.active_token_for(state)
+            if active is not None:
+                return active.astype(np.float32)
         token = getattr(state, 'object_relative', None)
         return None if token is None else token.detach().float().cpu().numpy().reshape(-1)
+
+    def _observed_wrist_pixel(self, value, q):
+        """The fish token's centre back in letterbox224 pixels of the wrist picture (None: not seen): the token counts from
+        where the demonstrations' jaws held the fish (section 17.117), or from the jaw midpoint at q."""
+        if value is None or len(value) < 4 or not value[0] > .5:
+            return None
+        if self.hold_px is not None:
+            return np.asarray(value)[2:4] * IMAGE + self.hold_px
+        encoder = getattr(self.service.owner, 'object_relative', None)
+        if encoder is None or not hasattr(encoder, 'jaw_pair'):
+            return None
+        return np.asarray(value)[2:4] * IMAGE + np.asarray(encoder.jaw_pair(q), np.float64).reshape(2, 2).mean(0)
 
     def _jaw_layout(self, value, q):
         """The fish token the CEM plans with, in the jaw-midpoint layout: a 'hold' cue (section 17.117) moved back to the
@@ -1441,36 +3191,102 @@ class AlignmentCEMAdapter:
         out[2:4] = (out[2:4] * IMAGE + hold - pair.mean(0)) / IMAGE
         return out.astype(np.asarray(value).dtype)
 
+    def _object_height_m(self):
+        return object_grasp_height_m(getattr(self, 'task_geometry', None))
+
+    def _column_axis_bounds(self):
+        geom = getattr(self, 'task_geometry', None)
+        if not isinstance(geom, dict) or 'object_length_mm' not in geom:
+            return None, None
+        demo_m = float(geom['object_length_mm']) / 1000.
+        return (1. - FISH_LENGTH_AGREE) * demo_m, (1. + FISH_LENGTH_AGREE) * demo_m
+
+    def _wrist_fish_axis(self, q, *, col_point=None, record=None):
+        """Table-plane object axis from the wrist finder when not held (follows latch) and near."""
+        if q is None or self.column_camera is None:
+            return None
+        q = np.asarray(q, np.float64).reshape(-1)
+        if q.shape != (6,) or not np.isfinite(q).all():
+            return None
+        latch = getattr(self, 'latch', None)
+        is_held = bool(latch.holding) if latch is not None else bool(float(q[5]) < OPEN_GRIP)
+        if is_held:
+            return None
+        if record is None:
+            encoder = getattr(getattr(self.service, 'owner', None), 'object_relative', None)
+            record = getattr(encoder, 'last_record', None)
+        if not isinstance(record, dict):
+            return None
+        _, max_len_m = self._column_axis_bounds()
+        geom = getattr(self, 'task_geometry', None)
+        min_len_m = (None if not isinstance(geom, dict) or 'grasp_jaw_gap_mm' not in geom
+                     else float(geom['grasp_jaw_gap_mm']) / 1000.)
+        resp = None if self.planner is None else getattr(self.planner, 'response', None)
+        plane_z = float(self.column_camera.table_z) + self._object_height_m()[0]
+        try:
+            return wrist_fish_on_table(
+                self.column_camera, q, record,
+                plane_z=plane_z,
+                wrist_camera=self.wrist_camera, response=resp,
+                min_length_m=min_len_m, max_length_m=max_len_m,
+                max_distance_m=NEAR_FISH_MM / 1000., col_point=col_point,
+            )
+        except Exception:
+            return None
+
     def _fish_axis(self):
-        """-> (the fish on the table for align_roll, or None without it; what this observation's column outline did).
-        The fish (fish_on_table: its centre, axis and length) is kept from the last column outline that showed the whole
-        fish: the trial's first outline sets the fish's length; a later one replaces it only when its length agrees with
-        that within FISH_LENGTH_AGREE (the arm near the fish hides part of it or adds to the outline; a fish pushed by a
-        missed grasp moves and turns and keeps its length). The kept centre is also the column fish the jaws are led to
-        (_column_fish_point; 11/03 rolld trial 1: with the arm in the column picture the outline's centre jumped to the
-        robot's own orange parts, 10-25 cm from the fish). (None, None) without a column camera."""
+        """-> (the kept whole column fish for align_roll, or None; what this observation's column outline did).
+        A column outline is a valid AXIS iff its table length agrees with demonstrated object_length_mm within
+        +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). Position stays usable for any 0 < length_m <= 1.25*L, guarded so
+        a later short/occluded outline does not overwrite a previously kept whole outline. (None, None) without a
+        column camera."""
         if self.column_camera is None:
             return None, None
         targets = getattr(self.service, 'targets', None) or {}
         record = ((targets.get('targets') or {}).get('pickup') or {}).get('column') or {}
+        min_len_m, max_len_m = self._column_axis_bounds()
         try:
-            fish = fish_on_table(self.column_camera, record)
+            fish = fish_on_table(self.column_camera, record, max_length_m=max_len_m, height_m=self._object_height_m()[0])
         except Exception:
             fish = None
+        whole = bool(fish is not None and (min_len_m is None or fish['length_m'] >= min_len_m))
+        kept_whole = self.fish_axis is not None and bool(self.fish_axis.get('whole', True))
         if fish is None:
             seen = 'no_outline'
-        elif self.fish_length_m is None:
-            self.fish_length_m, seen = fish['length_m'], 'first'
-        elif abs(fish['length_m'] - self.fish_length_m) <= FISH_LENGTH_AGREE * self.fish_length_m:
-            seen = 'taken'
+        elif whole:
+            self.fish_axis = dict(fish, whole=True, source='column', measured_s=float(self.clock()))
+            seen = 'whole'
+        elif not kept_whole:
+            self.fish_axis = dict(fish, whole=False, source='column', measured_s=float(self.clock()))
+            seen = 'position_only'
         else:
-            seen = 'length_disagrees'
-        if seen in ('first', 'taken'):
-            self.fish_axis = dict(fish, measured_s=float(self.clock()))
+            seen = 'short_ignored'
+        col_axis = (self.fish_axis
+                    if (self.planner.align_roll and self.fish_axis is not None and self.fish_axis.get('whole', True))
+                    else None)
         note = dict(outline=seen, length_mm=None if fish is None else fish['length_m'] * 1e3,
-                    trial_length_mm=None if self.fish_length_m is None else self.fish_length_m * 1e3,
-                    kept_from_s=None if self.fish_axis is None else self.fish_axis['measured_s'])
-        return (self.fish_axis if self.planner.align_roll else None), note
+                    min_length_mm=None if min_len_m is None else min_len_m * 1e3,
+                    max_length_mm=None if max_len_m is None else max_len_m * 1e3,
+                    kept_whole=bool(self.fish_axis is not None and self.fish_axis.get('whole', True)),
+                    kept_from_s=None if self.fish_axis is None else self.fish_axis['measured_s'],
+                    axis_source='none' if col_axis is None else 'column')
+        return col_axis, note
+
+    def _resolve_fish_axis(self, q):
+        """The object axis (single source order for roll law and close gate):
+        (1) wrist outline when valid, (2) kept whole column outline, (3) None."""
+        col_axis, note = self._fish_axis()
+        if not getattr(self.planner, 'align_roll', False):
+            return col_axis, note
+        wrist_axis = self._wrist_fish_axis(q, col_point=self._column_fish_point())
+        chosen = wrist_axis if wrist_axis is not None else col_axis
+        if isinstance(note, dict):
+            note['axis_source'] = 'none' if chosen is None else str(chosen.get('source') or 'column')
+            note['wrist_length_mm'] = None if wrist_axis is None else wrist_axis['length_m'] * 1e3
+        elif chosen is not None:
+            note = dict(outline='no_column_camera', axis_source=str(chosen.get('source') or 'wrist'),
+                        wrist_length_mm=chosen['length_m'] * 1e3)
+        return chosen, note
 
     def _place_token(self, state, q):
         """Where the object goes, in the fish token's layout, or None when unseen: the state's own place token for a
@@ -1523,10 +3339,104 @@ class AlignmentCEMAdapter:
             self.input_errors += 1
             record['input_snapshot_error'] = f'{type(error).__name__}: {error}'
 
+    def _act_with_wrist_memory(self, state, command_offsets):
+        rt = self.service.owner.runtime
+        if self.wrist_memory is None:
+            return rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        imputed, note = self.wrist_memory.begin(self, state)
+        if imputed is None:
+            return rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        from .wrist_token_memory import actor_token_scope
+        with actor_token_scope(rt.core, imputed, note):
+            return rt.core.act(state, rt.text_ids, command_offsets).commands_position
+
+    def _last_grip_command(self, fresh):
+        """Last gripper goal held by the servo (from owner.last_hold_record's held_state on both real robot and
+        simulator, matching completed_command_hold / verified_hold; fallback to _last_sent_grip in mock-owner tests),
+        or None at the first block of a trial (fresh=True)."""
+        if fresh:
+            return None
+        owner = getattr(getattr(self, 'service', None), 'owner', None)
+        rec = getattr(owner, 'last_hold_record', None)
+        if isinstance(rec, dict):
+            attempts = rec.get('attempts')
+            if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
+                held = attempts[-1].get('held_state')
+                if held is not None and len(held) >= 6:
+                    val = float(held[5])
+                    if np.isfinite(val):
+                        return val
+        return getattr(self, '_last_sent_grip', None)
+
+    def _sync_clearance_solid(self, *, holding):
+        """Register the measured container solid (and holding state) with the single clearance gate
+        (V177ClearanceGate). Missing container -> solid=None -> rule inactive (no error, no guess)."""
+        gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
+        if gate is None or not hasattr(gate, 'set_container_solid'):
+            return
+        if self.planner is not None:
+            self.planner.clearance_gate = gate
+            if hasattr(gate, 'interpolation_step_position'):
+                self.planner._solid_path_step_units = float(gate.interpolation_step_position)
+        if hasattr(gate, 'set_own_body_solid'):
+            gate.set_own_body_solid(True)
+        solid = getattr(self.planner, 'box_solid', None)
+        if solid is None:
+            gate.set_container_solid(None)
+            return
+        geom = self.task_geometry or {}
+        gate.set_container_solid(
+            solid,
+            wall_height_mm=geom.get('container_wall_height_mm'),
+            holding=bool(holding),
+            object_length_mm=geom.get('object_length_mm'),
+            grasp_jaw_gap_mm=geom.get('grasp_jaw_gap_mm'),
+            grasp_jaw_reading=geom.get('grasp_jaw_reading'),
+        )
+
     def builder(self, state, command_offsets):
         """Runtime command builder: -> [1, 5, 6]. Sets self.record."""
+        if not self.final_admission:
+            return self._build(state, command_offsets)
+        rt, planner, latch = self.service.owner.runtime, self.planner, self.latch
+        if not getattr(rt, 'recomputing_at_dispatch', False):
+            self._final_hold = False
+        kept = {name: copy(getattr(self, name)) for name in ('let_go', 'grip_override', 'grip_hold', 'grasp_s')}
+        kept_latch, kept_grasped = None if latch is None else copy(latch.__dict__), copy(planner.grasped)
+        selected = self._build(state, command_offsets)
+        try:
+            rt._physical(state.q, selected)
+        except RuntimeError as error:
+            held = selected.detach().clone()
+            held[...] = state.q[:, None].to(held)
+            try:
+                rt._physical(state.q, held)
+            except RuntimeError:
+                self.record['final_admission'] = dict(action='refused', error=str(error))
+                raise error
+            if latch is not None:           # the refused block never ran: no grasp or release happened in it
+                latch.__dict__.clear()
+                latch.__dict__.update(kept_latch)
+            for name, value in kept.items():
+                setattr(self, name, value)
+            planner.grasped = kept_grasped
+            self.record['final_admission'] = dict(action='measured_pose_hold', error=str(error),
+                                                  refused_commands=selected.detach().double().cpu().tolist())
+            self.record['grip_latch'] = dict(event='final_admission_hold', holding=bool(latch is not None and latch.holding),
+                                             command=held[0, :, 5].detach().double().cpu().tolist())
+            self.record['released_over_box'] = False
+            self.grip_override, self.grip_hold = held[0, :, 5].detach().cpu().numpy().copy(), None
+            self._final_hold = True         # the dispatch must not bring the refused block back
+            return held
+        if not self._final_hold:
+            self.record['final_admission'] = dict(action='admitted')
+        return selected
+    builder.wants_command_offsets = True
+
+    def _build(self, state, command_offsets):
         rt = self.service.owner.runtime
-        actor5 = rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        actor5 = self._act_with_wrist_memory(state, command_offsets)
+        self._last_command_offsets = command_offsets
         if getattr(rt, 'recomputing_at_dispatch', False):
             return self._at_dispatch(actor5, state)
         self.offset5, self.grip_hold, self.grip_override, self.planned_at_s = None, None, None, float(self.clock())
@@ -1534,7 +3444,8 @@ class AlignmentCEMAdapter:
         if fresh:
             self.planner.reset()
             self.let_go = False
-            self.fish_axis, self.fish_length_m, self.grasp_s = None, None, None
+            self._last_sent_grip = None
+            self.fish_axis, self.grasp_s = None, None
             if self.latch is not None:
                 self.latch.reset()
             if self.column_camera is not None:
@@ -1545,26 +3456,67 @@ class AlignmentCEMAdapter:
         if self.column_camera is not None and fresh:
             record['box_solid_fit'] = {k: v for k, v in self.box_solid_fit.items() if k != 'solid_object'}
 
-        def admissible(commands5):
+        def admissible(commands5, *, expected_path=None):
             candidate = torch.as_tensor(np.asarray(commands5), dtype=actor5.dtype, device=actor5.device)[None]
+            exp_cand = (
+                None if expected_path is None
+                else torch.as_tensor(np.asarray(expected_path), dtype=actor5.dtype, device=actor5.device)[None]
+            )
             try:
-                rt._physical(state.q, candidate)
+                if exp_cand is None:
+                    rt._physical(state.q, candidate)
+                else:
+                    try:
+                        rt._physical(state.q, candidate, expected_path=exp_cand)
+                    except TypeError as exc:
+                        if 'expected_path' not in str(exc):
+                            raise
+                        rt._physical(state.q, candidate)
                 return True
             except Exception:
                 return False
         q = state.q[0].detach().float().cpu().numpy()
         box_token = self._place_token(state, q)
+        box_seen = bool(_seen(box_token) is not None)
         # section 17.148: the wrist's word on the box's sides (None: not seen, or no extent)
         sides = wrist_box_sides_px(box_token)
         beside = sides is not None and min(sides) < WRIST_BOX_SIDE_PX
         margin = self._box_solid_margin_mm(q)
-        fish_axis, outline = self._fish_axis()
+        last_sent = self._last_grip_command(fresh)
+        clearance = self._jaw_clearance_mm(q)
+        self._sync_clearance_solid(holding=bool(self.latch is not None and self.latch.holding))
+        self._last_over_box_info = (None, None)
+        over_box = self._over_box_solid(q)
+        held_obj_margin_mm, over_box_source = getattr(self, '_last_over_box_info', (None, None))
+        hold_back = (not over_box) if over_box is not None else bool(beside)
+        # One held decision: step GripLatch BEFORE planner.plan so target, solid gate,
+        # wrist axis, and wrist reference all follow the latch only.
+        jaw, event = (None, None) if self.latch is None else self.latch.step(
+            q[5], actor5[0, :, 5].detach().float().cpu().numpy(), last_sent, box_seen,
+            hold_back=hold_back, over_box=over_box)
+        if event == 'grasp':
+            self.grasp_s = float(self.clock())
+        if self._forget_grasp(event, clearance):
+            record.update(fish_forgotten='dropped above the table (11/04)')
+        self._sync_clearance_solid(holding=bool(self.latch is not None and self.latch.holding and event != 'release'))
+        fish_axis, outline = self._resolve_fish_axis(q)
+        self._lewm_calls = 0
+        forecast_fn = self._forecast(state, command_offsets)
+        plan_proposal = actor5[0].detach().float().cpu().numpy()
+        if self.mode != 'shadow' and jaw is not None:
+            plan_proposal = plan_proposal.copy()
+            plan_proposal[:, 5] = jaw
+        token = self._token(state)
         selected, plan = self.planner.plan(
-            q, actor5[0].detach().float().cpu().numpy(), self._jaw_layout(self._token(state), q),
-            self._forecast(state, command_offsets), admissible, commit=self.mode == 'control', box_token=box_token,
+            q, plan_proposal, self._jaw_layout(token, q),
+            forecast_fn, admissible, commit=self.mode == 'control', box_token=box_token,
             fish_point=self._column_fish_point(), jaw_height=self._jaw_heights(),
-            box_from_wrist=bool(beside and margin is not None and margin > -NEAR_BOX_MM), fish_axis=fish_axis)
+            box_from_wrist=bool(beside and over_box is not False and margin is not None and margin > -NEAR_BOX_MM), fish_axis=fish_axis,
+            last_sent=last_sent, latch_event=event,
+            wrist_pixel=None if self.wrist_camera is None else self._observed_wrist_pixel(token, q))
         record.update(plan, available=True, box_token=None if box_token is None else box_token.tolist())
+        if self.dynamics == 'commands':
+            record['lewm_calls'] = self._lewm_calls
         if outline is not None:
             record.update(fish_axis_outline=outline)
         reference = self._choose_wrist_reference(q)
@@ -1580,31 +3532,26 @@ class AlignmentCEMAdapter:
             if (in_box >= 0. and q[5] >= OPEN_GRIP and not record.get('released_over_box')
                     and not (self.latch is not None and self.latch.holding)):
                 record.update(released_over_box=True, released_over_box_by='column_fish_in_box')
-        clearance = self._jaw_clearance_mm(q)
-        over_box = self._over_box_solid(q)
-        hold_back = (not over_box) if over_box is not None else clearance is not None and clearance > RELEASE_HIGH_MM
-        hold_back = bool(hold_back or beside)          # section 17.148: the wrist shows the box to one side
-        jaw, event = (None, None) if self.latch is None else self.latch.step(
-            q[5], actor5[0, :, 5].detach().float().cpu().numpy(), plan['grasp_seen'], plan['box_seen'],
-            hold_back=hold_back)
-        if event == 'grasp':
-            self.grasp_s = float(self.clock())
-        if self._forget_grasp(event, clearance):
-            record.update(fish_forgotten='dropped above the table (11/04)')
         if self.save_inputs:
             self._save_input(state, record)
+        if self.wrist_memory is not None:
+            self.wrist_memory.finish(record, latch=self.latch)
         self.record = record
         if self.mode == 'shadow':
             if self.latch is not None:
                 record['grip_latch'] = dict(event=event, holding=self.latch.holding, reading=float(q[5]),
                                             would_command=None if jaw is None else jaw.tolist(), used='recorded_only',
                                             jaw_clearance_mm=clearance, over_box=over_box, box_margin_mm=margin,
+                                            held_object_margin_mm=held_obj_margin_mm, over_box_source=over_box_source,
                                             wrist_box_sides_px=sides, wrist_beside=beside,
-                                            held_back=self.latch.held_back)
+                                            held_back=self.latch.held_back,
+                                            **getattr(self.latch, 'last_note', {}))
             record['executed'] = 'actor'
+            self._last_sent_grip = float(actor5[0, -1, 5])
             return actor5
         record['executed'] = 'alignment_cem'
         if self.latch is not None:
+            self._sync_clearance_solid(holding=bool(self.latch.holding) and event != 'release')
             used = 'actor'
             if jaw is not None:
                 # the rule's jaw; refused by the physical gate (a squeeze still at the table moves the tip down):
@@ -1616,21 +3563,29 @@ class AlignmentCEMAdapter:
                     candidate = selected.copy()
                     candidate[:, 5] = value
                     if admissible(candidate):
-                        selected, used = candidate, label
-                        self.grip_override = candidate[:, 5].copy()
-                        break
+                        exp_ok = True
+                        step_pos = float(getattr(self.planner, '_solid_path_step_units', PATH_INTERPOLATION_STEP_POSITION))
+                        if not is_stationary_block(q, candidate, step_position=step_pos):
+                            exp_pred = np.asarray(forecast_fn(candidate[None]), np.float64)
+                            exp_ok = admissible(candidate, expected_path=exp_pred[0, 1:])
+                        if exp_ok:
+                            selected, used = candidate, label
+                            self.grip_override = candidate[:, 5].copy()
+                            break
             record['grip_latch'] = dict(event=event, holding=self.latch.holding, reading=float(q[5]),
                                         actor_last=float(actor5[0, -1, 5]), command=None if jaw is None else jaw.tolist(),
                                         used=used, jaw_clearance_mm=clearance, over_box=over_box, box_margin_mm=margin,
+                                        held_object_margin_mm=held_obj_margin_mm, over_box_source=over_box_source,
                                         wrist_box_sides_px=sides, wrist_beside=beside,
-                                        held_back=self.latch.held_back)
+                                        held_back=self.latch.held_back,
+                                        **getattr(self.latch, 'last_note', {}))
             self.let_go = event == 'release' or (self.let_go and event != 'grasp')
         chosen5 = torch.as_tensor(selected, dtype=actor5.dtype, device=actor5.device)[None]
         arm_only = torch.tensor([1.] * ARM + [0.], dtype=actor5.dtype, device=actor5.device)
         self.offset5 = (chosen5 - actor5) * arm_only          # the gripper is the Actor's, held (below) or the rule's
         self.grip_hold = float(selected[0, 5]) if plan['close_deferred'] and self.grip_override is None else None
+        self._last_sent_grip = float(chosen5[0, -1, 5])
         return chosen5
-    builder.wants_command_offsets = True
 
     def _choose_wrist_reference(self, q):
         """11/03: where the wrist text finder takes its reference for the next exposure
@@ -1642,7 +3597,8 @@ class AlignmentCEMAdapter:
         encoder = getattr(getattr(self.service, 'owner', None), 'object_relative', None)
         if getattr(self, 'column_reference_of', None) is None or encoder is None or self.column_camera is None:
             return None
-        near = bool(q[5] < OPEN_GRIP)
+        latch = getattr(self, 'latch', None)
+        near = bool(latch.holding) if latch is not None else bool(q[5] < OPEN_GRIP)
         point = self._column_fish_point()
         if not near and point is not None:
             try:
@@ -1672,19 +3628,58 @@ class AlignmentCEMAdapter:
         prob = (getattr(finder, 'last_prob', None) or {}).get('column')
         if prob is None:
             return dict(solid=None, reason='no column box map of this exposure', seconds=float(self.clock() - started))
+        tg = self.task_geometry or {}
+
+        def _dim_m(key):
+            val = tg.get(key)
+            if val is None:
+                return None
+            fval = float(val)
+            return fval / 1000. if (math.isfinite(fval) and fval > 0.) else None
+
+        l_m, w_m, h_m = _dim_m('container_length_mm'), _dim_m('container_width_mm'), _dim_m('container_wall_height_mm')
+        fit_source = (
+            'reference_dims_3dof' if (l_m is not None and w_m is not None and h_m is not None) else
+            'free_6dof' if (l_m is None and w_m is None and h_m is None) else
+            'reference_partial'
+        )
         try:
-            solid = fit_box_solid(self.column_camera, prob)
+            solid = fit_box_solid(self.column_camera, prob, length_m=l_m, width_m=w_m, height_m=h_m)
         except Exception as error:
-            return dict(solid=None, reason=f'{type(error).__name__}: {error}', seconds=float(self.clock() - started))
+            return dict(solid=None, source=fit_source, reason=f'{type(error).__name__}: {error}',
+                        seconds=float(self.clock() - started))
         return dict(solid=None if solid is None else solid.describe(), solid_object=solid,
+                    source=fit_source if solid is None else solid.source,
                     reason=None if solid is not None else 'the box finder found no box in the column picture',
                     seconds=float(self.clock() - started))
 
+    def _held_object_opening_margin_mm(self, q):
+        """Signed horizontal margin (mm) of the gate's held_object_solid inside the measured container
+        opening, reusing the exact solid and container model already carried by V177ClearanceGate."""
+        gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
+        fn = None if gate is None else getattr(gate, 'held_object_opening_margin_mm', None)
+        if fn is None:
+            return None
+        try:
+            val = fn(np.asarray(q, np.float64).reshape(-1))
+        except Exception:
+            return None
+        return None if (val is None or not np.isfinite(float(val))) else float(val)
+
     def _over_box_solid(self, q):
-        """Whether the jaws are over the footprint of the box solid measured at the trial's first block (forward
-        kinematics in the column camera's base frame, as JawTable), None when no solid was measured (section 17.120)."""
+        """Whether the held object (as V177ClearanceGate already models held_object_solid) lies completely
+        inside the measured container's opening (margin >= 0, zero margin number). Falls back to jaw-point
+        footprint margin only when no held_object_solid is available, and None when no solid was measured."""
+        held_margin = self._held_object_opening_margin_mm(q)
+        if held_margin is not None:
+            self._last_over_box_info = (held_margin, 'gate_held_object_solid')
+            return bool(held_margin >= 0.)
         margin = self._box_solid_margin_mm(q)
-        return None if margin is None else bool(margin >= 0.)
+        if margin is None:
+            self._last_over_box_info = (None, 'no_container_solid')
+            return None
+        self._last_over_box_info = (margin, 'legacy_jaw_point_no_held_solid')
+        return bool(margin >= 0.)
 
     def _box_solid_margin_mm(self, q):
         """Section 17.148: how far the jaws are inside the measured box solid's footprint (mm; the nearer of its
@@ -1716,7 +3711,7 @@ class AlignmentCEMAdapter:
         if event == 'empty' and self.planner is not None:
             self.planner.grasped = False
         if event == 'empty' and clearance is not None and clearance > DROPPED_ABOVE_MM:
-            self.fish_axis, self.fish_length_m = None, None
+            self.fish_axis = None
             return True
         return False
 
@@ -1739,11 +3734,33 @@ class AlignmentCEMAdapter:
             return None
         return value if np.isfinite(value) else None
 
+    def _can_forecast(self, state):
+        if self.dynamics == 'commands':
+            return True
+        rt = getattr(getattr(self.service, 'owner', None), 'runtime', None)
+        core = getattr(rt, 'core', None)
+        return (
+            core is not None
+            and hasattr(core, 'lewm')
+            and hasattr(state, 'memory')
+            and hasattr(state, 'history')
+            and hasattr(state, 'time')
+        )
+
     def _at_dispatch(self, actor5, state):
-        """The pending block re-derived at the pose measured just before the first write; no second search. A block
-        the physical gate refuses there falls back to the Actor's own block, else to the arm held at the measured
-        pose, with the same jaws (10/26 robot trial 11, section 17.109: the selection, admitted at the planning pose,
-        crossed the table floor once re-based at the measured one and the trial stopped on the gate)."""
+        """Re-derive the pending block at the measured pose just before write, admitting it with the
+        SAME test (commands + expected forecast path) as planning. If refused:
+        (1) re-solve the same 1-parameter bisection family from the measured pose (~10 gate calls);
+        (2) if no container solid is active (table refusal), try Actor's block;
+        (3) otherwise hold at the MEASURED pose (all 6 joints equal to state.q: moves nothing and is
+            always admitted by the container solid, even when fit error puts start inside the solid)."""
+        if self._final_hold:
+            held = state.q[:, None, :].to(actor5).expand_as(actor5).clone()
+            self.service.owner.runtime._physical(state.q, held)
+            self.record.setdefault('dispatch', {})['final_admission'] = 'measured_pose_hold'
+            return held
+        if self.wrist_memory is not None:
+            self.wrist_memory.finish(self.record, dispatch=True)
         record = self.record if isinstance(self.record, dict) else {}
         note = record.setdefault('dispatch', dict(recomputed=0))
         note['recomputed'] += 1
@@ -1753,25 +3770,155 @@ class AlignmentCEMAdapter:
         age = None if self.planned_at_s is None else float(self.clock()) - self.planned_at_s
         if self.offset5 is None or age is None or not 0. <= age <= DISPATCH_MAX_AGE_S:
             raise RuntimeError(f'alignment CEM selection cannot be re-based at dispatch (plan age {age})')
-        note.update(rule='actor_at_measured_pose_plus_planned_offset', plan_age_s=age)
-        out = self._jaws(actor5 + self.offset5.to(actor5.device, actor5.dtype))
+        self._sync_clearance_solid(holding=bool((self.latch is not None and self.latch.holding) and not self.let_go))
+        if record.get('reason') == 'grip_settling':
+            note.update(rule='hold_measured_grip_settling', plan_age_s=age)
+            out = self._jaws(state.q.unsqueeze(1).expand_as(actor5).clone())
+        else:
+            note.update(rule='actor_at_measured_pose_plus_planned_offset', plan_age_s=age)
+            offset = self.offset5.to(actor5.device, actor5.dtype)
+            if (self.planner is not None and self.planner.lower is not None and self.planner.upper is not None
+                    and not record.get('selected_is_actor')):
+                lower = torch.as_tensor(self.planner.lower[:ARM], dtype=actor5.dtype, device=actor5.device)
+                upper = torch.as_tensor(self.planner.upper[:ARM], dtype=actor5.dtype, device=actor5.device)
+                clamped = torch.maximum(lower, torch.minimum(upper, actor5[..., :ARM] + offset[..., :ARM]))
+                offset = offset.clone()
+                offset[..., :ARM] = clamped - actor5[..., :ARM]
+            out = self._jaws(actor5 + offset)
         rt = self.service.owner.runtime
+        gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
+        solid_active = bool(gate is not None and (
+            getattr(gate, 'container_solid_active', False) or getattr(gate, 'own_body_solid_active', False)
+        ))
+        q_meas_np = state.q[0].detach().double().cpu().numpy()
 
-        def admissible(commands):
+        forecast_fn = None
+        if self._can_forecast(state):
+            offsets_t = getattr(self, '_last_command_offsets', None)
+            if offsets_t is None:
+                offsets_t = torch.arange(5, dtype=torch.float64, device=state.q.device)[None] * 0.1
+            forecast_fn = self._forecast(state, offsets_t)
+
+        last_err = [None]
+
+        def admissible_raw(commands_t, *, expected_path=None):
+            exp_t = (
+                None if expected_path is None
+                else torch.as_tensor(np.asarray(expected_path), dtype=actor5.dtype, device=actor5.device)[None]
+            )
             try:
-                rt._physical(state.q, commands)
+                if exp_t is None:
+                    rt._physical(state.q, commands_t)
+                else:
+                    try:
+                        rt._physical(state.q, commands_t, expected_path=exp_t)
+                    except TypeError as exc:
+                        if 'expected_path' not in str(exc):
+                            raise
+                        rt._physical(state.q, commands_t)
                 return True
-            except Exception:
+            except Exception as exc:
+                last_err[0] = exc
                 return False
-        if admissible(out):
+
+        def admit_cand(cand_t):
+            if not admissible_raw(cand_t):
+                return False
+            cand_np = cand_t[0].detach().double().cpu().numpy()
+            step_pos = float(getattr(gate, 'interpolation_step_position', PATH_INTERPOLATION_STEP_POSITION))
+            if not solid_active or forecast_fn is None or is_stationary_block(q_meas_np, cand_np, step_position=step_pos):
+                return True
+            pred = np.asarray(forecast_fn(cand_np[None]), np.float64)
+            return admissible_raw(cand_t, expected_path=pred[0, 1:])
+
+        if admit_cand(out):
+            self._last_sent_grip = float(out[0, -1, 5])
             return out
-        held = actor5.clone()
-        held[..., :ARM] = state.q[:, None, :ARM].to(actor5.device, actor5.dtype)
-        for label, candidate in (('actor', self._jaws(actor5.clone())), ('hold', self._jaws(held))):
-            if admissible(candidate):
-                note.update(refused=True, fallback=label)
-                return candidate
+
+        refusal = getattr(last_err[0], 'refusal', None) or (None if gate is None else getattr(gate, 'last_refusal', None))
+        if isinstance(refusal, dict):
+            note['refusal'] = dict(refusal)
+
+        # Re-solve the SAME 1-parameter bisection family from the measured pose (~10 gate calls).
+        ctx = None if self.planner is None else getattr(self.planner, '_last_plane_context', None)
+        if ctx is not None and self.column_camera is not None:
+            prop_np = actor5[0].detach().double().cpu().numpy()
+            f_use = forecast_fn
+            if f_use is None:
+                def f_use(cmds):
+                    c = np.asarray(cmds, np.float64)
+                    return np.concatenate([np.broadcast_to(q_meas_np, (len(c), 1, 6)), c], 1)
+            q_hat0 = np.asarray(f_use(prop_np[None]), np.float64)[0, PREFIX]
+            jaw_len = float(ctx['jaw_length_mm'])
+            jaw0_mm, pitch0_rad, _ = _camera_jaw_pitch_and_jac_mm(
+                self.column_camera, q_hat0[None], jaw_len, need_jac=False
+            )
+            disp_plane = dict(
+                active=True,
+                q_hat0=q_hat0,
+                jaw0_mm=jaw0_mm[0],
+                pitch0_rad=float(pitch0_rad[0]),
+                jaw_length_mm=jaw_len,
+                target_xy_mm=ctx['target_xy_mm'],
+            )
+            roll_ctx = ctx.get('roll')
+            lo5, hi5, lo_k, hi_k = self.planner._plane_law_box(q_meas_np, prop_np, roll_ctx)
+
+            def adm_np(c5, *, expected_path=None):
+                ct = torch.as_tensor(np.asarray(c5), dtype=actor5.dtype, device=actor5.device)[None]
+                return admissible_raw(ct, expected_path=expected_path)
+
+            zero_fn = lambda p: np.zeros(len(p), np.float64)
+            perr_fn = lambda p: (
+                disp_plane['target_xy_mm'][None]
+                - np.asarray(self.column_camera.jaw(np.asarray(p)[:, PREFIX]), np.float64)[:, :2] * 1000.0
+            )
+            sa = self.planner._plane_law_solid_avoid(
+                q_meas_np, prop_np, disp_plane, roll_ctx, lo5, hi5, lo_k, hi_k,
+                f_use, adm_np, perr_fn, zero_fn, zero_fn, zero_fn,
+                wanted_rise_prop=float(ctx.get('wanted_rise_prop', 0.0)),
+                pitch_target_rad=ctx.get('pitch_target_rad'),
+                priority_on_bound=bool(ctx.get('priority_on_bound', False)),
+            )
+            if sa.get('best_idx') is not None:
+                cand_raw = torch.as_tensor(sa['batch'][0], dtype=actor5.dtype, device=actor5.device)[None]
+                for resolved in (self._jaws(cand_raw), cand_raw):
+                    if admit_cand(resolved):
+                        note.update(
+                            refused=True,
+                            fallback='resolved',
+                            resolved_r_star_mm=sa.get('r_star_mm'),
+                            resolved_checks=sa.get('checks'),
+                        )
+                        self._last_sent_grip = float(resolved[0, -1, 5])
+                        return resolved
+
+        # Legacy table-only fallback when no container solid is active: try Actor before hold.
+        if not solid_active:
+            actor_cand = self._jaws(actor5.clone())
+            if admit_cand(actor_cand):
+                note.update(refused=True, fallback='actor')
+                self._last_sent_grip = float(actor_cand[0, -1, 5])
+                return actor_cand
+
+        # Hold at the MEASURED pose (all 6 joints = state.q: moves nothing and is always admitted
+        # by the container solid, even when fit error places the start inside the solid).
+        held_all = state.q[:, None, :].to(actor5.device, actor5.dtype).expand_as(actor5).clone()
+        if admissible_raw(held_all):
+            note.update(refused=True, fallback='hold')
+            self._last_sent_grip = float(held_all[0, -1, 5])
+            return held_all
+
+        held_arm = actor5.clone()
+        held_arm[..., :ARM] = state.q[:, None, :ARM].to(actor5.device, actor5.dtype)
+        held_arm_j = self._jaws(held_arm)
+        if admissible_raw(held_arm_j):
+            note.update(refused=True, fallback='hold')
+            self._last_sent_grip = float(held_arm_j[0, -1, 5])
+            return held_arm_j
+
         note.update(refused=True, fallback='none')
+        self._last_sent_grip = float(out[0, -1, 5])
         return out
 
     def _jaws(self, block):

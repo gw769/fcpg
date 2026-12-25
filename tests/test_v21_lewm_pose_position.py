@@ -1,4 +1,4 @@
-"""V21FullPatchLeWM(pose_position=True) (11/03, James 「AOK阿」): a concatenating LeWM's bank also joins each patch's
+"""V21FullPatchLeWM(pose_position=True) (11/03): a concatenating LeWM's bank also joins each patch's
 position basis times its picture's joints as taken and their change since (POSE_POSITION), so in the keys (one linear
 layer) the joints as taken can weigh the patches of a picture, not only add the same amount to all of them."""
 from dataclasses import asdict, replace

@@ -80,7 +80,7 @@ class ConfidenceTier(str, Enum):
 class CoarseFineGroundingLike(Protocol):
     """Convention imported from ``fcpg.coarse_fine_fcpg`` when that file exists.
 
-    Expected fields (another agent owns the concrete dataclass):
+    Expected fields (the concrete dataclass lives elsewhere):
 
     ``delta_coarse_px``, ``delta_fine_px``, compatible ``delta_px``,
     ``q_coarse_px``, ``q_corrected_px`` / ``p_hat_px``,

@@ -1,4 +1,4 @@
-"""fcpg/v21_text_finder.py (James 10/28: the task text names the thing; DINOv3's text alignment, no SAM): the object
+"""fcpg/v21_text_finder.py (the task text names the thing; DINOv3's text alignment, no SAM): the object
 phrase keeps its colour, Meta's file splits into the vision head and the text tower, a patch's score is the phrase's
 share of the softmax over the phrase and the contrast names (10/31, Meta's zero-shot segmentation recipe), the names'
 embeddings are cached under the tower's fingerprint, the reference is the mean served token of the best-scoring patches,
@@ -11,8 +11,8 @@ import pytest
 import torch
 
 from fcpg import v21_text_finder as tf
+from fcpg.model_files import DINOV3 as L_WEIGHTS
 
-L_WEIGHTS = Path('/home/james/so101-c4-step2/models/dinov3/vit_large_patch16_dinov3.lvd1689m/model.safetensors')
 needs_repo = pytest.mark.skipif(not (tf.DEFAULT_REPO / 'dinov3').is_dir() or not tf.DEFAULT_BPE.is_file(),
                                 reason='no DINOv3 code or BPE vocabulary on this machine')
 
@@ -144,6 +144,7 @@ def test_the_wrist_finder_runs_on_the_text_reference_not_the_fish_one():
     encoder = tf.TextWristEncoder.__new__(tf.TextWristEncoder)     # the projection fit is not under test here
     scorer = _Scorer(3.)
     encoder.model, encoder.device, encoder.timings, encoder.reference = model, torch.device('cpu'), [], None
+    encoder.presence_threshold, encoder.presence_threshold_reason = .5, 'default'
     encoder.tokens_of, encoder.prefix_of, encoder.scorer = (lambda: served), (lambda: np.ones((5, 1024))), scorer
     record, info = encoder.find_record(None)
     assert scorer.seen == [(5, 1024)] and torch.equal(references[0], torch.full((1, 1024), 3.))
@@ -166,6 +167,7 @@ def test_the_wrist_reference_comes_from_the_column_picture_of_the_exposure():
             return super().reference(prefix, served)
     encoder = tf.TextWristEncoder.__new__(tf.TextWristEncoder)
     encoder.model, encoder.device, encoder.timings, encoder.reference = model, torch.device('cpu'), [], None
+    encoder.presence_threshold, encoder.presence_threshold_reason = .5, 'default'
     encoder.tokens_of, encoder.prefix_of, encoder.scorer = (lambda: wrist), (lambda: np.ones((5, 1024))), Scorer(3.)
     encoder.reference_of = lambda: (np.full((5, 1024), 2.), column)
     record, info = encoder.find_record(None)

@@ -1,4 +1,4 @@
-"""No colour code in the system (10/31, James 「不要的废弃代码 这种颜色函数删掉」): the operator colour model, its chroma
+"""No colour code in the system (10/31): the operator colour model, its chroma
 helpers, the colour head target, the bright-background mask, the colour template tracker and the machinery that made them
 raise at run time are gone from the code. This guards against their return: no file of the repository defines one of
 these functions again, and the modules that held them no longer have them."""

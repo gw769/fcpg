@@ -15,19 +15,19 @@ import threading
 from urllib.parse import urlsplit, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fcpg.model_files import CHECKPOINT, DINOV2, DINOV2_REPOSITORY, MODELS
 from fcpg.v21_camera_condition import ADDRESS_MODES, CONDITIONS
 from fcpg.v21_core import VERSION, CONTRACT
 from fcpg.v21_live_service import V21LiveService, TASK, WRIST_REFERENCE
 
 HTML = Path(__file__).resolve().parents[1]/'fcpg'/'v21_dashboard.html'
-DEFAULT_ROOT = Path('/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/prod_v21_readback_visual_memory_v2')
+DEFAULT_ROOT = CHECKPOINT
 C4_DEFAULTS = dict(   # the wired-back C4-all and its goal library (docs/V21_LEWM_C4_CONTROL_PLAN_20261011.md)
-    checkpoint=Path('/home/james/so101-c4-step2/models/C4-all/final.pt'),
+    checkpoint=MODELS / 'goal-model/final.pt',
     checkpoint_sha256='39ac3d20ff885fcb442019515f8b2c9b928d289c1aee68f152f829aa0deb2743',
-    library=Path('/home/james/so101-c4-step2/models/C4-all/goal-library/goal-library.npz'),
+    library=MODELS / 'goal-model/goal-library.npz',
     library_sha256='b84d1e8196444a3c87daa56a11f79136c9a206a47aa1bfd39f47fe2e1e5c3ac5',
-    dino_repo=Path('/home/james/.cache/torch/hub/facebookresearch_dinov2_main'),
-    dino_weights=Path('/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth'))
+    dino_repo=DINOV2_REPOSITORY, dino_weights=DINOV2)
 
 
 def startup_failure_payload(error):
@@ -173,8 +173,6 @@ def build_parser():
     p.add_argument('--alignment-cem', choices=('shadow', 'control'))
     p.add_argument('--alignment-response', type=Path,
                    help='measured wrist response from scripts/fit_v21_wrist_response.py (needed by --alignment-cem)')
-    p.add_argument('--alignment-close-tolerance-px', type=float, default=15.,
-                   help='a close is admitted only when the forecast jaw-to-fish offset is within this')
     p.add_argument('--alignment-fp32', action='store_true', help='forecast in FP32 instead of BF16 autocast')
     p.add_argument('--alignment-dynamics', choices=('lewm', 'commands'), default='lewm',
                    help='what forecasts the arm for every candidate: the system LeWM, or (an ablation of the LeWM) the '
@@ -187,20 +185,18 @@ def build_parser():
                         'jaws close across it: the fish\'s axis from the column picture and the jaw line by forward '
                         'kinematics, both on the table (fcpg/v21_alignment_cem.py align_roll; needs the geometric '
                         'response and --alignment-box-solid)')
-    p.add_argument('--alignment-no-box', action='store_true',
-                   help='training overhaul doc section 17.116: with the jaws shut the CEM does not align the box (the '
-                        'carry is the Actor\'s; the box is still found, for the grip latch and released_over_box)')
-    p.add_argument('--alignment-box-height-mm', type=float, default=None,
-                   help='training overhaul doc section 17.116: the box is aligned on the plane of its rim, this high '
-                        'above the table (default: on the table plane, as the fish)')
     p.add_argument('--alignment-box-solid', type=Path, default=None, metavar='COLUMN_CAMERA',
                    help='training overhaul doc section 17.118: measure the box as a solid from the column picture with '
                         'this column self-calibration (v21-column-self-calibration-v1) and aim the shut jaws over its '
-                        'centre (needs --box-finder-model; replaces --alignment-box-height-mm)')
+                        'centre (needs --box-finder-model)')
     p.add_argument('--grip-latch', action='store_true',
-                   help='the gripper rule of training overhaul doc section 17.45 (fcpg/v21_alignment_cem.GripLatch; '
-                        'James 10/20 "j6可以hack"): held SQUEEZE below the read-back from the grasp until the Actor '
+                   help='the gripper rule of training overhaul doc section 17.45 (fcpg/v21_alignment_cem.GripLatch'
+                        '): held SQUEEZE below the read-back from the grasp until the Actor '
                         'opens with the box in view; executed by --alignment-cem control, recorded by shadow')
+    p.add_argument('--alignment-wrist-token-memory', action='store_true',
+                   help='remember the last seen wrist object token and update its (dx, dy) by the joints via the '
+                        'planner wrist response while the wrist frame is missing (fcpg/wrist_token_memory.py; '
+                        'default off)')
     p.add_argument('--wrist-drop-zone', type=Path,
                    help="the drop zone's wrist-view registration (scripts/register_v21_wrist_drop_zone.py, fcpg/"
                         "v21_target_tracker.py); default: its column registration's role prototype in the wrist")
@@ -208,7 +204,7 @@ def build_parser():
                    help='a model that reads the place goal (training overhaul doc section 17.7): the robot-calibrated '
                         'column camera that locates the box (fcpg/v21_place_goal.LivePlaceGoal)')
     # training overhaul doc section 17.32: the live object finder. The operator colour model is gone from the code
-    # (10/31, James 「不要的废弃代码 这种颜色函数删掉」): learned or SAM 3 (served by scripts/serve_v21_sam3_finder.py on
+    # (10/31): learned or SAM 3 (served by scripts/serve_v21_sam3_finder.py on
     # the A100), named on the command line; a model that reads the wrist object cue does not start without one
     # (fcpg/v21_live_service.V21LiveService)
     p.add_argument('--object-finder', choices=('sam3', 'learned'),
@@ -225,7 +221,10 @@ def build_parser():
                    help='section 17.57, with --object-finder learned: the learned box finder (final.pt trained with '
                         '--box-pairs) gives the box in the wrist and the column in place of the frozen-DINOv2 tracker '
                         '(not with --wrist-drop-zone); a V21_DINOV2=off service needs it')
-    # James 10/28 「改代码 不用sam3. 任务指令要改阿」: the task text names the thing (fcpg/v21_text_finder.py)
+    p.add_argument('--finder-references', type=Path, default=None,
+                   help='optional task finder reference file (v21-finder-references-v1/v2 .npz) overriding '
+                        'checkpoint-stored references; omitted keeps existing checkpoint/text robot path unchanged')
+    # the task text names the thing (fcpg/v21_text_finder.py)
     p.add_argument('--text-finder', action='store_true',
                    help='with --object-finder learned: the wrist and column finders take their reference from the task '
                         "text's object phrase through DINOv3's text alignment (dino.txt), not the fish reference")
@@ -245,10 +244,10 @@ def build_parser():
                    help='HOME pose file (current_state, six joints); default: the legacy V17.4 fish-task HOME')
     p.add_argument('--table-clearance-floor-mm', type=float, default=None,
                    help='table gate floor for planned paths and read-backs, at least -10 mm (default: the established '
-                        '-6.0). James 10/16: -8, the jaws resting on the table read -6.4 to -6.7 mm (audit doc 14.12)')
+                        '-6.0). On our arm -8: the jaws resting on the table read -6.4 to -6.7 mm (audit doc 14.12)')
     p.add_argument('--table-clearance-plan-mm', type=float, default=None,
                    help='with --table-clearance-floor-mm: planned paths at least this high (mm) while read-backs keep '
-                        'the floor (training overhaul doc 17.91, James 10/24: near the table the arm ends 5-8 mm under '
+                        'the floor (training overhaul doc 17.91: near the table the arm ends 5-8 mm under '
                         'its commands)')
     p.add_argument('--home-lift-below-floor', action='store_true',
                    help='HOME first lifts one joint when the arm stopped just under the read-back floor '
@@ -265,7 +264,7 @@ def build_parser():
     p.add_argument('--replan-on-execute', action=argparse.BooleanOptionalAction, default=True,
                    help='--no-replan-on-execute executes the explicit plan as planned (one planning pass per block)')
     p.add_argument('--allow-gpu0', action='store_true',
-                   help='run the live service on CUDA_VISIBLE_DEVICES=0 (James 2026-10-11: .102 GPU1 is offline)')
+                   help='run the live service on CUDA_VISIBLE_DEVICES=0 (for a machine whose GPU 1 is offline)')
     p.add_argument('--c4-checkpoint', type=Path, default=C4_DEFAULTS['checkpoint'])
     p.add_argument('--c4-checkpoint-sha256', default=C4_DEFAULTS['checkpoint_sha256'])
     p.add_argument('--c4-goal-library', type=Path, default=C4_DEFAULTS['library'])
@@ -328,26 +327,23 @@ def main(argv=None):
         p.error('--alignment-cem and --alignment-response are given together')
     if args.grip_latch and args.alignment_cem is None:
         p.error('--grip-latch is part of --alignment-cem')
+    if args.alignment_wrist_token_memory and args.alignment_cem is None:
+        p.error('--alignment-wrist-token-memory is part of --alignment-cem')
     if args.alignment_steer_approach and args.alignment_cem is None:
         p.error('--alignment-steer-approach is part of --alignment-cem')
     if args.alignment_roll and (args.alignment_cem is None or args.alignment_box_solid is None):
         p.error('--alignment-roll is part of --alignment-cem and reads the column camera (--alignment-box-solid)')
-    if args.alignment_no_box and args.alignment_cem is None:
-        p.error('--alignment-no-box is part of --alignment-cem')
-    if args.alignment_box_height_mm is not None and (args.alignment_cem is None or args.alignment_no_box):
-        p.error('--alignment-box-height-mm is part of --alignment-cem with the box aligned')
-    if args.alignment_box_solid is not None and (args.alignment_cem is None or args.alignment_no_box
-                                                 or args.alignment_box_height_mm is not None
-                                                 or args.box_finder_model is None):
-        p.error('--alignment-box-solid is part of --alignment-cem with the box aligned and the learned box finder, '
-                'without --alignment-box-height-mm')
+    if args.alignment_box_solid is not None and (
+            args.alignment_cem is None
+            or (args.box_finder_model is None and (args.object_finder != 'learned' or args.object_finder_model is None))):
+        p.error('--alignment-box-solid is part of --alignment-cem with the learned box finder')
     if args.alignment_cem is not None:
         if (args.c4_planner is not None or args.raw_actor or args.grounding_correction or args.head_grasp
                 or args.enable_visual_alignment or args.enable_column_dino_fg_calibration
                 or args.enable_gripper_follow_check or args.lewm_shadow_checkpoint or control_enabled
                 or args.resume_auxiliary_state is not None or args.column_memory is not None or args.wrist_only
                 or args.lewm_cem_candidate_parameterization is not None or args.lewm_cem_action_scale != 1.0
-                or args.lewm_cem_objective != 'column_visual' or not args.alignment_close_tolerance_px > 0):
+                or args.lewm_cem_objective != 'column_visual'):
             p.error('--alignment-cem runs on the unassisted Actor only')
         args.lewm_cem = False      # the September CEM path stays off; the system LeWM itself is what forecasts
         print(json.dumps(dict(event='v21_alignment_cem', mode=args.alignment_cem, old_lewm_cem='off',
@@ -396,17 +392,15 @@ def main(argv=None):
                     from fcpg.v21_alignment_cem import load_response
                     service_kwargs.update(alignment_cem=args.alignment_cem,
                         alignment_response=load_response(args.alignment_response),
-                        alignment_cem_options=dict(close_tolerance_px=args.alignment_close_tolerance_px,
-                                                   bf16=not args.alignment_fp32,
+                        alignment_cem_options=dict(bf16=not args.alignment_fp32,
                                                    **(dict(dynamics=args.alignment_dynamics)
                                                       if args.alignment_dynamics != 'lewm' else {}),
                                                    **(dict(grip_latch=True) if args.grip_latch else {}),
+                                                   **(dict(wrist_token_memory=True)
+                                                      if args.alignment_wrist_token_memory else {}),
                                                    **(dict(steer_approach=True) if args.alignment_steer_approach
                                                       else {}),
                                                    **(dict(align_roll=True) if args.alignment_roll else {}),
-                                                   **(dict(align_box=False) if args.alignment_no_box else {}),
-                                                   **(dict(box_height_m=args.alignment_box_height_mm / 1000.)
-                                                      if args.alignment_box_height_mm is not None else {}),
                                                    **(dict(box_solid_camera=args.alignment_box_solid)
                                                       if args.alignment_box_solid is not None else {})))
                 if args.explore_actor:
@@ -434,6 +428,8 @@ def main(argv=None):
                 if (args.text_finder or args.text_finder_phrase or args.text_finder_weights) and (
                         args.object_finder != 'learned' or not args.text_finder):
                     raise SystemExit('--text-finder (and its phrase / weights) comes with --object-finder learned')
+                if args.finder_references is not None and (args.object_finder != 'learned' or args.text_finder):
+                    raise SystemExit('--finder-references comes with --object-finder learned and not --text-finder')
                 if args.object_finder == 'sam3':
                     service_kwargs.update(object_finder=dict(
                         socket=args.sam3_finder_socket, word=args.sam3_object_word,
@@ -448,7 +444,8 @@ def main(argv=None):
                                     bpe=DEFAULT_BPE, repo=DEFAULT_REPO)
                     service_kwargs.update(object_finder=dict(
                         kind='learned', model=args.object_finder_model, hold_reference=args.sam3_hold_reference,
-                        column_model=args.column_finder_model, box_model=args.box_finder_model, text=text))
+                        column_model=args.column_finder_model, box_model=args.box_finder_model, text=text,
+                        references=args.finder_references))
                 if control_enabled:
                     service_kwargs.update(lewm_control_checkpoint=args.lewm_control_checkpoint,
                         lewm_control_parent_sha256=args.lewm_control_parent_sha256,

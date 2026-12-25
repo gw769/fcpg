@@ -1,4 +1,4 @@
-"""17.166 (11/01; James 「3張我覺得不太足夠，萬一是30張呢」「直接30張」): the LeWM's memory of the last N pictures each
+"""17.166 (11/01): the LeWM's memory of the last N pictures each
 camera took (fcpg/v21_full_patch_lewm.py memory_pictures=N), built for a training or evaluation row from the same
 places the chain's three pictures come from: the frozen DINO cache rows (V21Sources._get_archive_dino /
 _feature_values, the camera layout's remap included) and the recorded clock's exposure packets (validity, capture
@@ -188,7 +188,7 @@ def robot_states(session, counter, now):
 def robot_memory_index(pack, slots):
     """17.166: the robot's picture streams and, per block, its last `slots` pictures per camera. The service keeps
     three pictures per camera (one per plan, ~1.2 s apart) and every block's snapshot holds them; the LeWM's memory
-    starts empty with every actual state, as the service's own (James 11/01 「可以空著阿大哥，動態的」), so a state's
+    starts empty with every actual state, as the service's own, so a state's
     stream is the union of its blocks' pictures (robot_states; one per camera and capture time, the same exposure must
     have the same tokens and joints wherever it appears); a block's memory is its state's stream pictures of that camera
     taken no later than the newest one its own snapshot held, the last `slots` of them, right-aligned (its own three
@@ -296,7 +296,7 @@ def view_loss_drops(rng, b, pictures, strides, probability, seconds):
     return drop
 
 
-# 17.167 (11/01; James 「改好阿，可以空著阿大哥，動態的」): the robot service's own picture memory. A runtime's state
+# 17.167 (11/01): the robot service's own picture memory. A runtime's state
 # (fcpg/v21_core.py ActualState.pictures, kept when load_runtime sets core.live_pictures) starts every task with N
 # empty slots per camera and takes in each new exposure as the three-picture memory does (VisualMemory.write's
 # `inserted`), the oldest leaving once N are held: the rule robot_memory_index rebuilds from the snapshots.

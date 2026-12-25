@@ -1,4 +1,4 @@
-"""The task text names what to grasp (James 10/28: 「改文字，然后dino3去识别这个物体」, 「改代码 不用sam3. 任务指令要改阿」).
+"""The task text names what to grasp.
 
 DINOv3's own text alignment (dino.txt: Meta's dinov3_vitl16_dinotxt_tet1280d20h24l, a text tower and a two-block vision
 head trained on the frozen DINOv3-L/16 this system already runs; DINOv3 paper, arXiv 2508.10104) decides, for every 16-px
@@ -20,10 +20,10 @@ trained by us:
   conditional finders (training overhaul doc sections 17.34 and 17.51) take in place of the fish reference their model
   files carry, so they outline the named thing with their own masks (TextWristEncoder, TextColumnFinder); the scores
   and the phrase's cosines are recorded with every find for the offline check (analysis/v21/text_finder_robot_check.py).
-The weights come from Meta's DINOv3 release (James 10/31: the public Hugging Face copy PIA-SPACE-LAB/
+The weights come from Meta's DINOv3 release (the public Hugging Face copy PIA-SPACE-LAB/
 dinov3_vitl16_dinotxt_vision_head_and_text_encoder, SHA-256 equal to Meta's file names; the backbone file equals the
 system's DINOv3-L, robot-20261030/verify_dinotxt_b_20261031.py), the BPE vocabulary from dl.fbaipublicfiles.com, the
-code from github.com/facebookresearch/dinov3; all three live in DEFAULT_ROOT on .102.
+code from github.com/facebookresearch/dinov3; all three live in DEFAULT_ROOT.
 """
 from __future__ import annotations
 
@@ -39,10 +39,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .model_files import DINOV3_TEXT
 from .v21_object_finder import LearnedColumnFinder, LearnedObjectRelativeEncoder
 from .v21_text_vocab import ADE20K, TEMPLATES
 
-DEFAULT_ROOT = Path('/home/james/so101-c4-step2/models/dinov3-text')
+DEFAULT_ROOT = DINOV3_TEXT
 DEFAULT_REPO = DEFAULT_ROOT / 'dinov3-repo'
 DEFAULT_BPE = DEFAULT_ROOT / 'bpe_simple_vocab_16e6.txt.gz'
 DEFAULT_WEIGHTS = DEFAULT_ROOT / 'dinov3_vitl16_dinotxt_vision_head_and_text_encoder-a442d8f5.pth'
@@ -299,8 +300,8 @@ class TextWristEncoder(LearnedObjectRelativeEncoder):
 class TextColumnFinder(LearnedColumnFinder):
     """The learned column finder with the task phrase's reference from each column picture (above)."""
 
-    def __init__(self, model_path, *, scorer, prefix_of, device='cpu'):
-        super().__init__(model_path, device=device)
+    def __init__(self, model_path, *, scorer, prefix_of, device='cpu', loaded=None):
+        super().__init__(model_path, device=device, loaded=loaded)
         self.scorer, self.prefix_of = scorer, prefix_of
         self.reference, self.last_text = None, None
 

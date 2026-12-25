@@ -29,7 +29,7 @@ def home_clearance_gate(owner):
         gate.readback_clearance_mm + HOME_TRACKING_RESERVE_MM))
 
 
-# Training overhaul doc section 17.91 (James 10/24 「继续可以」): a trial that stops on the read-back floor (the arm ends
+# Training overhaul doc section 17.91: a trial that stops on the read-back floor (the arm ends
 # 5-8 mm under its commands near the table and sinks further in its HOLD) leaves every motion refused, HOME included,
 # and a person had to lift the arm. With the service's --home-lift-below-floor, HOME first lifts ONE joint, the way the
 # 10/24 recovery did by hand (robot-20261024/lift_clear_warm_20261024.py): only from just under the floor, only with all

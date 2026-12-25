@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Camera layout table that trains only on recordings from chosen sources (docs/V21_FCPG_ACTOR_TRAINING_OVERHAUL_20261012.md
-17.103; James 10/25 「可以 先设计 推吧」).
+17.103).
 
 17.98 item 3 measured per source how the wrist picture moves when only the base turns (the image shift of the scene
 per positive pan turn) and sorted the sources against the main direction: 'same' (within 45 degrees), 'sideways',
@@ -12,7 +12,7 @@ training roots stay as they are, the development recordings stay as they are (de
 every earlier run on the same index), and an undecided entry keeps the layout contract (order [0, 1], no wrist,
 external present). Entries undecided before stay undecided. The table also stores `source_dropped` (and carries
 `duplicate_dropped` over when the input has it); the trainers read only the four layout arrays.
---others external-only (11/01, 17.162; James 「所有的全部用上」「好做的做，不好做的刪除了」): a training recording of a
+--others external-only (11/01, 17.162): a training recording of a
 source not kept whose layout is decided and that has an external camera keeps it and only its wrist picture is left out
 (wrist_present False, as a recording without a wrist camera: the trainers give it no slot-0 view); one without an
 external camera is still left out. The table then also stores `wrist_dropped`.

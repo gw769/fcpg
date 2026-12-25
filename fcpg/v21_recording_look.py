@@ -22,7 +22,7 @@ import subprocess
 
 import numpy as np
 
-FF_RECORD = '/home/james/miniconda3/envs/lerobot/bin/ffmpeg'      # the build that recorded the demos (x264 core 165)
+FF_RECORD = os.environ.get('FCPG_FFMPEG', '')       # an ffmpeg with libx264; unset: the one imageio-ffmpeg brings
 VF = 'scale=224:224:force_original_aspect_ratio=decrease,pad=224:224:(ow-iw)/2:(oh-ih)/2'   # prepare_so101_lewm.py
 X264 = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '2', '-crf', '30',
         '-x264-params', 'keyint=2:keyint_min=1:bframes=1:rc-lookahead=2:slices=7']      # the demos' SEI
@@ -41,10 +41,8 @@ class RecordingLook:
     show them, each frame on its own (the frames of one call are made side by side on ``workers`` threads)."""
 
     def __init__(self, encoder=FF_RECORD, decoder=None, workers=2):
-        if decoder is None:
-            import imageio_ffmpeg
-            decoder = imageio_ffmpeg.get_ffmpeg_exe()
-        self.encoder, self.decoder = str(encoder), str(decoder)
+        import imageio_ffmpeg
+        self.encoder, self.decoder = (str(given or imageio_ffmpeg.get_ffmpeg_exe()) for given in (encoder, decoder))
         self.pool = ThreadPoolExecutor(int(workers))
 
     def picture(self, frame):

@@ -314,11 +314,11 @@ def parser():
     p.add_argument('--lewm-memory-tokens', type=int, default=8,
                    help='17.166: tokens per picture of the picture memory (RT-1: 8)')
     p.add_argument('--lewm-pose-position', action='store_true',
-                   help='11/03 (James 「AOK阿」): a concatenating LeWM (--lewm-concat-inputs) whose bank also joins each '
+                   help='11/03: a concatenating LeWM (--lewm-concat-inputs) whose bank also joins each '
                         'patch\'s position basis x its picture\'s joints as taken and their change since, so the joints '
                         'as taken can weigh patches, not only whole pictures (fcpg/v21_full_patch_lewm.POSE_POSITION)')
     p.add_argument('--lewm-concat-inputs', action='store_true',
-                   help='James 11/02 「能concat的就concat」「能合并的就合并网络」: the picture-memory LeWM concatenates '
+                   help='the picture-memory LeWM concatenates '
                         'its inputs and the network that reads them reads them as they are: the pool [patch features, '
                         'position code, camera code], the query layers the bank\'s [token, joints at capture, joints '
                         'now, their change, age] and each step as [learned step query, step inputs, recent motion, '
@@ -404,7 +404,7 @@ def parser():
                         '(scripts/build_v21_halfsecond_cue_tables.py), which tell the Archive rows that hold something; '
                         'the LeWM reads no cue, the frozen Actor\'s evaluations do')
     p.add_argument('--carry-forecast-weight', type=float, default=0.,
-                   help='section 17.120 (James 10/27 「重重罚阿 还有lewm」), LeWM stages: on every training row that '
+                   help='section 17.120, LeWM stages: on every training row that '
                         'holds something (the grasp cue on; fish rows also with the jaws shut), this weight times the '
                         'mean squared amount (per 10 mm beyond 2 mm) by which the forecast jaws of the first five '
                         'read-backs end ABOVE the recorded ones (the planner would believe the arm higher than it '
@@ -2169,11 +2169,11 @@ def main(argv=None):
             with (args.output/'training.jsonl').open('a') as log, (
                     (args.output/'paired-schedule.jsonl').open('a') if args.paired_schedule_audit
                     else nullcontext(None)) as audit_log:
-                # 17.171: a LeWM update makes none of the model's GPU checks (fcpg.v21_checks.unchecked; James 「不要
-                # 什么安全检查了 不要了」: each read a GPU value on the CPU, ~140 waits an update) and its losses and
-                # gradient norm are read after the next update is queued (the Actor trainer's 17.80); nothing computed
-                # changes. The one stop left: a loss or gradient norm that is not finite, seen when it is logged (every
-                # update is logged before a checkpoint or an evaluation)
+                # 17.171: a LeWM update makes none of the model's GPU checks (fcpg.v21_checks.unchecked: each read a
+                # GPU value on the CPU, ~140 waits an update) and its losses and gradient norm are read after the next
+                # update is queued (the Actor trainer's 17.80); nothing computed changes. The one stop left: a loss or
+                # gradient norm that is not finite, seen when it is logged (every update is logged before a checkpoint
+                # or an evaluation)
                 defer = (device.type == 'cuda' and lewm_stage and actor_input_bank is None
                          and not args.scene_latent_lewm and audit_log is None)
                 waiting = None
@@ -2341,16 +2341,6 @@ def main(argv=None):
                                 elif sigreg is not None:
                                     reg = lewm_sigreg_loss(response, sigreg)
                                     loss = loss + args.lewm_sigreg_weight * reg
-                                    # #region agent log
-                                    if step == 1:
-                                        try:
-                                            import json as _json, time as _time
-                                            _layer = core.lewm.layers[0]
-                                            with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log', 'a') as _f:
-                                                _f.write(_json.dumps({'sessionId': '55ff20', 'hypothesisId': 'sigreg-joint', 'location': 'train_v21_horizon40.py:lewm', 'message': 'joint loss plus sigreg', 'data': {'sigreg_weight': args.lewm_sigreg_weight, 'sigreg': round(float(reg.detach()), 6), 'pred_q_shape': list(response.predicted_q_path.shape), 'self_dropout': float(_layer.self_attn.dropout), 'cross_dropout': float(_layer.cross_attn.dropout), 'ff_dropout': 0.1}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-                                        except Exception:
-                                            pass
-                                    # #endregion
                             else:
                                 with compute_context(device, args.precision):
                                     action = core.act(state, text_ids, target.command_offsets).commands_position

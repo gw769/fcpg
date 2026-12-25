@@ -1,4 +1,4 @@
-"""Section 17.120 (James 10/28 「真机器算了，你还是训练最强模型把」「也可以参考nero」): the Actor trainer's fish-stage recipe
+"""Section 17.120: the Actor trainer's fish-stage recipe
 options (scripts/train_v21_fcpg_actor.py): the learning rates rising and falling to zero, the weight average and the fish
 stage's own seed. No data, no GPU."""
 import numpy as np

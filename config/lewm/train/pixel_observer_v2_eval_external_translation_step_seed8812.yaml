@@ -1,7 +1,7 @@
 schema_version: 1
 seed: 7168
 target_mode: single_measurement_baseline
-base_checkpoint: /home/james/feedback-corrected-grounding/outputs/lewm_grounded/pixel_observer_base_online_sig002_seed3072/lewm_grounded_latest.pt
+base_checkpoint: outputs/lewm_grounded/pixel_observer_base_online_sig002_seed3072/lewm_grounded_latest.pt
 output_dir: /tmp/pixel_observer_v2_eval_external_translation_step_seed8812
 
 data:
@@ -16,8 +16,8 @@ data:
     seed: 0
   sources:
     - name: external_step_translation4_seed8812
-      path: /home/james/feedback-corrected-grounding/data/lewm_pixel_observer_v2/heldout/corner_step_translation4_4tasks10eps_seed8812.npz
-      correction_cache_a: /home/james/feedback-corrected-grounding/data/grounding_cache/lewm_pixel_observer_v2/heldout/corner_step_translation4_4tasks10eps_seed8812_shared4task_seed0
+      path: data/lewm_pixel_observer_v2/heldout/corner_step_translation4_4tasks10eps_seed8812.npz
+      correction_cache_a: data/grounding_cache/lewm_pixel_observer_v2/heldout/corner_step_translation4_4tasks10eps_seed8812_shared4task_seed0
 
 loader: {batch_size: 128, num_workers: 0, pin_memory: true}
 adapter: {hidden_dim: 256, max_velocity_innovation_px: 24.0, residual_scale_px: 8.0, velocity_scale_px: 8.0, use_predicted_latent: true}

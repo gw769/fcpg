@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-for source in (REPO, Path("/home/james/lerobot/src")):
+for source in (REPO, Path.home() / "lerobot/src"):
     if source.is_dir() and str(source) not in sys.path:
         sys.path.insert(0, str(source))
 
@@ -33,17 +33,10 @@ from scripts.serve_so101_realtime_fcpg_lewm import (
 )
 
 
-DEFAULT_ROOT = Path(
-    "/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/"
-    "prod_v18_1_live_20260902"
-)
+DEFAULT_ROOT = REPO / "outputs/lerobot/so101/prod_v18_1_live_20260902"
 DEFAULT_CHECKPOINT = DEFAULT_ROOT / "models/full-seed18000.pt"
-DEFAULT_DINO_REPOSITORY = Path(
-    "/home/james/.cache/torch/hub/facebookresearch_dinov2_main"
-)
-DEFAULT_DINO_WEIGHTS = Path(
-    "/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
-)
+DEFAULT_DINO_REPOSITORY = Path.home() / ".cache/torch/hub/facebookresearch_dinov2_main"
+DEFAULT_DINO_WEIGHTS = Path.home() / ".cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
 DEFAULT_HOME_STATE_REPORT = (
     REPO / "configs/prod_v18_1_task_home.json"
 )
@@ -86,7 +79,7 @@ V181_DEPLOYMENT_POSITION_UPPER[:5] -= DEFAULT_JOINT_LIMIT_GUARD
 V181_DEPLOYMENT_POSITION_LOWER[5] = DEFAULT_GRIPPER_CLOSED_POSITION
 V181_DEPLOYMENT_POSITION_UPPER[5] = DEFAULT_GRIPPER_OPEN_POSITION
 DEFAULT_ROBOT_PORT = (
-    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115543-if00"
+    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_XXXXXXXXXX-if00"
 )
 DEFAULT_WRIST_DEVICE = (
     "/dev/v4l/by-id/usb-XHH-260202-H_Integrated_Camera-video-index0"

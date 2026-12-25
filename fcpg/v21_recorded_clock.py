@@ -198,7 +198,7 @@ Before each request it seeks to the last keyframe at or before (request - 2 peri
 the frame decoded last; otherwise it keeps decoding in order. Every frame from that keyframe on is decoded, so the
 frame chosen for a request (the latest frame up to it, within one period) and its PTS are the ones the in-order
 decoder chooses; recordings with sparse keyframes simply never seek. LeRobot's AV1 recordings (a keyframe every 2
-frames) then decode about 2 frames per half-second request instead of 15 (James 10/21 「搞个最好的版本就行吧 0.5秒一个」).
+frames) then decode about 2 frames per half-second request instead of 15.
 Equality with decode_at_recorded_times: tests/test_v21_skip_decode.py and scripts/check_v21_skip_decode.py.
 A corrupt packet part-way ends the decoding of the view as in decode_at_recorded_times (17.97 pass 2); the frames
 this decoder jumps over are never decoded, so on a corrupt file it can serve requests the in-order decoder cannot.

@@ -1,6 +1,7 @@
 """V21 research core. Distinct from prod_v21's V20.3.2 deployment repair."""
 from dataclasses import dataclass, replace
 from uuid import uuid4
+import math
 import torch
 from torch import nn
 
@@ -94,23 +95,23 @@ class V21Config:
     # same doc, section 17.7 (the B route); the default keeps every earlier model unchanged
     place_goal: bool = False        # True: the Actor also reads the place goal against its jaws in the arm's polar frame
                                     # (fcpg/v21_place_goal.py), added to the pose token while available
-    # James 10/21 「DINOv3 L，8 位 全部替换成这个」: the frozen picture encoder (fcpg/v21_encoder.py); the default keeps
+    # the frozen picture encoder (fcpg/v21_encoder.py); the default keeps
     # every earlier model unchanged, and a core is only built in a process running the same encoder (V21_ENCODER)
     encoder: str = "dinov2_vits14"
-    # same doc, section 17.75 (James 10/23 「actor根本沒有設計過」); the default keeps every earlier model unchanged
+    # same doc, section 17.75; the default keeps every earlier model unchanged
     actor_layers: str = "v1"        # "v2": 4 context encoder layers instead of 1, the 40 command queries attend to each
                                     # other in both directions, dropout 0.1 in every Actor layer
-    # same doc, section 17.113 (James 10/27 「训练的时候可以actor+lewn合二为一吗」); the default keeps every earlier model
+    # same doc, section 17.113; the default keeps every earlier model
     world_head: bool = False        # True: a world head (fcpg/v21_world_head.py) predicts, from the reader's wrist tokens,
                                     # the pose and a block of commands, the wrist picture's change and the read-backs
     world_components: int = 64      # principal components of the wrist patches the world head predicts the change of
                                     # (world_target 'patches' only)
     world_target: str = "patches"   # 'tokens' (17.113, second version): the reader's own wrist tokens of the next state
-    # James 11/02 「fcpg和actor 不要处理了文字了 没用 它看不懂的」; the default keeps every earlier model unchanged
+    # the default keeps every earlier model unchanged
     task_text: bool = True          # False: neither the FCPG reader nor the Actor reads the task words (the object
                                     # finder still does); a task-reading reader's queries then follow the current
                                     # joints only
-    # James 11/02 「能concat的就concat 然后改代码」「能合并的就合并网络 不要把linear放在外面」; the default keeps every
+    # the default keeps every
     # earlier model unchanged
     concat_inputs: bool = False     # True: the FCPG reader's attention reads everything as it is, with no network
                                     # before it: [picture features, patch position] for its values, with the read
@@ -121,11 +122,18 @@ class V21Config:
     # 117, the earlier two-camera base 76); the default keeps every earlier model unchanged
     object_on_pose: bool = False    # True: the wrist object cue is added to the pose token while seen, as the place cue,
                                     # not a token of its own; needs object_relative
-    # 11/03 (James 「AOK阿」): with concat_inputs the joints at capture enter the keys through one linear layer, which
+    # 11/03: with concat_inputs the joints at capture enter the keys through one linear layer, which
     # adds the same amount to every patch of a picture: they could weigh whole pictures, never move where in one the
     # reader looks (swapping them moved the release Actor's commands by 0.0000); the default keeps every earlier model
     pose_position: bool = False     # True: the FCPG keys also join each patch's position basis x its picture's joints at
                                     # capture and their change since (fcpg/v21_memory.pose_position); needs concat_inputs
+    # How sharply the reader looks and how much the joints weigh beside the picture features (at 1.0 the reader read about
+    # 120 of 588 patches per query and head; within a picture the joints x patch position were 7% of the picture features
+    # in its keys, the patch position 2% of them in the keys and 4-7% in the values); 1.0 keeps every earlier model
+    reader_attention_scale: float = 1.0   # the FCPG reader's attention logits times this
+    reader_joint_scale: float = 1.0       # the joints the concatenating reader reads (its address's joint columns, so
+                                          # their products with the patch position, and its queries' joints) times this
+    reader_position_scale: float = 1.0    # the patch position it reads beside the picture features, times this
 
     def __post_init__(self):
         if self.vocabulary_size < 4 or self.memory_mode not in ("readback", "temporal"):
@@ -140,6 +148,13 @@ class V21Config:
                              "booleans")
         if self.pose_position and not self.concat_inputs:
             raise ValueError("pose_position joins the concatenating reader's keys: it needs concat_inputs")
+        for name in ('reader_attention_scale', 'reader_joint_scale', 'reader_position_scale'):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{name} must be a positive finite number')
+        if (self.reader_joint_scale != 1 or self.reader_position_scale != 1) and not self.concat_inputs:
+            raise ValueError('the reader joint and position scales are the concatenating reader\'s: they need '
+                             'concat_inputs')
         if self.object_on_pose and not self.object_relative:
             raise ValueError("object_on_pose adds the object cue to the pose token: it needs object_relative")
         if self.concat_inputs and self.reader_task and self.task_text:
@@ -221,7 +236,10 @@ class V21ResearchCore(nn.Module):
                                            jaw_address=not config.gripper_separate,
                                            queries=config.queries_per_view,
                                            pose_queries=config.reader_task and not config.task_text,
-                                           concat=config.concat_inputs, pose_position=config.pose_position)
+                                           concat=config.concat_inputs, pose_position=config.pose_position,
+                                           attention_scale=getattr(config, 'reader_attention_scale', 1.),
+                                           joint_scale=getattr(config, 'reader_joint_scale', 1.),
+                                           position_scale=getattr(config, 'reader_position_scale', 1.))
         # section 17.84: observe() never lets the external view into a wrist-only memory, so a compiled training read
         # skips that view (fcpg/v21_memory.py)
         self.reader.views = 1 if getattr(config, 'wrist_only', False) else 2
@@ -342,6 +360,10 @@ class V21ResearchCore(nn.Module):
         record_training_temporal_features(self, state)
         state = temporal_actor_state(self, state)
         feedback_feature, visual_feedback_feature = actor_temporal_features(self, state)
+        object_relative = state.object_relative
+        if self.config.object_relative and object_relative is not None:
+            from .wrist_token_memory import apply_actor_token
+            object_relative = apply_actor_token(self, object_relative)
         return dict(grounding=state.grounding, visual_error=state.visual_error, q_position=state.q,
             motion_context=self.reader.frame_metadata(state.memory, state.q, state.time, state.history),
             motion_available=state.memory.valid,
@@ -350,7 +372,7 @@ class V21ResearchCore(nn.Module):
             visual_feedback_age=visual_feedback_feature,
             feedback_offsets=state.feedback_offsets,
             feedback_available=state.feedback_available, feedback_age=feedback_feature,
-            object_relative=state.object_relative,
+            object_relative=object_relative,
             **(dict(place_relative=getattr(state, 'place_relative', None)) if self.config.place_relative else {}),
             **(dict(place_goal=getattr(state, 'place_goal', None)) if getattr(self.config, 'place_goal', False) else {}))
 
@@ -393,7 +415,8 @@ class V21ResearchCore(nn.Module):
         return Forecast(state.q.detach().clone(), state.time.detach().clone(), owned,
                         query_offsets.detach().clone(), response)
 
-    def complete(self, previous, prediction, actual_trace, measured_path, readback_times, observation=None):
+    def complete(self, previous, prediction, actual_trace, measured_path, readback_times, observation=None,
+                 *, commands_forecast=False):
         """Only a complete factual trace may advance execution history."""
         b = len(previous.q)
         finite("actual q-path", measured_path, (b, 6, 6))
@@ -429,9 +452,14 @@ class V21ResearchCore(nn.Module):
                                | ~actual_trace.valid).all(-1)
         query_clock_equal = torch.isclose(offsets[:, 1:], prediction.query_offsets, atol=1e-8, rtol=0).all(-1)
         retimed = ~(command_clock_equal & query_clock_equal)
+        active = actual_trace.active_at(offsets[:, 1:], previous.q)
         response = prediction.response
+        if commands_forecast:
+            pred_q = torch.cat((previous.q[:, None, :], active.to(previous.q)), dim=1).detach()
+            response = ARMOutput(pred_q, torch.zeros_like(active),
+                                 torch.zeros(b, active.shape[1], 192, dtype=previous.q.dtype, device=previous.q.device))
         # a forecaster whose answer does not depend on the clock (retime_invariant) would answer the same again
-        if not getattr(self.lewm, 'retime_invariant', False) and retimed.any():
+        elif not getattr(self.lewm, 'retime_invariant', False) and retimed.any():
             # Re-evaluate only at factual command/readback times, using the
             # SOURCE q/history. No later q or image may enter this forecast.
             with torch.no_grad():
@@ -442,7 +470,6 @@ class V21ResearchCore(nn.Module):
                 if getattr(self.lewm, 'controller_input', False):    # 17.153
                     visual['controller'] = self.lewm_controller(len(previous.q), previous.q)
                 response = self.lewm(previous.q, actual_trace, previous.history, offsets[:, 1:], **visual)
-        active = actual_trace.active_at(offsets[:, 1:], previous.q)
         # For dense recordings these are the actual commands active before
         # each readback, not the five Actor targets chosen by downsampling.
         pooled = previous.memory.features[:, :, -1].float().mean(-2)

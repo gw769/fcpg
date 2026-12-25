@@ -1,4 +1,4 @@
-"""Immutable run receipts for the pro6000D -> V100 Git/artifact handoff."""
+"""Immutable run receipts for the training server -> robot machine Git/artifact handoff."""
 
 from __future__ import annotations
 

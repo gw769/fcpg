@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from fcpg.v21_alignment_cem import (ARM, IMAGE, MAX_OFFSET, OPEN_GRIP, SEARCH_JOINTS, AlignmentCEM, GeometricResponse,
-                                    WristResponse)
+from fcpg.v21_alignment_cem import (ARM, IMAGE, OPEN_GRIP, SEARCH_JOINTS, STEP_SUPPORT_R_J, AlignmentCEM,
+                                    ColumnCamera, GeometricResponse, WristResponse)
 from fcpg.v21_cem_teacher import (SCHEMA, SHIFT_LIMIT_PX, TeacherLabels, admission, draw_shifts, remembered,
                                   table_gate, teach)
 from fcpg.v21_horizon_training import HorizonTargets
@@ -20,13 +20,45 @@ JACOBIAN = np.asarray([[-5.5, -1.5, -2.0, -1.2, 0.5],
 Q = np.asarray([-14., 15., 14., 55., -70., 30.])
 
 
+class LinearKinematics:
+    moving_tip_local = np.asarray([0.085, 0., 0.])
+
+    def forward_anchors(self, states):
+        s = np.asarray(states, np.float64).reshape(-1, 6)
+        mid = np.c_[s[:, 0] * .002, s[:, 1] * .002, s[:, 2] * .002 + .05]
+        half = np.c_[np.full(len(s), .02), np.zeros(len(s)), np.zeros(len(s))]
+        return np.stack((mid, mid + half, mid - half), axis=1)
+
+    def gripper_pitch(self, states):
+        return np.asarray(states, np.float64).reshape(-1, 6)[:, 3] * .01
+
+
+def linear_camera():
+    return ColumnCamera(np.array([0., 0., 0., 0., 0., 0.5, np.log(200.)]), (64, 64), (64, 64), 0., LinearKinematics())
+
+
+@dataclass(frozen=True)
+class LinearGeoResponse(GeometricResponse):
+    def local(self, q, offset_px):
+        return WristResponse(JACOBIAN, 66, 'test')
+
+    def table_point(self, q, offset_px, plane_z=None):
+        q = np.asarray(q, np.float64)
+        mid = self.kinematics.forward_anchors(q[None])[0, 0]
+        return np.array([mid[0] + float(offset_px[0]) * .001, mid[1] + float(offset_px[1]) * .001, 0.]), 1.0
+
+
+def linear_response():
+    return LinearGeoResponse(np.r_[150., 112., 112., np.zeros(9)], kinematics=LinearKinematics(), pairs=66, source='test')
+
+
 def follows_commands(q):
     """An ideal LeWM: every read-back is the command before it."""
     return lambda commands: np.concatenate((np.repeat(q[None, None], len(commands), 0), np.asarray(commands)), 1)
 
 
 def token(dx_px, dy_px, seen=1.):
-    return np.asarray([seen, 1., dx_px / IMAGE, dy_px / IMAGE, .1, .05, 1., 0.])
+    return np.asarray([seen, 1., dx_px / IMAGE, dy_px / IMAGE, .1, .05, -1., 0.])
 
 
 def demonstration(q=Q, grip=31.):
@@ -40,6 +72,9 @@ def demonstration(q=Q, grip=31.):
 class NoGeometry(GeometricResponse):
     def local(self, q, offset_px):
         return None
+
+    def table_point(self, q, offset_px, plane_z=None):
+        return None, None
 
 
 @dataclass(frozen=True)
@@ -57,23 +92,26 @@ def test_the_first_shift_is_none_and_the_others_stay_inside_the_limit():
 
 
 def test_the_label_is_the_cems_own_selection_with_the_demonstrators_gripper():
-    response = WristResponse(JACOBIAN, 66, 'test')
+    response, cam = linear_response(), linear_camera()
     proposal = demonstration()
     shifts = np.asarray([[0., 0.], [40., 0.], [-40., 0.]])
     commands, usable, records = teach(Q, proposal, token(-30., -20.), follows_commands(Q), lambda c: True, response,
-                                      shifts, seed=5)
+                                      shifts, seed=5, column_camera=cam)
     assert commands.shape == (3, 5, 6) and usable.all()
     assert np.array_equal(commands[:, :, 5], np.repeat(proposal[None, :, 5], 3, 0))    # the gripper is not taught
     for k, shift in enumerate(shifts):
         moved = token(-30., -20.)
         moved[2:4] += shift / IMAGE
-        selected, record = AlignmentCEM(response, steer_approach=True, seed=5 + k).plan(
+        selected, record = AlignmentCEM(response, steer_approach=True, column_camera=cam, seed=5 + k).plan(
             Q, proposal, moved, follows_commands(Q), lambda c: True, commit=False)
         assert np.allclose(commands[k, :, :ARM], selected[:, :ARM])                  # exactly the robot planner's
         assert records[k]['selected_cost_px'] == pytest.approx(record['selected_cost_px'])
         assert records[k]['selected_cost_px'] < records[k]['proposal_cost_px']
+        assert record['plane_law']['active']
+        assert record['plane_law']['residual_norm_mm'] <= 0.05
+        assert np.all(np.abs(record['plane_law']['block_step_units']) <= STEP_SUPPORT_R_J + 1e-6)
         offset = commands[k, -1, :ARM] - proposal[-1, :ARM]
-        assert (np.abs(offset[list(SEARCH_JOINTS)]) <= MAX_OFFSET + 1e-9).all() and abs(offset[4]) < 1e-12
+        assert abs(offset[4]) < 1e-12
     # the fish further right in the picture asks for a different pan than the fish further left
     assert commands[1, -1, 0] != pytest.approx(commands[2, -1, 0], abs=.5)
 
@@ -81,8 +119,8 @@ def test_the_label_is_the_cems_own_selection_with_the_demonstrators_gripper():
 def test_a_shift_the_geometry_cannot_place_is_not_a_label():
     response = NoGeometry(np.r_[150., 112., 112., np.zeros(9)], kinematics=None, source='none')
     commands, usable, records = teach(Q, demonstration(), token(-30., -20.), follows_commands(Q), lambda c: True,
-                                      response, np.zeros((2, 2)))
-    assert not usable.any() and {r['reason'] for r in records} == {'geometry_unavailable'}
+                                      response, np.zeros((2, 2)), column_camera=linear_camera())
+    assert not usable.any() and {r['reason'] for r in records} == {'target_point_unavailable'}
     assert np.array_equal(commands, np.repeat(demonstration()[None], 2, 0))
 
 
@@ -99,12 +137,12 @@ def test_only_the_open_jaw_fish_approach_is_taught():
 
 
 def test_a_refused_selection_takes_the_robots_admission_path():
-    response = WristResponse(JACOBIAN, 66, 'test')
+    response, cam = linear_response(), linear_camera()
     proposal = demonstration()
     # the gate admits only the demonstrator's own block: the CEM keeps it
     admitted = lambda c: bool(np.allclose(c, proposal))
     commands, usable, records = teach(Q, proposal, token(-30., -20.), follows_commands(Q), admitted, response,
-                                      np.zeros((1, 2)))
+                                      np.zeros((1, 2)), column_camera=cam)
     assert usable.all() and np.allclose(commands[0], proposal) and records[0]['reason'] == 'not_admitted'
 
 

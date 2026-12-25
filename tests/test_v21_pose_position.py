@@ -1,4 +1,4 @@
-"""V21Config.pose_position (11/03, James 「AOK阿」): the concatenating FCPG reader's keys also join each patch's position
+"""V21Config.pose_position (11/03): the concatenating FCPG reader's keys also join each patch's position
 basis times its picture's joints at capture and their change since (fcpg/v21_memory.pose_position). Without them the
 joints at capture enter a key through one linear layer and add the same amount to every patch of a picture: with one
 picture in the memory the read does not depend on where the arm was when it was taken at all (the softmax over that

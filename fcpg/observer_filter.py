@@ -5,7 +5,7 @@ joint offsets).  The prediction step is therefore the identity plus a tiny
 process covariance that exists only to absorb collisions and slow drift, and
 the information matrix accumulates as ``Y += H^T R^{-1} H``.  ``trace(P)``
 shrinks when the arm walks through poses that make the measurement Jacobian
-full rank -- that is the precise meaning of "越来越准", and it is a number
+full rank -- that is the precise meaning of "more and more accurate", and it is a number
 that can be plotted.
 
 Intrinsics are **not** in the state.  Milestone M1's identifiability audit

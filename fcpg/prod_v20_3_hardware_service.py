@@ -47,7 +47,7 @@ class V203HardwareService:
         self.lease = None
         self.io = None
         self._frame_times = {}
-        self._dino_target_profile = Path('/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/v12_1_actor_v12_4_lewm20k_live_20260817/target_profile/class_1')
+        self._dino_target_profile = v177.DEFAULT_DINO_TARGET_PROFILE
         self._dino_target_tracker = None
         self._registered_target_records = {}
         try:
@@ -76,7 +76,7 @@ class V203HardwareService:
                           else self.root.parent / "task-cache")
             self.task = load_fish_task_embedding_cache(cache_root).to(self.device).unsqueeze(0)
             calibration = self.root / ".." / ".."  # replaced below by training metadata
-            self.calibration = Path("/home/james/feedback-corrected-grounding/outputs/lerobot/so101/my_first_task_clean_v1_dual_camera_calibration/calibration_letterbox_v1.json")
+            self.calibration = v177.DEFAULT_REAL_CALIBRATION
             loader = runtime_loader or load_trained_runtime
             self.runtime = loader(self.root, self.task, device=self.device,
                 physical_check=lambda q, a: self._physical_check(q, a), lease_check=lambda: self._lease_check(),
@@ -84,14 +84,13 @@ class V203HardwareService:
                 # execute() below always captures a fresh endpoint first.  A
                 # stale visual plan therefore can never be sent to hardware.
                 calibration_path=self.calibration, max_plan_age_s=300.0)
-            self.dino = load_frozen_dinov2("/home/james/.cache/torch/hub/facebookresearch_dinov2_main",
-                                           "/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth", device=self.device)
+            self.dino = load_frozen_dinov2(v177.DEFAULT_DINO_REPOSITORY, v177.DEFAULT_DINO_WEIGHTS, device=self.device)
             self.kinematics = v177.SO101MuJoCoKinematics(v177.DEFAULT_KINEMATICS_MODEL)
             self.clearance = V177ClearanceGate(kinematics=self.kinematics,
                 table_z_mm=v177.TABLE_Z_MM, planned_clearance_mm=v177.PLANNED_CLEARANCE_MM,
                 readback_clearance_mm=v177.READBACK_CLEARANCE_MM)
             self.home_state = v177._load_v177_home_state(
-                Path('/home/james/feedback-corrected-grounding-v203/configs/prod_v17_7_legacy_v17_4_home.json'),
+                Path(__file__).resolve().parents[1] / 'configs/prod_v17_7_legacy_v17_4_home.json',
                 gripper_position=31.340341567993164,
             )
             self.lease = v177.acquire_so101_hardware_lease(lock_path=v177.DEFAULT_HARDWARE_LOCK,
@@ -136,12 +135,27 @@ class V203HardwareService:
         with self.bus_lock:
             return self.io._hold_at_measured_pose(None, reason="v20_3_bridge_fault")
 
-    def _physical_check(self, current, commands):
+    def _physical_check(self, current, commands, *, expected_path=None):
         current_np = current.detach().cpu().numpy()[0] if isinstance(current, torch.Tensor) and current.ndim == 2 else np.asarray(current)
         commands_np = commands.detach().cpu().numpy()[0] if isinstance(commands, torch.Tensor) and commands.ndim == 3 else np.asarray(commands)
-        audit = _audit_v177_chunk(commands_np.astype(np.float32), current_np.astype(np.float32), clearance_gate=self.clearance)
+        exp_np = None
+        if expected_path is not None:
+            exp_np = expected_path.detach().cpu().numpy()[0] if isinstance(expected_path, torch.Tensor) and expected_path.ndim == 3 else np.asarray(expected_path)
+            if exp_np.shape == (6, 6):
+                exp_np = exp_np[1:]
+            exp_np = exp_np.astype(np.float32)
+        audit = _audit_v177_chunk(
+            commands_np.astype(np.float32),
+            current_np.astype(np.float32),
+            clearance_gate=self.clearance,
+            expected_path=exp_np,
+        )
         if not bool(audit.get("safe")):
-            raise RuntimeError("V20.3 command rejected: " + ", ".join(audit.get("reasons", [])))
+            err = RuntimeError("V20.3 command rejected: " + ", ".join(audit.get("reasons", [])))
+            if isinstance(audit.get("refusal"), dict):
+                err.refusal = dict(audit["refusal"])
+            err.audit = audit
+            raise err
 
     def _endpoint_from_observation(self, observation, *, q_expected=None, timestamp=None):
         rgb = np.stack([np.asarray(observation.frames["wrist"]), np.asarray(observation.frames["column"])], 0)

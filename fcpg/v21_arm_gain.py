@@ -1,5 +1,5 @@
 """Shoulder-lift and elbow-flex position gain applied after the service's verified connect (training overhaul doc
-section 17.92, James 10/24 「ok」).
+section 17.92).
 
 ``SO101Follower.configure()`` writes P_Coefficient 16 (half the Feetech factory 32, "to avoid shakiness"), I 0 and
 D 0 to every motor. Under the arm's own weight the loaded shoulder lift and elbow then stop about 2 units short of

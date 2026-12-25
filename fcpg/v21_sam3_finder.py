@@ -1,7 +1,7 @@
-"""Colour-free live finder for the fish (training overhaul doc section 17.32; James 10/18 "肯定不要用颜色", 10/19 "继续").
+"""Colour-free live finder for the fish (training overhaul doc section 17.32).
 
 SAM 3, named with the object word of the task text, finds the thing to grasp in the camera pictures. It runs in its own
-process (scripts/serve_v21_sam3_finder.py: the sam3-tf environment on the .102 A100) and the service asks it over a
+process (scripts/serve_v21_sam3_finder.py: the sam3-tf environment on the A100) and the service asks it over a
 local Unix socket at every capture. This module is the service's side: the socket client, the geometry, and the pieces
 the service swaps in:
 - Sam3ObjectRelativeEncoder replaced the operator colour model's encoder (gone from the code, 10/31). Its

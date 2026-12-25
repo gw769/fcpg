@@ -119,3 +119,18 @@ def test_patch_weights_on_the_dinov2_grid_are_the_exact_four_by_four_cells():
     import torch.nn.functional as F
     prob = torch.rand(3, OUT, OUT)
     assert torch.equal(patch_weights(prob), F.avg_pool2d((prob >= .5).float()[:, None], 4)[:, 0])
+
+
+def test_single_component_geometry_drops_disconnected_island_and_keeps_default():
+    # The column finder isolates the largest-mass connected component so a secondary island
+    # (e.g. blue tube or distractor) cannot inflate length_px past the cap.
+    prob = np.zeros((OUT, OUT), np.float32)
+    prob[30:36, 4:10] = 0.9   # target blob (36 cells, mass 32.4)
+    prob[48:52, 2:5] = 0.8    # disconnected secondary island (12 cells, mass 9.6)
+    g_all = geometry(prob)
+    g_one = geometry(prob, single_component=True)
+    assert g_all['found'] and g_one['found']
+    assert g_all['cells'] == 48 and g_one['cells'] == 36
+    assert g_all['length_px'] > 2.0 * g_one['length_px']
+    assert abs(g_one['centre_px'][0] - 7.0 * (224.0 / OUT)) < 1e-6
+    assert abs(g_one['centre_px'][1] - 33.0 * (224.0 / OUT)) < 1e-6

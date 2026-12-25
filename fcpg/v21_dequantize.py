@@ -1,10 +1,10 @@
 """Section 17.65: an int8 store's rows multiplied on the GPU.
 
 The DINOv3-L store (fcpg/v21_p0_features.py) keeps int8 values with fp16 per-token scales and serves them as the
-float16 values int8 x scale. On .102's CPU that multiplication is the slow part of a read (about 0.1 s per 64-row block,
-and it hardly runs in parallel), so a GPU reader takes the int8 values and the scales (``CombinedP0Tokens.quantized``,
-half the bytes of float16) and multiplies them on the GPU. The float32 product of an int8 and a float16 is exact, so
-rounding it once to float16 gives bit for bit what the store serves on the CPU.
+float16 values int8 x scale. On our machine's CPU that multiplication is the slow part of a read (about 0.1 s per
+64-row block, and it hardly runs in parallel), so a GPU reader takes the int8 values and the scales
+(``CombinedP0Tokens.quantized``, half the bytes of float16) and multiplies them on the GPU. The float32 product of an
+int8 and a float16 is exact, so rounding it once to float16 gives bit for bit what the store serves on the CPU.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Section 17.120 (James 「我要的是通用场景解决方案」): the Actor trainer's scene paste (scripts/train_v21_fcpg_actor.py
+"""Section 17.120: the Actor trainer's scene paste (scripts/train_v21_fcpg_actor.py
 --scene-paste-bank / --scene-paste-share): the lifting held fish rows the box paste left alone see another room's
 wrist background, from their own generator. No data, no GPU."""
 import numpy as np

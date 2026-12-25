@@ -1328,14 +1328,6 @@ def prepare_actor_reference(actor_commands, q, parameterization, *, action_scale
     # Keep the Actor commands. Do not multiply by a shared ratio or per-step scale.
     proposal = actor_commands.clamp(source.new_tensor(DEFAULT_LOWER), source.new_tensor(DEFAULT_UPPER))
     increments = torch.diff(torch.cat((source[:, None], proposal), 1), dim=1)
-    # #region agent log
-    try:
-        import json as _json, time as _time
-        with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log', 'a') as _f:
-            _f.write(_json.dumps({'sessionId': '55ff20', 'hypothesisId': 'cap', 'location': 'v21_lewm_cem.py:prepare_actor_reference', 'message': 'actor commands kept', 'data': {'alpha': 1.0, 'shared_alpha': False, 'raw_max_delta': [round(float(x), 3) for x in delta.abs().amax(dim=1)[0]], 'kept_max_delta': [round(float(x), 3) for x in (proposal - source[:, None]).abs().amax(dim=1)[0]]}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-    except Exception:
-        pass
-    # #endregion
     metadata = dict(kind='unscaled_actor_sequence',
         alpha=1.0, shared_alpha=False, time_interpolated=False, endpoint_hold=False,
         dynamics_reachability_verified=False, geometry_admission_still_required=True,
@@ -1361,19 +1353,6 @@ def _legal_seed(proposal, q, physical_check, low, high, step, generator, attempt
         proposal = command_projector(proposal)
     if passes_physical(physical_check, q, proposal):
         return proposal[0]
-    # #region agent log
-    try:
-        import json as _json, time as _time
-        _why = None
-        try:
-            physical_check(q.detach().clone(), proposal.detach().clone())
-        except (RuntimeError, ValueError, TypeError) as _err:
-            _why = f'{type(_err).__name__}: {_err}'
-        with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log', 'a') as _f:
-            _f.write(_json.dumps({'sessionId': '55ff20', 'hypothesisId': 'gate', 'location': 'v21_lewm_cem.py:_legal_seed', 'message': 'proposal rejected', 'data': {'why': None if _why is None else _why[:300]}, 'timestamp': int(_time.time() * 1000)}) + '\n')
-    except Exception:
-        pass
-    # #endregion
     source = q.reshape(6).to(device=proposal.device, dtype=proposal.dtype)
     span = (high - low).clamp_min(1e-3)
     base = source.view(1, 6).expand(5, 6)

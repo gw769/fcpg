@@ -1,4 +1,4 @@
-"""17.164 (11/01; James 「dino是凍結的」「你不要陷入誤區」「推理不用sam」): the full-patch LeWM's own picture encoder
+"""17.164 (11/01): the full-patch LeWM's own picture encoder
 (fcpg/v21_full_patch_lewm.py patch_encoder_layers=N): N pre-LN self-attention layers over every readable token of the
 picture bank before the query layers read it. A new encoder changes no forecast (its outputs start at zero) and takes
 nothing from the RNG stream the rest of the LeWM and the trainer see; a trained one mixes the patches of both cameras

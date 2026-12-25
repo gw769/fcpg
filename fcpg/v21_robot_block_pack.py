@@ -1,5 +1,4 @@
-"""10/31 (James 「大哥你不是有很多真实的 自主抓取成功的记录马？ 没必要 直接重新训练就行阿」「我要的是全部都这么训练」): the
-robot's own completed blocks as LeWM training rows, with their pictures.
+"""10/31: the robot's own completed blocks as LeWM training rows, with their pictures.
 
 One row per completed block of an autonomous robot trial: the alignment-input snapshot the service planned it from (the
 visual memory of both cameras in the service's own DINOv3-L tokens, the joints, the completed history, the time), the

@@ -225,16 +225,17 @@ class LivePlaceGoal:
                                       grasp_target=availability == 'target')
 
     @classmethod
-    def from_column_camera(cls, path, while_held=False, grasp_target=False):
+    def from_column_camera(cls, path, while_held=False, grasp_target=False, unclipped_jaw=False):
         """The robot-calibrated column camera file; the pan conversion from its robot calibration."""
         import json
         from pathlib import Path
+        from .model_files import named_in
         from .v21_alignment_cem import load_column_camera
-        camera = load_column_camera(path)
+        camera = load_column_camera(path, unclipped_jaw=unclipped_jaw)
         if camera.conversion != 'robot_calibration':
             raise ValueError('the live place goal needs the robot-calibrated column camera')
         data = json.loads(Path(path).read_text())
-        pan = json.loads(Path(data['robot_calibration']).read_text())['shoulder_pan']
+        pan = json.loads(named_in(path, data['robot_calibration']).read_text())['shoulder_pan']
         robot = (pan['range_max'] - pan['range_min']) / 200. * 2. * np.pi / 4096.     # rad per position unit
         low, high = np.asarray(camera.kinematics.all_joint_ranges, np.float64)[0]
         model = (high - low) / 200.

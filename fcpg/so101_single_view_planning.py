@@ -1,4 +1,4 @@
-"""Single-view target visibility logic for SO-101 planner (Agent C).
+"""Single-view target visibility logic for the SO-101 planner.
 
 Enables planning to proceed when only one view has a reliable target detection,
 while preserving fail-closed behavior for truly unavailable targets.

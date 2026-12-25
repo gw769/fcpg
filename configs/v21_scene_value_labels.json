@@ -3,7 +3,7 @@
   "dataset": "local/my_first_task_clean_v1",
   "fps": 30,
   "frame_coordinates": "episode_local_half_open",
-  "reviewer": "Codex visual review 2026-09-25",
+  "reviewer": "visual review 2026-09-25",
   "review_method": "Dual-view contact sheets at 2-second spacing, then release at 0.5-second spacing. Only inspected frames are labelled; all other frames remain unknown. This is not dense completion acceptance.",
   "default_label": "unknown",
   "sealed_episode": 2,

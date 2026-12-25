@@ -1,6 +1,6 @@
 """The keyframe-skipping decoder returns exactly what the in-order decoder returns (pictures, chosen PTS, validity) on
 synthetic recordings with dense and sparse keyframes and with B-frames, and decodes fewer frames when keyframes are
-dense (fcpg/v21_recorded_clock.decode_at_recorded_times_skipping; James 10/21 「搞个最好的版本就行吧 0.5秒一个」).
+dense (fcpg/v21_recorded_clock.decode_at_recorded_times_skipping).
 17.97 pass 2: a corrupt packet part-way ends the decoding of the view for both decoders (the requests not served by
 then are unavailable, reason 7 in the cache rebuild); a file that decodes no frame still raises."""
 import numpy as np

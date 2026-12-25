@@ -1,4 +1,4 @@
-"""17.166 (11/01; James 「直接30張」「不會抄人家的方案馬」): the full-patch LeWM with a memory of the last N pictures per
+"""17.166 (11/01): the full-patch LeWM with a memory of the last N pictures per
 camera (fcpg/v21_full_patch_lewm.py memory_pictures=N, memory_tokens=K; fcpg/v21_picture_memory.py). A picture's K
 pooled tokens depend on that picture only (its patches and camera: made once, kept), the forecast reads them moved by
 the time since and the joints' travel since, plus each camera's newest picture in all its patches; empty slots change

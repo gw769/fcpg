@@ -6,7 +6,7 @@ it reads q, the completed history, the visual memory and the time, which the sta
 (v21_core.observe / complete). For LeWM training and LeWM evaluation this runs the same state machine on a shallow copy
 of the core whose reader and LeWM are zero-output stand-ins of the right shapes, and hands over only those four.
 tests/test_v21_lewm_inputs.py checks them element for element against factual_state, and the LeWM output with them.
-Idea from James's NERO sim session (10/21, ~1.9x per LeWM training step there); James 10/21 「加速照他的」.
+Idea from our NERO simulation (10/21, ~1.9x per LeWM training step there).
 """
 import copy
 from dataclasses import dataclass

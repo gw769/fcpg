@@ -1,5 +1,5 @@
 """A learned object finder on the system's own DINO patches: no SAM and no colour at inference (training overhaul doc
-section 17.34; James 10/19: SAM only labels the training data, the model and the robot run without it).
+section 17.34; SAM only labels the training data, the model and the robot run without it).
 
 Input: the frozen DINO wrist tokens the system already computes (DINOv2-S/14 [256, 384]: 16 x 16 patches of the
 letterbox224 picture; a finder made with encoder='dinov3_vitl16' reads the DINOv3-L tokens [196, 1024] of the same picture,
@@ -45,17 +45,30 @@ class ObjectFinder(nn.Module):
     conditional=False ignores the reference. presence=True (section 17.35) adds presence_logit(pooled, reference): is
     the thing under the mask the one the reference describes (pooled = pool(tokens, patch weights of the mask))."""
 
-    def __init__(self, width=192, blocks=3, conditional=True, presence=False, encoder=DEFAULT_ENCODER):
+    def __init__(self, width=192, blocks=3, conditional=True, presence=False, encoder=DEFAULT_ENCODER,
+                 centre_presence=False, centre_anchor='attn14'):
         super().__init__()
         if encoder not in ENCODERS:
             raise ValueError(f'unknown encoder {encoder!r}')
+        centre_anchor = str(centre_anchor)
+        if centre_anchor not in ('attn14', 'mask64'):
+            raise ValueError(f'unknown centre_anchor {centre_anchor!r}')
         self.encoder = encoder
         self.grid, self.dim = ENCODERS[encoder]
-        self.config = dict(width=int(width), blocks=int(blocks), conditional=bool(conditional))
+        width, blocks = int(width), int(blocks)
+        if width % 8 != 0:
+            raise ValueError(f'width must be divisible by 8 for GroupNorm(8, width), got {width}')
+        self.config = dict(width=width, blocks=blocks, conditional=bool(conditional))
         if presence:
             self.config['presence'] = True
         if encoder != DEFAULT_ENCODER:          # DINOv2 finders keep the config they always had
             self.config['encoder'] = encoder
+        self.centre_presence = bool(centre_presence)
+        self.centre_anchor = centre_anchor
+        if self.centre_presence:
+            self.config['centre_presence'] = True
+            if self.centre_anchor != 'attn14':
+                self.config['centre_anchor'] = self.centre_anchor
         dim = self.dim
         self.norm_tokens = nn.LayerNorm(dim)
         self.norm_reference = nn.LayerNorm(dim)
@@ -67,27 +80,84 @@ class ObjectFinder(nn.Module):
             self.norm_pooled = nn.LayerNorm(dim)
             self.presence_net = nn.Sequential(nn.Linear(3 * dim + 1, width), nn.GELU(), nn.Linear(width, width),
                                               nn.GELU(), nn.Linear(width, 1))
+        if self.centre_presence:
+            coords = (torch.arange(self.grid, dtype=torch.float32) + .5) / float(self.grid)
+            gy, gx = torch.meshgrid(coords, coords, indexing='ij')
+            self.register_buffer('coord_grid', torch.stack((gx, gy), dim=0)[None], persistent=False)
+            if self.centre_anchor == 'mask64':
+                m_coords = (torch.arange(OUT, dtype=torch.float32) + .5) / float(OUT)
+                m_gy, m_gx = torch.meshgrid(m_coords, m_coords, indexing='ij')
+                self.register_buffer('mask_grid', torch.stack((m_gx, m_gy), dim=0)[None], persistent=False)
+            self.centre_attn = nn.Conv2d(width + 2, 1, kernel_size=1)
+            self.centre_mlp = nn.Sequential(nn.Linear(3 * width + 2, width), nn.GELU(), nn.Linear(width, 2))
+            nn.init.zeros_(self.centre_mlp[-1].weight)
+            nn.init.zeros_(self.centre_mlp[-1].bias)
+            self.pres_mlp = nn.Sequential(nn.Linear(3 * width + 4, width), nn.GELU(), nn.Linear(width, 1))
 
     def presence_logit(self, pooled, reference):
         p, r = self.norm_pooled(pooled), self.norm_reference(reference)
         cos = F.cosine_similarity(pooled, reference, dim=-1, eps=1e-6)[:, None]
         return self.presence_net(torch.cat((p, r, p * r, cos), -1))[:, 0]
 
-    def forward(self, tokens, reference=None):
+    def _trunk_and_mask(self, tokens, reference=None):
         b = tokens.shape[0]
         t = self.norm_tokens(tokens)
+        cos = None
         if self.config['conditional']:
             if reference is None:
                 raise ValueError('a conditional finder needs the reference vector')
             r = self.norm_reference(reference)[:, None, :].expand_as(t)
-            cos = F.cosine_similarity(tokens, reference[:, None, :], dim=-1, eps=1e-6)[..., None]
-            x = torch.cat((t, r, t * r, cos), -1)
+            cos = F.cosine_similarity(tokens, reference[:, None, :], dim=-1, eps=1e-6)
+            x = torch.cat((t, r, t * r, cos[..., None]), -1)
         else:
             x = t
         x = self.embed(x).transpose(1, 2).reshape(b, -1, self.grid, self.grid)
-        x = self.context(x)
-        x = F.interpolate(x, size=(OUT, OUT), mode='bilinear', align_corners=False)
-        return self.head(x)[:, 0]
+        feat = self.context(x)
+        up = F.interpolate(feat, size=(OUT, OUT), mode='bilinear', align_corners=False)
+        return feat, self.head(up)[:, 0], cos
+
+    def forward(self, tokens, reference=None):
+        return self._trunk_and_mask(tokens, reference)[1]
+
+    def forward_full(self, tokens, reference=None):
+        if not self.centre_presence:
+            raise RuntimeError('forward_full requires centre_presence=True')
+        feat, mask_logits, cos = self._trunk_and_mask(tokens, reference)
+        b = feat.shape[0]
+        grid_xy = self.coord_grid.expand(b, -1, -1, -1).to(dtype=feat.dtype)
+        attn_logits = self.centre_attn(torch.cat((feat, grid_xy), dim=1)).reshape(b, 1, -1)
+        attn = F.softmax(attn_logits.float(), dim=-1).to(dtype=feat.dtype)
+        f_attn = (feat.reshape(b, feat.shape[1], -1) * attn).sum(dim=-1)
+        attn_anchor = (grid_xy.reshape(b, 2, -1) * attn).sum(dim=-1)
+        f_mean = feat.mean(dim=(2, 3))
+        f_max = feat.amax(dim=(2, 3))
+        ml_f = mask_logits.float()
+        mprob = torch.sigmoid(ml_f)
+        if self.centre_anchor == 'mask64':
+            mass = mprob.sum(dim=(1, 2))
+            mgrid = self.mask_grid.to(device=mprob.device, dtype=torch.float32)
+            m_cen = (mprob[:, None] * mgrid).sum(dim=(2, 3)) / mass.clamp_min(1e-6)[:, None]
+            anchor_f = torch.where(mass[:, None] > 1e-6, m_cen, attn_anchor.float()).detach()
+            delta = self.centre_mlp(torch.cat((f_attn, f_mean, f_max, anchor_f.to(dtype=feat.dtype)), dim=-1))
+            centre_norm = anchor_f + delta.float()
+        else:
+            delta = self.centre_mlp(torch.cat((f_attn, f_mean, f_max, attn_anchor), dim=-1))
+            anchor_f = attn_anchor.float()
+            centre_norm = anchor_f + delta.float()
+        if cos is not None:
+            cos_f = cos.float()
+            max_cos = cos_f.amax(dim=-1, keepdim=True)
+            top4_cos = cos_f.topk(min(4, cos_f.shape[-1]), dim=-1).values.mean(dim=-1, keepdim=True)
+        else:
+            max_cos = torch.zeros((b, 1), device=feat.device, dtype=torch.float32)
+            top4_cos = torch.zeros((b, 1), device=feat.device, dtype=torch.float32)
+        max_mlog = ml_f.amax(dim=(1, 2)).unsqueeze(-1)
+        mean_mprob = mprob.mean(dim=(1, 2)).unsqueeze(-1)
+        pres_in = torch.cat((f_attn.float(), f_mean.float(), f_max.float(), max_cos, top4_cos, max_mlog, mean_mprob),
+                            dim=-1).to(dtype=feat.dtype)
+        presence_logit = self.pres_mlp(pres_in)[:, 0].float()
+        return dict(mask_logits=mask_logits, centre_norm=centre_norm,
+                    presence_logit=presence_logit, anchor_norm=anchor_f)
 
 
 def pool(tokens, weights):
@@ -169,10 +239,24 @@ def reference(tokens, coverage):
     return (acc / total).astype(np.float32)
 
 
-def geometry(prob):
+def _largest_component(prob):
+    """Keep only the 8-connected component of prob >= FOUND with the highest probability mass."""
+    import cv2
+    mask = (prob >= FOUND).astype(np.uint8)
+    n_cc, labels = cv2.connectedComponents(mask, connectivity=8)
+    if n_cc <= 2:
+        return prob
+    best = max(range(1, n_cc), key=lambda cc: float(prob[labels == cc].sum()))
+    return np.where(labels == best, prob, 0.)
+
+
+def geometry(prob, *, single_component=False):
     """A probability map [64, 64] -> dict(found, cells, peak, score, centre_px, length_px, width_px, theta) in letterbox224
-    pixels (centre as (x, y)); centre and extents only when found."""
+    pixels (centre as (x, y)); centre and extents only when found. With single_component=True, isolated secondary
+    islands are dropped before fitting the single target's centre and principal axes."""
     prob = np.asarray(prob, np.float64)
+    if single_component:
+        prob = _largest_component(prob)
     keep = prob >= FOUND
     cells = int(keep.sum())
     out = dict(found=cells >= MIN_CELLS, cells=cells, peak=float(prob.max()))
@@ -210,12 +294,229 @@ def load(path, device='cpu'):
     return model, blob
 
 
+REFERENCE_SCHEMA_V1 = 'v21-finder-references-v1'
+REFERENCE_SCHEMA_V2 = 'v21-finder-references-v2'
+REFERENCE_SCHEMA_V3 = 'v21-finder-references-v3'
+REFERENCE_SCHEMA_V4 = 'v21-finder-references-v4'
+REFERENCE_SCHEMA_V5 = 'v21-finder-references-v5'
+REFERENCE_SCHEMA_V6 = 'v21-finder-references-v6'
+REFERENCE_SCHEMA = REFERENCE_SCHEMA_V6
+SUPPORTED_REFERENCE_SCHEMAS = (
+    REFERENCE_SCHEMA_V1, REFERENCE_SCHEMA_V2, REFERENCE_SCHEMA_V3,
+    REFERENCE_SCHEMA_V4, REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6,
+)
+REFERENCE_KEYS = ('fish_reference', 'column_reference', 'wrist_box_reference', 'column_box_reference')
+PRESENCE_THRESHOLD_KEYS = {k: f'{k}_presence_threshold' for k in REFERENCE_KEYS}
+PRESENCE_FALLBACK_MISSING_REASON = 'fallback_missing_in_reference_file'
+PRESENCE_FALLBACK_DEFAULT_REASON = 'fallback_default_0p5'
+
+
+def demonstrated_presence_threshold(pos_logits, neg_logits, *, default=FOUND):
+    """Zero-parameter demonstrated presence decision point: the midpoint of the logit medians.
+
+    z* = 0.5 * (median(z_pos) + median(z_neg)), threshold = sigmoid(z*).
+    Exact shift/scale equivariance in logit space, class-imbalance invariance, and 50% breakdown point
+    (robust to tiny border-sliver positive frames). Falls back to default (0.5) with a recorded reason
+    whenever either side has 0 finite frames or medians are not separated (med_pos <= med_neg)."""
+    import math
+    pos = np.asarray(pos_logits, dtype=np.float64).reshape(-1)
+    neg = np.asarray(neg_logits, dtype=np.float64).reshape(-1)
+    pos = pos[np.isfinite(pos)]
+    neg = neg[np.isfinite(neg)]
+    n_pos, n_neg = int(len(pos)), int(len(neg))
+    if n_pos == 0 and n_neg == 0:
+        return dict(threshold=float(default), logit=0.0, reason='fallback_no_demo_frames', n_pos=0, n_neg=0)
+    if n_neg == 0:
+        return dict(threshold=float(default), logit=0.0, reason='fallback_no_neg_demo_frames', n_pos=n_pos, n_neg=0)
+    if n_pos == 0:
+        return dict(threshold=float(default), logit=0.0, reason='fallback_no_pos_demo_frames', n_pos=0, n_neg=n_neg)
+    med_p = float(np.median(pos))
+    med_n = float(np.median(neg))
+    if med_p <= med_n:
+        return dict(threshold=float(default), logit=0.0, reason='fallback_non_separated_demo_medians',
+                    n_pos=n_pos, n_neg=n_neg, pos_logit_median=med_p, neg_logit_median=med_n)
+    z_star = 0.5 * (med_p + med_n)
+    thr = (1.0 / (1.0 + math.exp(-z_star))) if z_star >= 0.0 else (math.exp(z_star) / (1.0 + math.exp(z_star)))
+    thr = float(np.clip(thr, 1e-6, 1.0 - 1e-6))
+    return dict(threshold=thr, logit=float(z_star), reason='demo_logit_median_midpoint',
+                n_pos=n_pos, n_neg=n_neg, pos_logit_median=med_p, neg_logit_median=med_n)
+
+
+def _validate_presence_threshold(value, label='presence_threshold'):
+    val = float(value)
+    if not np.isfinite(val) or not (0.0 < val < 1.0):
+        raise ValueError(f'{label} must be finite in (0, 1), got {value!r}')
+    return val
+TASK_GEOMETRY_KEYS = (
+    'object_length_mm', 'object_width_mm', 'grasp_clearance_mm',
+    'grasp_jaw_reading', 'grasp_jaw_gap_mm', 'container_length_mm', 'container_width_mm',
+)
+TASK_GEOMETRY_V3_KEYS = TASK_GEOMETRY_KEYS + ('closing_band_low_mm', 'closing_band_high_mm')
+TASK_GEOMETRY_V4_KEYS = TASK_GEOMETRY_V3_KEYS + ('container_wall_height_mm',)
+TASK_GEOMETRY_V5_KEYS = TASK_GEOMETRY_V4_KEYS + (
+    'grasp_jaw_mid_clearance_mm', 'grasp_pitch_rad', 'grasp_hold_squeeze_units',
+)
+TASK_GEOMETRY_POSITIVE_KEYS = (
+    'object_length_mm', 'object_width_mm', 'grasp_jaw_reading',
+    'grasp_jaw_gap_mm', 'container_length_mm', 'container_width_mm', 'container_wall_height_mm',
+    'grasp_jaw_mid_clearance_mm', 'grasp_hold_squeeze_units',
+)
+
+
+def load_references(path, *, require_geometry=False, require_closing_band=False, require_wall_height=False,
+                    require_v5=False, require_v6=False):
+    """Load a task finder-reference file (schemas v21-finder-references-v1..v6, allow_pickle=False).
+    v1..v5 remain readable for legacy compatibility (missing presence thresholds fall back to 0.5 with
+    recorded reason 'fallback_missing_in_reference_file'); v6 requires the four demonstrated
+    *_presence_threshold fields alongside all v5 grasp-point geometry fields."""
+    import json
+    from pathlib import Path
+    ref_path = Path(path)
+    if not ref_path.is_file():
+        raise FileNotFoundError(f'finder reference file not found: {ref_path}')
+    with np.load(ref_path, allow_pickle=False) as z:
+        schema = str(z['schema'].item()) if 'schema' in z.files else None
+        if schema not in SUPPORTED_REFERENCE_SCHEMAS:
+            raise ValueError(
+                f'{ref_path}: unsupported schema {schema!r}, expected one of {SUPPORTED_REFERENCE_SCHEMAS!r}'
+            )
+        encoder = str(z['encoder'].item()) if 'encoder' in z.files else ''
+        if encoder not in ENCODERS:
+            raise ValueError(f'{ref_path}: unknown encoder {encoder!r}')
+        _, dim = ENCODERS[encoder]
+        refs = {}
+        for key in REFERENCE_KEYS:
+            if key not in z.files:
+                raise ValueError(f'{ref_path}: missing required reference {key!r}')
+            vec = np.asarray(z[key], np.float32)
+            if vec.shape != (dim,) or not np.isfinite(vec).all():
+                raise ValueError(f'{ref_path}: {key!r} must be finite float32 [{dim}], got {vec.shape}')
+            refs[key] = vec
+        provenance = json.loads(str(z['provenance'].item())) if 'provenance' in z.files else {}
+        presence_meta = {}
+        if 'presence_threshold_meta' in z.files:
+            parsed_pm = json.loads(str(z['presence_threshold_meta'].item()))
+            if not isinstance(parsed_pm, dict):
+                raise ValueError(f'{ref_path}: presence_threshold_meta JSON must be a dict')
+            presence_meta = parsed_pm
+        presence_thresholds = {}
+        presence_threshold_reasons = {}
+        for key, tkey in PRESENCE_THRESHOLD_KEYS.items():
+            if tkey in z.files:
+                presence_thresholds[key] = _validate_presence_threshold(
+                    np.asarray(z[tkey]).item(), f'{ref_path}:{tkey}'
+                )
+                entry_meta = presence_meta.get(key)
+                reason = entry_meta.get('reason') if isinstance(entry_meta, dict) else None
+                presence_threshold_reasons[key] = str(reason or 'reference_file')
+            elif schema == REFERENCE_SCHEMA_V6:
+                raise ValueError(f'{ref_path}: {schema} reference file missing required presence threshold {tkey!r}')
+            else:
+                presence_thresholds[key] = float(FOUND)
+                presence_threshold_reasons[key] = PRESENCE_FALLBACK_MISSING_REASON
+        if require_v6 and schema != REFERENCE_SCHEMA_V6:
+            raise ValueError(f'{ref_path}: requires {REFERENCE_SCHEMA_V6!r}, got {schema!r}')
+        task_geometry = None
+        if schema in (REFERENCE_SCHEMA_V2, REFERENCE_SCHEMA_V3, REFERENCE_SCHEMA_V4,
+                      REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6):
+            geom = {}
+            if 'task_geometry' in z.files:
+                parsed = json.loads(str(z['task_geometry'].item()))
+                if not isinstance(parsed, dict):
+                    raise ValueError(f'{ref_path}: task_geometry JSON must be a dict')
+                geom.update(parsed)
+            req_keys = (
+                TASK_GEOMETRY_V5_KEYS if schema in (REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6) else
+                TASK_GEOMETRY_V4_KEYS if schema == REFERENCE_SCHEMA_V4 else
+                TASK_GEOMETRY_V3_KEYS if schema == REFERENCE_SCHEMA_V3 else
+                TASK_GEOMETRY_KEYS
+            )
+            for key in req_keys:
+                if key not in z.files:
+                    raise ValueError(f'{ref_path}: {schema} reference file missing required geometry key {key!r}')
+                val = float(np.asarray(z[key]).item())
+                if not np.isfinite(val):
+                    raise ValueError(f'{ref_path}: non-finite {key!r}: {val}')
+                if key in TASK_GEOMETRY_POSITIVE_KEYS and val <= 0.:
+                    raise ValueError(f'{ref_path}: {key!r} must be > 0, got {val}')
+                geom[key] = val
+            if schema in (REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6):
+                if abs(geom['grasp_pitch_rad']) > float(np.pi) + 1e-6:
+                    raise ValueError(f"{ref_path}: grasp_pitch_rad out of [-pi, pi]: {geom['grasp_pitch_rad']}")
+                geom.setdefault('closing_band_height_frame', 'jaw_midpoint')
+            geom['reference_schema'] = schema
+            if (schema in (REFERENCE_SCHEMA_V3, REFERENCE_SCHEMA_V4, REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6)
+                    and geom['closing_band_low_mm'] > geom['closing_band_high_mm']):
+                raise ValueError(
+                    f"{ref_path}: closing_band_low_mm ({geom['closing_band_low_mm']}) > "
+                    f"closing_band_high_mm ({geom['closing_band_high_mm']})"
+                )
+            if (require_closing_band
+                    and schema not in (REFERENCE_SCHEMA_V3, REFERENCE_SCHEMA_V4, REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6)):
+                raise ValueError(
+                    f'{ref_path}: simulation path requires v3/v4/v5/v6 '
+                    f'with closing_band_low_mm / closing_band_high_mm, got {schema!r}'
+                )
+            if (require_wall_height
+                    and schema not in (REFERENCE_SCHEMA_V4, REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6)):
+                raise ValueError(
+                    f'{ref_path}: simulation path requires v4/v5/v6 with '
+                    f'container_wall_height_mm, got {schema!r}'
+                )
+            if require_v5 and schema not in (REFERENCE_SCHEMA_V5, REFERENCE_SCHEMA_V6):
+                raise ValueError(f'{ref_path}: requires {REFERENCE_SCHEMA_V5!r} or {REFERENCE_SCHEMA_V6!r}, got {schema!r}')
+            task_geometry = geom
+        elif require_geometry or require_closing_band or require_wall_height or require_v5 or require_v6:
+            want = (
+                REFERENCE_SCHEMA_V6 if require_v6 else
+                REFERENCE_SCHEMA_V5 if require_v5 else
+                REFERENCE_SCHEMA_V4 if require_wall_height else
+                REFERENCE_SCHEMA_V3 if require_closing_band else
+                REFERENCE_SCHEMA_V2
+            )
+            raise ValueError(
+                f'{ref_path}: simulation path requires {want!r} with task_geometry, got {schema!r}'
+            )
+    return dict(
+        path=str(ref_path), schema=schema, encoder=encoder, references=refs,
+        provenance=provenance, task_geometry=task_geometry,
+        presence_thresholds=presence_thresholds,
+        presence_threshold_reasons=presence_threshold_reasons,
+        presence_threshold_meta=presence_meta,
+    )
+
+
 SOURCE = 'learned_dino_finder'     # the record source of the service's wrist object token with this finder
 
 
 def _encoder_base():
     from .v21_sam3_finder import Sam3ObjectRelativeEncoder
     return Sam3ObjectRelativeEncoder
+
+
+def _centre_presence_eval(model, x, ref, started, *, single_component=False, presence_threshold=FOUND):
+    """Unified forward and geometry extraction for centre_presence=True finder heads
+    (wrist fish, column fish, wrist/column box)."""
+    import time
+    thr = _validate_presence_threshold(presence_threshold, 'presence_threshold')
+    out = model.forward_full(x, ref)
+    prob = torch.sigmoid(out['mask_logits'].float())[0].cpu().numpy()
+    presence = float(torch.sigmoid(out['presence_logit'].float())[0].cpu())
+    centre_px = (out['centre_norm'][0].float().cpu().numpy() * float(SIDE)).astype(np.float64)
+    g = geometry(prob, single_component=single_component)
+    found = bool(presence >= thr and np.isfinite(centre_px).all())
+    if single_component and g['found']:
+        centre = [float(g['centre_px'][0]), float(g['centre_px'][1])]
+    else:
+        centre = [float(centre_px[0]), float(centre_px[1])]
+    theta = float(g['theta']) if g['found'] else 0.
+    return dict(
+        prob=prob, g=g, presence=presence, presence_threshold=thr, found=found, centre=centre, theta=theta,
+        axis_px=[float(np.cos(theta)), float(np.sin(theta))],
+        length_px=float(g['length_px']) if g['found'] else 0.,
+        width_px=float(g['width_px']) if g['found'] else 0.,
+        model_s=round(time.perf_counter() - started, 4),
+    )
 
 
 class LearnedObjectRelativeEncoder(_encoder_base()):
@@ -227,7 +528,8 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
     Archive cues had it."""
 
     def __init__(self, model_path, wrist_reference, kinematics, *, convention, tokens_of, hold_px=None,
-                 reference=None, score_source=None, dino_tracker=None, device='cpu', place_finder=None, holding=None):
+                 reference=None, score_source=None, dino_tracker=None, device='cpu', place_finder=None, holding=None,
+                 loaded=None, presence_threshold=None, presence_threshold_reason=None):
         from .so101_camera_calibration import ProjectionFit
         from .v21_sam3_finder import CONVENTIONS
         import json
@@ -243,7 +545,7 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
         if convention == 'hold' and (hold_px is None or not np.isfinite(np.asarray(hold_px, np.float64)).all()):
             raise ValueError("the 'hold' convention needs the demonstrations' hold reference")
         self.device = torch.device(device)
-        self.model, blob = load(model_path, self.device)
+        self.model, blob = load(model_path, self.device) if loaded is None else loaded
         reference = blob.get('fish_reference') if reference is None else reference
         if (self.model.config['conditional'] or self.model.config.get('presence')) and reference is None:
             raise ValueError('this finder needs the task reference vector')
@@ -252,7 +554,13 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
         self.model_path, self.tokens_of = str(model_path), tokens_of
         self.encoder = self.model.encoder          # tokens_of() gives this encoder's tokens (the service picks them)
         self.score_source, self.dino_tracker = score_source, dino_tracker
-        self.convention, self.anchor_word, self.threshold = convention, None, FOUND
+        self.presence_threshold = _validate_presence_threshold(
+            FOUND if presence_threshold is None else presence_threshold, 'fish_reference_presence_threshold'
+        )
+        self.presence_threshold_reason = str(
+            presence_threshold_reason or (PRESENCE_FALLBACK_DEFAULT_REASON if presence_threshold is None else 'reference_file')
+        )
+        self.convention, self.anchor_word, self.threshold = convention, None, self.presence_threshold
         self.prompts, self.rule, self.mode, self.client, self.stream = [], 'learned', 'learned', None, 'wrist'
         self.hold_px = None if hold_px is None else np.asarray(hold_px, np.float64).reshape(2)
         calibration = json.loads(Path(wrist_reference).read_text(encoding='utf-8'))
@@ -300,23 +608,47 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
             raise ValueError(f'the learned finder ({self.encoder}) needs the wrist tokens {list(expected)}, '
                              f'got {tokens.shape}')
         x = torch.as_tensor(tokens, device=self.device)[None]
-        logits = self.model(x, self.reference if self.model.config['conditional'] else None)
+        ref = self.reference if self.model.config['conditional'] else None
+        if getattr(self.model, 'centre_presence', False):
+            r = _centre_presence_eval(self.model, x, ref, started, presence_threshold=self.presence_threshold)
+            g = r['g']
+            info = dict(picture='dino_tokens', found=r['found'], mask_found=g['found'], presence=r['presence'],
+                        presence_threshold=self.presence_threshold,
+                        presence_threshold_reason=self.presence_threshold_reason,
+                        cells=g['cells'], peak=g['peak'], centre_px=list(r['centre']), word_scores={},
+                        model_s=r['model_s'])
+            self.timings.append(info)
+            del self.timings[:-256]
+            if not r['found']:
+                return None, info
+            record = dict(cog_px=r['centre'], theta_image=r['theta'], length_px=r['length_px'],
+                          width_px=r['width_px'], score=r['presence'], finder_score=r['presence'],
+                          presence=r['presence'], presence_threshold=self.presence_threshold,
+                          presence_threshold_reason=self.presence_threshold_reason,
+                          cells=int(g['cells']), source=SOURCE, available=True)
+            return record, info
+        logits = self.model(x, ref)
         prob = torch.sigmoid(logits.float())
         g = geometry(prob[0].cpu().numpy())
         presence = None
         if g['found'] and self.model.config.get('presence'):
             pooled = pool(x, patch_weights(prob, grid=self.model.grid))
             presence = float(torch.sigmoid(self.model.presence_logit(pooled, self.reference).float())[0])
-        found = g['found'] and (presence is None or presence >= FOUND)
-        info = dict(picture='dino_tokens', found=found, mask_found=g['found'], presence=presence, cells=g['cells'],
-                    peak=g['peak'], word_scores={}, model_s=round(time.perf_counter() - started, 4))
+        found = g['found'] and (presence is None or presence >= self.presence_threshold)
+        info = dict(picture='dino_tokens', found=found, mask_found=g['found'], presence=presence,
+                    presence_threshold=self.presence_threshold,
+                    presence_threshold_reason=self.presence_threshold_reason,
+                    cells=g['cells'], peak=g['peak'], word_scores={},
+                    model_s=round(time.perf_counter() - started, 4))
         self.timings.append(info)
         del self.timings[:-256]
         if not found:
             return None, info
         record = dict(cog_px=[float(v) for v in g['centre_px']], theta_image=float(g['theta']),
                       length_px=float(g['length_px']), width_px=float(g['width_px']), score=float(g['score']),
-                      finder_score=float(g['score']), cells=int(g['cells']), source=SOURCE, available=True)
+                      finder_score=float(g['score']), presence_threshold=self.presence_threshold,
+                      presence_threshold_reason=self.presence_threshold_reason,
+                      cells=int(g['cells']), source=SOURCE, available=True)
         return record, info
 
     def clear_observation(self):
@@ -332,7 +664,10 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
                         while_='the gripper holds the thing (section 17.117)', score=1.),
                     finder='learned', model=self.model_path, model_config=dict(self.model.config), encoder=self.encoder,
                     convention=self.convention, hold_px=None if self.hold_px is None else self.hold_px.tolist(),
-                    score_source=self.score_source, found_probability=FOUND, found_cells=MIN_CELLS,
+                    score_source=self.score_source, found_probability=self.presence_threshold,
+                    presence_threshold=self.presence_threshold,
+                    presence_threshold_reason=self.presence_threshold_reason,
+                    mask_found_probability=FOUND, found_cells=MIN_CELLS,
                     wrist_reference=self.wrist_reference, coordinate_space='letterbox224/224',
                     policy_source=SOURCE, colour_used=False, sam_used=False)
 
@@ -348,13 +683,20 @@ class LearnedColumnFinder:
     column pick-up record fcpg/v21_place_goal.LivePlaceGoal.observe_fish takes (source COLUMN_SOURCE, centre in
     letterbox224 pixels), or a not-visible one."""
 
-    def __init__(self, model_path, device='cpu'):
+    def __init__(self, model_path, device='cpu', *, reference=None, loaded=None,
+                 presence_threshold=None, presence_threshold_reason=None):
         self.device = torch.device(device)
-        self.model, blob = load(model_path, self.device)
-        reference = blob.get('column_reference')
+        self.model, blob = load(model_path, self.device) if loaded is None else loaded
+        reference = blob.get('column_reference') if reference is None else reference
         if reference is None or not self.model.config['conditional']:
             raise ValueError('the column finder is a conditional finder trained with --column-pairs (section 17.51)')
         self.reference = torch.as_tensor(np.asarray(reference, np.float32), device=self.device)[None]
+        self.presence_threshold = _validate_presence_threshold(
+            FOUND if presence_threshold is None else presence_threshold, 'column_reference_presence_threshold'
+        )
+        self.presence_threshold_reason = str(
+            presence_threshold_reason or (PRESENCE_FALLBACK_DEFAULT_REASON if presence_threshold is None else 'reference_file')
+        )
         self.model_path = str(model_path)
         self.encoder = self.model.encoder          # record() takes this encoder's column tokens
         self.timings = []
@@ -373,8 +715,25 @@ class LearnedColumnFinder:
                     picture_source='dino_tokens', **stamp)
         if not np.any(tokens):           # the column picture was not valid for this exposure (no tokens were made)
             return dict(base, visible=False, reason='no_column_tokens')
-        logits = self.model(torch.as_tensor(tokens, device=self.device)[None], self.reference)
-        g = geometry(torch.sigmoid(logits.float())[0].cpu().numpy())
+        x = torch.as_tensor(tokens, device=self.device)[None]
+        if getattr(self.model, 'centre_presence', False):
+            r = _centre_presence_eval(self.model, x, self.reference, started, single_component=True,
+                                      presence_threshold=self.presence_threshold)
+            g = r['g']
+            info = dict(cells=g['cells'], peak=g['peak'], presence=r['presence'],
+                        presence_threshold=self.presence_threshold,
+                        presence_threshold_reason=self.presence_threshold_reason, model_s=r['model_s'])
+            self.timings.append(info)
+            del self.timings[:-256]
+            if not r['found']:
+                return dict(base, visible=False, reason='learned_finder_found_nothing', finder=info)
+            return dict(base, visible=True, cog_px=r['centre'], centroid_px=list(r['centre']),
+                        axis_px=r['axis_px'], length_px=r['length_px'], width_px=r['width_px'],
+                        score=r['presence'], presence_threshold=self.presence_threshold,
+                        presence_threshold_reason=self.presence_threshold_reason,
+                        theta_image=r['theta'], cells=int(g['cells']), finder=info)
+        logits = self.model(x, self.reference)
+        g = geometry(torch.sigmoid(logits.float())[0].cpu().numpy(), single_component=True)
         info = dict(cells=g['cells'], peak=g['peak'], model_s=round(time.perf_counter() - started, 4))
         self.timings.append(info)
         del self.timings[:-256]
@@ -389,7 +748,10 @@ class LearnedColumnFinder:
     def describe(self):
         return dict(finder='learned_column', model=self.model_path, model_config=dict(self.model.config),
                     encoder=self.encoder,
-                    source=COLUMN_SOURCE, found_probability=FOUND, found_cells=MIN_CELLS,
+                    source=COLUMN_SOURCE, found_probability=self.presence_threshold,
+                    presence_threshold=self.presence_threshold,
+                    presence_threshold_reason=self.presence_threshold_reason,
+                    mask_found_probability=FOUND, found_cells=MIN_CELLS,
                     coordinate_space='letterbox224/224', colour_used=False, sam_used=False)
 
 
@@ -408,13 +770,38 @@ class LearnedBoxFinder:
     fcpg/v21_alignment_cem reads it to align shut jaws to the box, for the gripper rule's release and for
     released_over_box; the service's drop goal reads the column one."""
 
-    def __init__(self, model_path, device='cpu'):
+    def __init__(self, model_path, device='cpu', *, references=None, loaded=None,
+                 presence_thresholds=None, presence_threshold_reasons=None):
         self.device = torch.device(device)
-        self.model, blob = load(model_path, self.device)
-        if not self.model.config['conditional'] or any(blob.get(f'{v}_box_reference') is None for v in BOX_VIEWS):
-            raise ValueError('the box finder is a conditional finder trained with --box-pairs (section 17.57)')
-        self.references = {v: torch.as_tensor(np.asarray(blob[f'{v}_box_reference'], np.float32),
+        self.model, blob = load(model_path, self.device) if loaded is None else loaded
+        if references is None:
+            if not self.model.config['conditional'] or any(blob.get(f'{v}_box_reference') is None for v in BOX_VIEWS):
+                raise ValueError('the box finder is a conditional finder trained with --box-pairs (section 17.57)')
+            refs_map = {v: blob[f'{v}_box_reference'] for v in BOX_VIEWS}
+        else:
+            if not self.model.config['conditional']:
+                raise ValueError('the box finder needs a conditional finder for task references')
+            refs_map = {}
+            for v in BOX_VIEWS:
+                val = references.get(f'{v}_box_reference', references.get(v))
+                if val is None:
+                    raise ValueError(f'task box references missing {v!r}')
+                refs_map[v] = val
+        self.references = {v: torch.as_tensor(np.asarray(refs_map[v], np.float32),
                                                device=self.device)[None] for v in BOX_VIEWS}
+        self.presence_thresholds = {}
+        self.presence_threshold_reasons = {}
+        for v in BOX_VIEWS:
+            k_full = f'{v}_box_reference'
+            raw_t = None if presence_thresholds is None else presence_thresholds.get(k_full, presence_thresholds.get(v))
+            raw_r = (None if presence_threshold_reasons is None
+                     else presence_threshold_reasons.get(k_full, presence_threshold_reasons.get(v)))
+            self.presence_thresholds[v] = _validate_presence_threshold(
+                FOUND if raw_t is None else raw_t, f'{k_full}_presence_threshold'
+            )
+            self.presence_threshold_reasons[v] = str(
+                raw_r or (PRESENCE_FALLBACK_DEFAULT_REASON if raw_t is None else 'reference_file')
+            )
         self.model_path = str(model_path)
         self.encoder = self.model.encoder          # record() takes this encoder's tokens
         self.timings = []
@@ -438,7 +825,24 @@ class LearnedBoxFinder:
         if not np.any(tokens):           # the picture was not valid for this exposure (no tokens were made)
             self.last_prob.pop(view, None)
             return dict(base, **empty, reason=f'no_{view}_tokens')
-        logits = self.model(torch.as_tensor(tokens, device=self.device)[None], self.references[view])
+        x = torch.as_tensor(tokens, device=self.device)[None]
+        if getattr(self.model, 'centre_presence', False):
+            thr_v = self.presence_thresholds[view]
+            rsn_v = self.presence_threshold_reasons[view]
+            r = _centre_presence_eval(self.model, x, self.references[view], started, presence_threshold=thr_v)
+            self.last_prob[view] = r['prob']
+            g = r['g']
+            info = dict(cells=g['cells'], peak=g['peak'], presence=r['presence'],
+                        presence_threshold=thr_v, presence_threshold_reason=rsn_v, model_s=r['model_s'])
+            self.timings.append(info)
+            del self.timings[:-256]
+            if not r['found']:
+                return dict(base, **empty, reason='learned_box_finder_found_nothing', finder=info)
+            return dict(base, visible=True, cog_px=r['centre'], centroid_px=list(r['centre']),
+                        axis_px=r['axis_px'], length_px=r['length_px'], width_px=r['width_px'],
+                        score=r['presence'], presence_threshold=thr_v, presence_threshold_reason=rsn_v,
+                        theta_image=r['theta'], cells=int(g['cells']), finder=info)
+        logits = self.model(x, self.references[view])
         prob = torch.sigmoid(logits.float())[0].cpu().numpy()
         self.last_prob[view] = prob
         g = geometry(prob)
@@ -455,5 +859,8 @@ class LearnedBoxFinder:
 
     def describe(self):
         return dict(finder='learned_box', model=self.model_path, model_config=dict(self.model.config),
-                    encoder=self.encoder, views=list(BOX_VIEWS), source=BOX_SOURCE, found_probability=FOUND,
-                    found_cells=MIN_CELLS, coordinate_space='letterbox224/224', colour_used=False, sam_used=False)
+                    encoder=self.encoder, views=list(BOX_VIEWS), source=BOX_SOURCE,
+                    presence_thresholds=dict(self.presence_thresholds),
+                    presence_threshold_reasons=dict(self.presence_threshold_reasons),
+                    mask_found_probability=FOUND, found_cells=MIN_CELLS,
+                    coordinate_space='letterbox224/224', colour_used=False, sam_used=False)

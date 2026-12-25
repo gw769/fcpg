@@ -212,12 +212,14 @@ class VisualMemory:
 
 
 class ReadLayer(nn.Module):
-    def __init__(self, concat=False, joints=False, pose_position=False):
+    def __init__(self, concat=False, joints=False, pose_position=False, attention_scale=1.):
         super().__init__()
-        # concat (V21Config.concat_inputs; James 11/02 「能concat的就concat」「能合并的就合并网络 不要把linear放在外面」
-        # 「或者是直接输入到fcpg呢」): the layer reads everything as it is, with no network of its own before it: its keys
-        # project [picture features, patch position, read address], its values [picture features, patch position] and,
-        # with joints, its queries [query, current joints]
+        # V21Config.reader_attention_scale: the logits times this; 1 is every earlier model (a reader at 1 read about 120
+        # of 588 patches per query and head, at 4 about 5)
+        self.attention_scale = float(attention_scale)
+        # concat (V21Config.concat_inputs): the layer reads everything as it is, with no network of its own before it:
+        # its keys project [picture features, patch position, read address], its values [picture features, patch
+        # position] and, with joints, its queries [query, current joints]
         self.concat = concat
         self.q_norm = nn.LayerNorm(192)
         if not concat:
@@ -249,8 +251,10 @@ class ReadLayer(nn.Module):
             q = torch.cat((q, joints.to(q)[:, None].expand(-1, q.shape[1], -1)), -1)
         q = split(self.q_projection(q))
         keys = self.key(torch.cat((keys, address), -1)) if getattr(self, 'concat', False) else keys + address
+        scale = getattr(self, 'attention_scale', 1.)
         update = F.scaled_dot_product_attention(q, split(keys), split(values),
-                                               attn_mask=safe[:, None, None], dropout_p=0.)
+                                               attn_mask=safe[:, None, None], dropout_p=0.,
+                                               **({} if scale == 1. else dict(scale=scale / math.sqrt(32))))
         update = update.transpose(1, 2).reshape(b, len(query[0]), 192)
         query = query + self.output(update)
         query = query + self.ff(query)
@@ -274,8 +278,17 @@ class ReadbackMemoryReader(nn.Module):
     pose that shapes the task queries.
     """
     def __init__(self, *, mode="readback", task_vocabulary=None, history_address=True, jaw_address=True, queries=8,
-                 pose_queries=False, concat=False, pose_position=False):
+                 pose_queries=False, concat=False, pose_position=False, attention_scale=1., joint_scale=1.,
+                 position_scale=1.):
         super().__init__()
+        # V21Config.reader_attention_scale, reader_joint_scale, reader_position_scale; 1 is every earlier model
+        for name, value in (('attention_scale', attention_scale), ('joint_scale', joint_scale),
+                            ('position_scale', position_scale)):
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{name} must be a positive finite number')
+        if (joint_scale != 1 or position_scale != 1) and not concat:
+            raise ValueError('the joint and position scales are the concatenating reader\'s')
+        self.joint_scale, self.position_scale = float(joint_scale), float(position_scale)
         if type(queries) is not int or queries not in (8, 32):
             raise ValueError("8 or 32 read queries per view")
         self.queries_per_view = queries
@@ -305,8 +318,8 @@ class ReadbackMemoryReader(nn.Module):
         if type(pose_position) is not bool or (pose_position and not concat):
             raise ValueError("pose_position is an explicit boolean and needs the concatenating reader")
         self.pose_position = pose_position
-        self.layers = nn.ModuleList([ReadLayer(concat, self.reads_joints, pose_position),
-                                     ReadLayer(concat, self.reads_joints, pose_position)])
+        self.layers = nn.ModuleList([ReadLayer(concat, self.reads_joints, pose_position, attention_scale),
+                                     ReadLayer(concat, self.reads_joints, pose_position, attention_scale)])
         self.register_buffer("lower", torch.tensor(DEFAULT_LOWER))
         self.register_buffer("ranges", torch.tensor(DEFAULT_UPPER) - self.lower)
         self.register_buffer("patch_xy", patch_xy())
@@ -318,7 +331,7 @@ class ReadbackMemoryReader(nn.Module):
             self.task_queries = nn.Sequential(nn.LayerNorm(192), nn.Linear(192, 2 * queries * 192))
             self.pose_queries = nn.Sequential(nn.Linear(6, 192), nn.GELU(), nn.Linear(192, 2 * queries * 192))
         elif pose_queries and not concat:
-            # V21Config.task_text=False (James 11/02): the read queries follow the current joints, not the task words
+            # V21Config.task_text=False: the read queries follow the current joints, not the task words
             self.pose_queries = nn.Sequential(nn.Linear(6, 192), nn.GELU(), nn.Linear(192, 2 * queries * 192))
         self._projection_cache = None
         # section 17.84: 1 = only the first (wrist) view can ever hold a picture (V21Config.wrist_only; the core sets it),
@@ -356,7 +369,7 @@ class ReadbackMemoryReader(nn.Module):
         pose = (actual_q.to(self.lower) - self.lower) / self.ranges * 2 - 1
         if not self.jaw_address:
             pose = torch.cat((pose[:, :5], torch.zeros_like(pose[:, 5:])), -1)
-        return pose.repeat_interleave(views, 0)
+        return (pose * getattr(self, 'joint_scale', 1.)).repeat_interleave(views, 0)
 
     def train(self, mode=True):
         self._projection_cache = None
@@ -382,7 +395,7 @@ class ReadbackMemoryReader(nn.Module):
         def project(features):
             if concat:          # the pictures as the layers read them: [features, patch position]
                 x = features.reshape(b * 2, 3 * PATCHES, DIM).to(self.queries)
-                xy = self.patch_xy.to(x).repeat(3, 1)[None].expand(len(x), -1, -1)
+                xy = self.patch_xy.to(x).repeat(3, 1)[None].expand(len(x), -1, -1) * getattr(self, 'position_scale', 1.)
                 return torch.cat((F.layer_norm(x, (DIM,)), xy), -1)
             x = features.reshape(b * 2, 3 * PATCHES, DIM).to(self.feature_projection.weight)
             return self.feature_projection(F.layer_norm(x, (DIM,)))
@@ -445,6 +458,9 @@ class ReadbackMemoryReader(nn.Module):
                 column = torch.arange(27, device=meta.device)    # ones with 0 at 5 and 11, made on the GPU (17.80)
                 keep = ((column != 5) & (column != 11)).to(meta.dtype)
                 meta = meta * keep
+        joint_scale = getattr(self, 'joint_scale', 1.)
+        if joint_scale != 1.:     # V21Config.reader_joint_scale: the address's joint columns (exposure joints, their
+            meta = torch.cat((meta[..., :24] * joint_scale, meta[..., 24:]), -1)    # change since, travel, error)
         if v21_compiled.active() and not (getattr(self, 'checkpoint_projection', False) and torch.is_grad_enabled()):
             # section 17.84: a training update's read, one compiled program (fcpg/v21_compiled.py)
             query = self._queries(b, actual_q, task_ids)
@@ -489,7 +505,7 @@ class ReadbackMemoryReader(nn.Module):
             if getattr(self, 'pose_position', False):
                 bias = torch.cat((bias, pose_position(metadata)), -1)
             x = features.reshape(b * v, 3 * PATCHES, DIM).to(self.queries)
-            patches = self.patch_xy.to(x).repeat(3, 1)[None].expand(len(x), -1, -1)
+            patches = self.patch_xy.to(x).repeat(3, 1)[None].expand(len(x), -1, -1) * getattr(self, 'position_scale', 1.)
             x = torch.cat((F.layer_norm(x, (DIM,)), patches), -1)
         else:
             bias = self.address(metadata.to(self.address[0].weight))

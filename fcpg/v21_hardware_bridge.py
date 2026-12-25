@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 from .v21_models import CommandTrace
+from .v21_runtime import is_solid_only_refusal
 from .v21_column_dino_transport import CEMActualResponseError, require_actual_cem_response
 
 
@@ -454,14 +455,6 @@ class V21TransactionBridge:
                     excess_s=returned-deadline-self.maximum_lateness_s)
         if event['policy_io_lateness_s']>self.maximum_lateness_s:
             verified=event.get('goal_register_verified') is True
-            # #region agent log
-            try:
-                import json as _json, time as _time
-                with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log','a') as _f:
-                    _f.write(_json.dumps({'sessionId':'55ff20','runId':'post-fix','hypothesisId':'E','location':'v21_hardware_bridge.py:goal_deadline','message':'goal verify late','data':{'verified':verified,'lateness_s':round(float(event['policy_io_lateness_s']),4),'limit_s':self.maximum_lateness_s},'timestamp':int(_time.time()*1000)})+'\n')
-            except Exception:
-                pass
-            # #endregion
             if not verified:
                 raise RuntimeError('motor goal verification missed its deadline')
 
@@ -551,17 +544,6 @@ class V21TransactionBridge:
         # Keep the same 20 Hz clocked observations for the explicit budget.
         # Following never adds policy commands or model readback labels.
         sample_count = round(self.normal_follow_budget_s / .05)
-        # region agent log
-        try:
-            import json as _json, time as _time
-            _cmd = np.asarray(result.get('commands_position'), dtype=np.float64)
-            _src = np.asarray(result.get('source_q_position'), dtype=np.float64)
-            _peak = None if _cmd.shape != (5, 6) or _src.shape != (6,) else (_cmd - _src).tolist()
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'A','location':'v21_hardware_bridge.py:_follow','message':'follow start','data':{'budget_s':self.normal_follow_budget_s,'final_offset_s':final_offset_s,'sample_count':sample_count,'goal_minus_q5':(goal.astype(float)-np.asarray(q5,dtype=float)).tolist(),'command_minus_source':_peak,'command_times_s':result.get('command_times_s'),'readback_times_s':result.get('readback_times_s'),'epoch':float(epoch)},'timestamp':int(_time.time()*1000)})+'\n')
-        except Exception:
-            pass
-        # endregion
         for index in range(1, sample_count+1):
             deadline=epoch+final_offset_s+index*.05
             try:
@@ -569,7 +551,20 @@ class V21TransactionBridge:
                 q,stamp=self._read()
                 follow['positions'].append(q.tolist());follow['times_s'].append(stamp)
                 # Recheck the current readback and remaining path to the same goal.
-                self.physical_check(q,np.repeat(goal[None],5,axis=0))
+                try:
+                    self.physical_check(q,np.repeat(goal[None],5,axis=0))
+                except RuntimeError as exc:
+                    ref = getattr(exc, 'refusal', None)
+                    is_container_only = is_solid_only_refusal(exc)
+                    if not is_container_only:
+                        raise
+                    follow.update(
+                        goal_reached=False,
+                        hold_eligible=False,
+                        reason='container_clearance_hold',
+                        container_refusal=None if not isinstance(ref, dict) else dict(ref),
+                    )
+                    break
                 self._boundary(deadline)
                 error=float(np.max(np.abs(q-goal)))
                 step=float(np.max(np.abs(q-previous)))
@@ -605,17 +600,6 @@ class V21TransactionBridge:
                     raise
                 follow['reason']='follow_read_lateness'
                 break
-        # region agent log
-        try:
-            import json as _json, time as _time
-            _pos = np.asarray(follow['positions'], dtype=np.float64) if follow['positions'] else None
-            _q5 = np.asarray(q5, dtype=np.float64)
-            _delta = None if _pos is None or len(_pos)==0 else (_pos - _q5).tolist()
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'B','location':'v21_hardware_bridge.py:_follow','message':'follow end','data':{'reason':follow.get('reason'),'samples':len(follow['positions']),'elapsed_from_epoch_s':None if not follow['times_s'] else float(follow['times_s'][-1])-float(epoch),'cem_response_satisfied':follow.get('cem_response_satisfied'),'final_position_error':follow.get('final_position_error'),'final_step_delta':follow.get('final_step_delta'),'delta_from_q5':_delta,'blocked':(follow.get('cem_response_diagnostic') or {}).get('blocked_joint_indices')},'timestamp':int(_time.time()*1000)})+'\n')
-        except Exception:
-            pass
-        # endregion
         if result.get('action_source') in ('j3_range_diagnostic', 'j3_compensation_diagnostic',
                                          'j3_native_response_diagnostic'):
             follow.update(goal_reached=quiet>=self.follow_quiet_samples,
@@ -1143,7 +1127,23 @@ class V21TransactionBridge:
                 result['pre_dispatch_rebases']=rebases
                 q, _ = self._read()
             expected = self.runtime.pending.trace.positions.detach().cpu().numpy()[0]
-            self.physical_check(q, expected)
+            try:
+                self.physical_check(q, expected)
+            except RuntimeError as exc:
+                ref = getattr(exc, 'refusal', None)
+                is_container_only = is_solid_only_refusal(exc)
+                if (not is_container_only
+                        or getattr(self.runtime, 'pre_execution_recompute', 'bounded') != 'always'
+                        or getattr(self.runtime, 'pending_action_source', None) not in getattr(self.runtime, 'RECOMPUTABLE_SOURCES', ())):
+                    raise
+                device = self.runtime.pending.source_q.device
+                stamp = float(self.clock())
+                self.runtime.rebase_pending(
+                    torch.as_tensor(q, device=device)[None],
+                    torch.tensor([stamp], device=device, dtype=torch.float64),
+                )
+                expected = self.runtime.pending.trace.positions.detach().cpu().numpy()[0]
+                self.physical_check(q, expected)
             q0, epoch = self._read()
             result['source_q_readback_time_s'] = epoch
             planned_source = getattr(self.runtime.pending, 'source_time', None)

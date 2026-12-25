@@ -1,5 +1,4 @@
-"""The alignment CEM as the Actor's teacher (training overhaul doc section 17.110; James 10/26 「再训练点什么东西吧
-能不能把cem这些玩意儿 训练到acotr+lewm里面」).
+"""The alignment CEM as the Actor's teacher (training overhaul doc section 17.110).
 
 On the robot the alignment CEM (fcpg/v21_alignment_cem.py) changed 37 of the 40 searched fish blocks of the 10/26
 HLwb trials (17.109 trials 10-13): the Actor's own block would have left the fish about 30 px from the jaw midpoint
@@ -91,7 +90,7 @@ def remembered(forecast):
 
 
 def teach(q, proposal, token, forecast, admissible, response, shifts, *, lower=None, upper=None, seed=0,
-          steer_approach=True):
+          steer_approach=True, column_camera=None):
     """The CEM's selection around the proposal for the token moved by each shift. -> (commands [K, 5, 6]: the
     selection's arm joints with the proposal's gripper; usable [K]: the CEM searched the alignment, i.e. not
     'geometry_unavailable'; records [K]). steer_approach as the robot (17.101, STEER=1); commit=False: no deferral
@@ -110,7 +109,8 @@ def teach(q, proposal, token, forecast, admissible, response, shifts, *, lower=N
     for k, shift in enumerate(shifts):
         moved = token.copy()
         moved[2:4] = moved[2:4] + shift / IMAGE
-        planner = AlignmentCEM(response, lower=lower, upper=upper, steer_approach=steer_approach, seed=seed + k)
+        planner = AlignmentCEM(response, lower=lower, upper=upper, steer_approach=steer_approach,
+                               column_camera=column_camera, seed=seed + k)
         selected, record = planner.plan(q, proposal, moved, forecast, admissible, commit=False)
         commands[k, :, :ARM] = selected[:, :ARM]
         usable[k] = bool(record.get('searched'))

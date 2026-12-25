@@ -1,5 +1,5 @@
-"""docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.12: the table gate's floor is lowered only explicitly (James
-10/16: -8 mm, because the jaws resting on the table read -6.4 to -6.7 mm and every firm contact deadlocked the arm)."""
+"""docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.12: the table gate's floor is lowered only explicitly (-8
+mm, because the jaws resting on the table read -6.4 to -6.7 mm and every firm contact deadlocked the arm)."""
 import numpy as np
 import pytest
 
@@ -54,7 +54,7 @@ def test_the_trial_gate_uses_a_floor_only_when_given():
 
 
 def test_a_planning_clearance_keeps_the_floor_for_read_backs():
-    """Training overhaul doc section 17.91 (James 10/24): plans stay 8 mm up, read-backs may sink to the -10 mm floor."""
+    """Training overhaul doc section 17.91: plans stay 8 mm up, read-backs may sink to the -10 mm floor."""
     gate = clearance_gate(Flat(), -10, 8)
     assert (gate.planned_clearance_mm, gate.readback_clearance_mm, gate.physical_floor_mm) == (8., -10., -10.)
 

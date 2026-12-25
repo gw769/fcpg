@@ -1,7 +1,7 @@
 """Representation regularizers used by FCPG adapters.
 
 SIGReg is adapted from the MIT-licensed LeWM implementation; see
-THIRD_PARTY_NOTICES.md.
+third_party/lewm/LICENSE.
 """
 
 from __future__ import annotations

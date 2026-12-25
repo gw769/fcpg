@@ -7,7 +7,7 @@ per update). ``fail_if(condition, message)`` raises at once, as every check did 
 inside ``deferred()``: then the condition (a GPU bool) is kept, and the caller reads all of them at once later and
 raises the first failed check's error. ``later(values, use)`` does the same for numbers that are only counted.
 Nothing computed changes; only when an error is raised and when a count is read.
-11/02 (17.171, James 「不要什么安全检查了 不要了」): inside ``unchecked()`` (the LeWM trainer's updates) the checks are
+11/02 (17.171): inside ``unchecked()`` (the LeWM trainer's updates) the checks are
 not made at all: ``fail_if`` returns at once and its call sites skip computing their conditions (``checking()``). Every
 other caller (the robot service, the exams, the tests) checks as before.
 """

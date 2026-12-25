@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-for source in (REPO, Path("/home/james/lerobot/src")):
+for source in (REPO, Path.home() / "lerobot/src"):
     if source.is_dir() and str(source) not in sys.path:
         sys.path.insert(0, str(source))
 
@@ -25,23 +25,16 @@ from fcpg.so101_retrieval_mpc import SO101_POSITION_LOWER, SO101_POSITION_UPPER
 import scripts.serve_so101_prod_v18_1 as live_base
 
 
-DEFAULT_ROOT = Path(
-    "/home/james/so101-vda-disk/feedback-corrected-grounding/outputs/lerobot/so101/"
-    "prod_v17_5_structured_kinematic"
-)
+DEFAULT_ROOT = REPO / "outputs/lerobot/so101/prod_v17_5_structured_kinematic"
 DEFAULT_REAL_CALIBRATION = (
     REPO
     / "outputs/lerobot/so101/my_first_task_clean_v1_dual_camera_calibration"
     / "calibration_letterbox_v1.json"
 )
-DEFAULT_DINO_REPOSITORY = Path(
-    "/home/james/.cache/torch/hub/facebookresearch_dinov2_main"
-)
-DEFAULT_DINO_WEIGHTS = Path(
-    "/home/james/.cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
-)
+DEFAULT_DINO_REPOSITORY = Path.home() / ".cache/torch/hub/facebookresearch_dinov2_main"
+DEFAULT_DINO_WEIGHTS = Path.home() / ".cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
 DEFAULT_ROBOT_PORT = (
-    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115543-if00"
+    "/dev/serial/by-id/usb-1a86_USB_Single_Serial_XXXXXXXXXX-if00"
 )
 DEFAULT_WRIST_DEVICE = (
     "/dev/v4l/by-id/usb-XHH-260202-H_Integrated_Camera-video-index0"

@@ -1,6 +1,6 @@
 """Section 17.64: the recording look (fcpg/v21_recording_look.py). The pipe path gives the pictures the file path of the
 compression gap measurement gives, it is deterministic, and the policy's pictures follow the valid views. The cases with
-the recording encoder run only where it is installed (the lerobot environment's ffmpeg on .102)."""
+the recording encoder run only where it is installed (the lerobot environment's ffmpeg)."""
 import subprocess
 from pathlib import Path
 
@@ -9,7 +9,7 @@ import pytest
 
 from fcpg.v21_recording_look import FF_RECORD, VF, X264, RecordingLook, policy_pictures, recording_look_enabled
 
-ffmpeg = pytest.mark.skipif(not Path(FF_RECORD).exists(), reason='the recording encoder is not installed here')
+ffmpeg = pytest.mark.skipif(not Path(FF_RECORD).is_file(), reason='the recording encoder is not installed here')
 
 
 def frames(n, seed=0):

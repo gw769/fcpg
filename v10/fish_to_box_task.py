@@ -532,7 +532,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data-root",
         type=Path,
-        default=Path("/home/james/so101-data-disk/lerobot/so101"),
+        default=Path("data/lerobot/so101"),
     )
     return parser.parse_args()
 

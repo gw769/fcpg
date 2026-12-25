@@ -216,8 +216,8 @@ from scripts.visualize_so101_lewm import (
 
 
 def _template_tracking_removed(role: str, view: str) -> dict[str, Any]:
-    """The colour template tracker (VisualTargetTracker.track) is gone from the code (10/31, James 「不要的废弃代码
-    这种颜色函数删掉」): an unconfigured, not-visible descriptor stands in its place."""
+    """The colour template tracker (VisualTargetTracker.track) is gone from the code (10/31): an unconfigured,
+    not-visible descriptor stands in its place."""
     return {"role": role, "view": view, "configured": False, "visible": False, "centroid_px": None,
             "source": "template_tracking_removed", "reason": "template_tracking_removed"}
 

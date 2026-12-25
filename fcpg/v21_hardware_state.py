@@ -64,14 +64,6 @@ def verify_policy_goal_position(bus, goal, *, cancelled=lambda:False, clock=time
                 break
             except BaseException as error:
                 packet_tries+=1
-                # #region agent log
-                try:
-                    import json as _json, time as _time
-                    with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log','a') as _f:
-                        _f.write(_json.dumps({'sessionId':'55ff20','runId':'post-fix','hypothesisId':'B','location':'v21_hardware_state.py:verify_policy_goal_position','message':'goal status read failed','data':{'try':packet_tries,'error':f'{type(error).__name__}: {error}'[:180]},'timestamp':int(_time.time()*1000)})+'\n')
-                except Exception:
-                    pass
-                # #endregion
                 if 'no status packet' not in str(error).lower() or packet_tries>=5:
                     raise
         record.update(read_returned_s=float(clock()),read_returned=True,status_packet_retries=packet_tries)
@@ -1102,61 +1094,7 @@ def completed_command_hold(owner,goal,follow,q5,*,actuator_events):
         # Precise original-target arrival is recorded separately by the bridge.
         servo_follow=follow.get('schema')=='v21-position-servo-completion-follow-v1'
         hold_eligible = follow.get('hold_eligible', follow.get('goal_reached'))
-        # region agent log
-        try:
-            import json as _json, time as _time
-            _load = read_map(bus, 'Present_Load')
-            _cur = read_map(bus, 'Present_Current')
-            _goal = read_map(bus, 'Goal_Position')
-            _present = read_map(bus, 'Present_Position')
-            _p = read_map(bus, 'P_Coefficient')
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'L','location':'v21_hardware_state.py:completed_command_hold','message':'elbow pwm at hold decision','data':{'hold_eligible':hold_eligible is True,'elbow_load_raw':_load.get('elbow_flex'),'elbow_current':_cur.get('elbow_flex'),'elbow_goal_raw':_goal.get('elbow_flex'),'elbow_present_raw':_present.get('elbow_flex'),'elbow_p':_p.get('elbow_flex')},'timestamp':int(_time.time()*1000)})+'\n')
-                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'M','location':'v21_hardware_state.py:completed_command_hold','message':'wrist pwm at hold decision','data':{'flex_load_raw':_load.get('wrist_flex'),'roll_load_raw':_load.get('wrist_roll'),'flex_goal_raw':_goal.get('wrist_flex'),'flex_present_raw':_present.get('wrist_flex'),'roll_goal_raw':_goal.get('wrist_roll'),'roll_present_raw':_present.get('wrist_roll'),'flex_p':_p.get('wrist_flex'),'roll_p':_p.get('wrist_roll')},'timestamp':int(_time.time()*1000)})+'\n')
-        except Exception:
-            pass
-        # endregion
-        # region agent log
-        try:
-            import json as _json, time as _time
-            _zone = {name: read_map(bus, name) for name in (
-                'CW_Dead_Zone', 'CCW_Dead_Zone', 'Minimum_Startup_Force', 'Goal_Time', 'Goal_Velocity')}
-            _pick = lambda reg, motor: _zone[reg].get(motor)
-            with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'N','location':'v21_hardware_state.py:completed_command_hold','message':'elbow profile and dead zone','data':{'elbow':{name:_pick(name,'elbow_flex') for name in _zone},'lift':{name:_pick(name,'shoulder_lift') for name in _zone},'flex':{name:_pick(name,'wrist_flex') for name in _zone}},'timestamp':int(_time.time()*1000)})+'\n')
-        except Exception as _exc:
-            try:
-                import json as _json, time as _time
-                with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                    _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'N','location':'v21_hardware_state.py:completed_command_hold','message':'profile read failed','data':{'error':f'{type(_exc).__name__}: {_exc}'},'timestamp':int(_time.time()*1000)})+'\n')
-            except Exception:
-                pass
-        # endregion
         if hold_eligible is not True:
-            # region agent log
-            try:
-                import json as _json, time as _time
-                _cur = read_map(bus, 'Present_Current')
-                _vel = read_map(bus, 'Present_Velocity')
-                _goal = read_map(bus, 'Goal_Position')
-                _present = read_map(bus, 'Present_Position')
-                with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                    _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'I','location':'v21_hardware_state.py:completed_command_hold','message':'elbow effort before freeze','data':{'elbow_current':_cur.get('elbow_flex'),'lift_current':_cur.get('shoulder_lift'),'elbow_velocity':_vel.get('elbow_flex'),'lift_velocity':_vel.get('shoulder_lift'),'elbow_goal_raw':_goal.get('elbow_flex'),'elbow_present_raw':_present.get('elbow_flex'),'lift_goal_raw':_goal.get('shoulder_lift'),'lift_present_raw':_present.get('shoulder_lift')},'timestamp':int(_time.time()*1000)})+'\n')
-            except Exception:
-                pass
-            # endregion
-            # region agent log
-            try:
-                import json as _json, time as _time
-                _load = read_map(bus, 'Present_Load')
-                _limit = read_map(bus, 'Torque_Limit')
-                _status = read_map(bus, 'Status')
-                _p = read_map(bus, 'P_Coefficient')
-                with open('/home/james/feedback-corrected-grounding/.cursor/debug-75d952.log','a') as _f:
-                    _f.write(_json.dumps({'sessionId':'75d952','hypothesisId':'J','location':'v21_hardware_state.py:completed_command_hold','message':'elbow pwm before freeze','data':{'elbow_load_raw':_load.get('elbow_flex'),'lift_load_raw':_load.get('shoulder_lift'),'elbow_torque_limit':_limit.get('elbow_flex'),'lift_torque_limit':_limit.get('shoulder_lift'),'elbow_status':_status.get('elbow_flex'),'elbow_p':_p.get('elbow_flex'),'lift_p':_p.get('shoulder_lift')},'timestamp':int(_time.time()*1000)})+'\n')
-            except Exception:
-                pass
-            # endregion
             raise RuntimeError('normal follow did not establish quiet hold eligibility')
         count=io.settle_samples
         if servo_follow:

@@ -8,7 +8,7 @@ Eight numbers per exposure, from the wrist camera and the actual q:
 and axis come from the same outline, with orientation encoded modulo pi. The outline comes from the live object finder
 (fcpg/v21_object_finder.py: the learned finder on the exposure's own DINO tokens, or fcpg/v21_sam3_finder.py), which
 makes the token with these helpers' layout. No object / wrist miss means an unavailable (zero) token. The operator
-colour model and its encoder that lived here are gone from the code (10/31, James 「不要的废弃代码 这种颜色函数删掉」).
+colour model and its encoder that lived here are gone from the code (10/31).
 """
 from __future__ import annotations
 

@@ -191,7 +191,7 @@
       "balanced_sources": true,
       "corrector_split_enforced": false,
       "episode_manifest": {
-        "path": "/home/james/feedback-corrected-grounding/config/lewm/splits/gate_l1_camera_train_val_seed3072.json",
+        "path": "config/lewm/splits/gate_l1_camera_train_val_seed3072.json",
         "protocol": "lewm_gate_l1_camera_aware_episode_split",
         "sha256": "f3448ef472bd93975126c203556094ad65229a714d58236a53b11b281768e299",
         "training_camera_limits": {
@@ -274,16 +274,16 @@
       "rollout_steps": 1,
       "sources": [
         {
-          "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_pick/q_corrected.npy",
+          "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_pick/q_corrected.npy",
           "corrector_split": null,
           "env_name": "pick-place-v3",
           "name": "pick",
-          "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/pick_train/oracle_target.npy",
-          "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/pick_train",
+          "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/pick_train/oracle_target.npy",
+          "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/pick_train",
           "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
           "oracle_target_metadata_sha256": "1040d0f3f4ddc96126f65f9f3496a8590f388da24ab5390f78a7a96523956c56",
           "oracle_target_sha256": "7eaf51eb99812ee8b5bc25472138f7f29ec18a491f3868a4f4316e5f9bed5a6a",
-          "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_pick_actualcam_se3_clean25_300eps_224.npz",
+          "path": "data/metaworld_projection/scripted_pick_actualcam_se3_clean25_300eps_224.npz",
           "source_index": 0,
           "train_episodes": [
             "pick-place-v3:10",
@@ -502,16 +502,16 @@
           "val_windows": 3570
         },
         {
-          "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_button/q_corrected.npy",
+          "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_button/q_corrected.npy",
           "corrector_split": null,
           "env_name": "button-press-v3",
           "name": "button",
-          "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/button_train/oracle_target.npy",
-          "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/button_train",
+          "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/button_train/oracle_target.npy",
+          "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/button_train",
           "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
           "oracle_target_metadata_sha256": "d2a77a856bf9c578c12a32b505863323c61cd069adfc4868bd001e0efac1d219",
           "oracle_target_sha256": "0e32c067a70ac610dd15a354432983a62e5c780ff6684ef330f9cf401e40d294",
-          "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_button_actualcam_se3_clean25_300eps_224.npz",
+          "path": "data/metaworld_projection/scripted_button_actualcam_se3_clean25_300eps_224.npz",
           "source_index": 1,
           "train_episodes": [
             "button-press-v3:1",
@@ -730,16 +730,16 @@
           "val_windows": 3570
         },
         {
-          "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_reach/q_corrected.npy",
+          "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_reach/q_corrected.npy",
           "corrector_split": null,
           "env_name": "reach-v3",
           "name": "reach",
-          "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/reach_train/oracle_target.npy",
-          "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/reach_train",
+          "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/reach_train/oracle_target.npy",
+          "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/reach_train",
           "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
           "oracle_target_metadata_sha256": "b33eaf0a37416fd7336bb5e985c993f0fb9959e230992d8aca9010b3a73e8550",
           "oracle_target_sha256": "cd31bd56941bceb4c0e9e6046e37d8bc191b22cb7ec68f55c1c93e206159e964",
-          "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_reach_actualcam_se3_clean25_300eps_224.npz",
+          "path": "data/metaworld_projection/scripted_reach_actualcam_se3_clean25_300eps_224.npz",
           "source_index": 2,
           "train_episodes": [
             "reach-v3:1",
@@ -958,16 +958,16 @@
           "val_windows": 3570
         },
         {
-          "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_push/q_corrected.npy",
+          "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_push/q_corrected.npy",
           "corrector_split": null,
           "env_name": "push-v3",
           "name": "push",
-          "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/push_train/oracle_target.npy",
-          "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/push_train",
+          "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/push_train/oracle_target.npy",
+          "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/push_train",
           "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
           "oracle_target_metadata_sha256": "724ded6f53d5f8b2980a8215b858cf6965a35d09058719b9074aaddd2a5fe15a",
           "oracle_target_sha256": "a934ebec1fde34e1fd7c8f5eeb80ac13212afe2375474633beec81f847ccd271",
-          "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_push_actualcam_se3_clean25_300eps_224.npz",
+          "path": "data/metaworld_projection/scripted_push_actualcam_se3_clean25_300eps_224.npz",
           "source_index": 3,
           "train_episodes": [
             "push-v3:1",
@@ -1189,7 +1189,7 @@
       "split_seed": 3072,
       "split_seed_stride": 0,
       "target_contract": {
-        "encoder_checkpoint": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1/oracle_target_encoder.pt",
+        "encoder_checkpoint": "data/oracle_target/lewm_gate_l1/oracle_target_encoder.pt",
         "encoder_checkpoint_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
         "encoder_spec": {
           "checkpoint_type": "fcpg_frozen_oracle_target_v1",
@@ -1301,7 +1301,7 @@
         "balanced_sources": true,
         "corrector_split_enforced": false,
         "episode_manifest": {
-          "path": "/home/james/feedback-corrected-grounding/config/lewm/splits/gate_l1_camera_train_val_seed3072.json",
+          "path": "config/lewm/splits/gate_l1_camera_train_val_seed3072.json",
           "protocol": "lewm_gate_l1_camera_aware_episode_split",
           "sha256": "f3448ef472bd93975126c203556094ad65229a714d58236a53b11b281768e299",
           "training_camera_limits": {
@@ -1384,16 +1384,16 @@
         "rollout_steps": 1,
         "sources": [
           {
-            "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_pick/q_corrected.npy",
+            "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_pick/q_corrected.npy",
             "corrector_split": null,
             "env_name": "pick-place-v3",
             "name": "pick",
-            "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/pick_train/oracle_target.npy",
-            "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/pick_train",
+            "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/pick_train/oracle_target.npy",
+            "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/pick_train",
             "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
             "oracle_target_metadata_sha256": "1040d0f3f4ddc96126f65f9f3496a8590f388da24ab5390f78a7a96523956c56",
             "oracle_target_sha256": "7eaf51eb99812ee8b5bc25472138f7f29ec18a491f3868a4f4316e5f9bed5a6a",
-            "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_pick_actualcam_se3_clean25_300eps_224.npz",
+            "path": "data/metaworld_projection/scripted_pick_actualcam_se3_clean25_300eps_224.npz",
             "source_index": 0,
             "train_episodes": [
               "pick-place-v3:10",
@@ -1612,16 +1612,16 @@
             "val_windows": 3570
           },
           {
-            "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_button/q_corrected.npy",
+            "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_button/q_corrected.npy",
             "corrector_split": null,
             "env_name": "button-press-v3",
             "name": "button",
-            "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/button_train/oracle_target.npy",
-            "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/button_train",
+            "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/button_train/oracle_target.npy",
+            "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/button_train",
             "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
             "oracle_target_metadata_sha256": "d2a77a856bf9c578c12a32b505863323c61cd069adfc4868bd001e0efac1d219",
             "oracle_target_sha256": "0e32c067a70ac610dd15a354432983a62e5c780ff6684ef330f9cf401e40d294",
-            "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_button_actualcam_se3_clean25_300eps_224.npz",
+            "path": "data/metaworld_projection/scripted_button_actualcam_se3_clean25_300eps_224.npz",
             "source_index": 1,
             "train_episodes": [
               "button-press-v3:1",
@@ -1840,16 +1840,16 @@
             "val_windows": 3570
           },
           {
-            "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_reach/q_corrected.npy",
+            "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_reach/q_corrected.npy",
             "corrector_split": null,
             "env_name": "reach-v3",
             "name": "reach",
-            "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/reach_train/oracle_target.npy",
-            "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/reach_train",
+            "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/reach_train/oracle_target.npy",
+            "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/reach_train",
             "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
             "oracle_target_metadata_sha256": "b33eaf0a37416fd7336bb5e985c993f0fb9959e230992d8aca9010b3a73e8550",
             "oracle_target_sha256": "cd31bd56941bceb4c0e9e6046e37d8bc191b22cb7ec68f55c1c93e206159e964",
-            "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_reach_actualcam_se3_clean25_300eps_224.npz",
+            "path": "data/metaworld_projection/scripted_reach_actualcam_se3_clean25_300eps_224.npz",
             "source_index": 2,
             "train_episodes": [
               "reach-v3:1",
@@ -2068,16 +2068,16 @@
             "val_windows": 3570
           },
           {
-            "correction_cache": "/home/james/feedback-corrected-grounding/data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_push/q_corrected.npy",
+            "correction_cache": "data/grounding_cache/lewm_stage1/shared_4task_seed0_sig0_push/q_corrected.npy",
             "corrector_split": null,
             "env_name": "push-v3",
             "name": "push",
-            "oracle_target_array": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/push_train/oracle_target.npy",
-            "oracle_target_cache": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1_sealed/push_train",
+            "oracle_target_array": "data/oracle_target/lewm_gate_l1_sealed/push_train/oracle_target.npy",
+            "oracle_target_cache": "data/oracle_target/lewm_gate_l1_sealed/push_train",
             "oracle_target_encoder_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
             "oracle_target_metadata_sha256": "724ded6f53d5f8b2980a8215b858cf6965a35d09058719b9074aaddd2a5fe15a",
             "oracle_target_sha256": "a934ebec1fde34e1fd7c8f5eeb80ac13212afe2375474633beec81f847ccd271",
-            "path": "/home/james/feedback-corrected-grounding/data/metaworld_projection/scripted_push_actualcam_se3_clean25_300eps_224.npz",
+            "path": "data/metaworld_projection/scripted_push_actualcam_se3_clean25_300eps_224.npz",
             "source_index": 3,
             "train_episodes": [
               "push-v3:1",
@@ -2299,7 +2299,7 @@
         "split_seed": 3072,
         "split_seed_stride": 0,
         "target_contract": {
-          "encoder_checkpoint": "/home/james/feedback-corrected-grounding/data/oracle_target/lewm_gate_l1/oracle_target_encoder.pt",
+          "encoder_checkpoint": "data/oracle_target/lewm_gate_l1/oracle_target_encoder.pt",
           "encoder_checkpoint_sha256": "7c8ce2120a592403c5908cb68733b7e8ee5ded79b9292d68ff78907c6ab91c31",
           "encoder_spec": {
             "checkpoint_type": "fcpg_frozen_oracle_target_v1",

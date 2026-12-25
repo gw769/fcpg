@@ -1,4 +1,4 @@
-"""Section 17.120 (James 10/27 「搞好阿 重新训练也可以。 狠狠惩罚这种」): the Actor trainer's carry-lift penalty and box-background
+"""Section 17.120: the Actor trainer's carry-lift penalty and box-background
 paste (scripts/train_v21_fcpg_actor.py): which fish rows hold the fish, the jaws' height gradient, the pasted patches and
 the penalty on a carry below the demonstrator's. No data, no GPU."""
 import numpy as np

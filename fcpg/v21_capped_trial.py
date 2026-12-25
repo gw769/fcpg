@@ -3,7 +3,7 @@
 Trial JSON stores experiment identity and operator scores. Completing motion
 never sets task_success_verified. A block whose alignment-CEM record reports
 released_over_box (fcpg/v21_alignment_cem.py) ends the trial with that outcome
-(James 10/16: home once the task is done); it is the planner's report, the
+(home once the task is done); it is the planner's report, the
 operator still scores the trial.
 """
 from copy import deepcopy
@@ -263,14 +263,6 @@ class CappedTrial:
                     and len(actual.get('commands_position') or [])==5
                     and actual.get('policy_commands_returned')==5)
                 packet_latch='no status packet' in stop_err.lower()
-                # #region agent log
-                try:
-                    import json as _json, time as _time
-                    with open('/home/james/feedback-corrected-grounding/.cursor/debug-55ff20.log','a') as _f:
-                        _f.write(_json.dumps({'sessionId':'55ff20','runId':'post-fix','hypothesisId':'C','location':'v21_capped_trial.py:_run','message':'chunk contract','data':{'block':block,'chunk_done':chunk_done,'packet_latch':packet_latch,'error':str(result.get('error') or '')[:160],'stop_error':stop_err[:160]},'timestamp':int(_time.time()*1000)})+'\n')
-                except Exception:
-                    pass
-                # #endregion
                 if (result.get('error') or (stop_err and not (packet_latch and chunk_done)) or not actual.get('completed')
                         or actual.get('action_source') not in ADMITTED_SOURCES
                         or len(actual.get('commands_position') or [])!=5

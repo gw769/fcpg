@@ -1,4 +1,4 @@
-"""17.167 (11/01; James 「改好阿，可以空著阿大哥，動態的」): the robot service's picture memory for a picture-memory LeWM
+"""17.167 (11/01): the robot service's picture memory for a picture-memory LeWM
 (17.166). A runtime's state (fcpg/v21_core.py ActualState.pictures, load_runtime sets core.live_pictures) starts every
 task with N empty slots per camera and takes in each new exposure the three-picture memory takes, the oldest leaving
 once N are held; predict and complete read it; the planner gives all its candidates one memory, read once, with the
@@ -193,7 +193,7 @@ def test_the_runtimes_loader_rebuilds_the_lewm_and_keeps_pictures(tmp_path):
 
 
 def test_a_picture_memory_lewm_never_runs_on_the_wrist_camera_alone(tmp_path):
-    """James 「雙視角雙視角」: a package whose model keeps the wrist camera only is refused for a picture-memory LeWM."""
+    """A package whose model keeps the wrist camera only is refused for a picture-memory LeWM."""
     from fcpg.v21_runtime import load_runtime
     package(tmp_path, wrist_only=True)
     with pytest.raises(ValueError, match='both cameras'):
