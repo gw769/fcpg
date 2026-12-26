@@ -3,7 +3,9 @@ the jaws 132 mm up and fell into the box; the kept whole fish stayed where it ha
 box measured 100-108 mm against the kept 72 and were not taken, and the arm searched the empty table to the end). A hold
 found empty more than DROPPED_ABOVE_MM above the table forgets the kept fish, and the next outline sets it again; open
 jaws holding nothing with the fish an outline showed after the last grasp inside the box solid's footprint end the
-trial (released_over_box by column_fish_in_box)."""
+trial (released_over_box by column_fish_in_box). So does the wrist camera when it sees the object there (by
+wrist_fish_in_box): the external camera does not see into a container with high walls. And lost over the box while both
+cameras are covered it counts as let go there."""
 import numpy as np
 import pytest
 
@@ -47,3 +49,28 @@ def test_the_fish_in_the_box_after_a_grasp():
     a.service.show(outline(cog=(112., 112.), length=20.))                    # back on the table, 211 mm away
     a._fish_axis()
     assert a._fish_in_box() < 0.
+
+
+def test_the_wrist_camera_sees_it_in_the_box_after_a_grasp():
+    a = adapter()
+    a.planner.box_solid = BoxSolid(centre=(.2, .1), turn=0., length=.10, width=.10, height=.07, overlap=1., cells=9)
+    there = dict(plane_law=dict(target_source='wrist_camera', target_xy_mm=[210., 100.]))
+    assert a._fish_in_box_by_wrist(there) is None                            # no grasp yet
+    a.grasp_s = float(a.clock())
+    assert a._fish_in_box_by_wrist(there) == pytest.approx(40.)
+    assert a._fish_in_box_by_wrist(dict(plane_law=dict(target_source='wrist_camera', target_xy_mm=[260., 100.]))) < 0.
+    # aimed by the external camera, or at nothing on the table: nothing to say
+    assert a._fish_in_box_by_wrist(dict(plane_law=dict(target_source='column_fish', target_xy_mm=[210., 100.]))) is None
+    assert a._fish_in_box_by_wrist(dict(plane_law=None)) is None
+
+
+@pytest.mark.parametrize("pictures, over_box, lost", (((False, False), True, True), ((False, False), False, False),
+                                                      ((False, False), None, False), ((False, True), True, False),
+                                                      ((True, False), True, False)))
+def test_lost_over_the_box_while_no_camera_sees_counts_as_let_go(pictures, over_box, lost):
+    from types import SimpleNamespace as N
+
+    import torch
+    a = adapter()
+    a.service.owner = N(last_endpoint=N(observation=N(measurement_available=torch.tensor([pictures]))))
+    assert a._lost_into_the_box(over_box) is lost

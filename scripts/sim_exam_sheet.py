@@ -2,7 +2,7 @@
 the system gets them (the noise category's corruption on the column picture).
 
   MUJOCO_GL=egl python scripts/sim_exam_sheet.py OUT.png [--index 0] [--category plain --count 4]
-(--category: that category's items index..index+count-1 instead of one item per category)
+(--category: COUNT items of that category from INDEX on, instead of one item per category)
 """
 import argparse
 import sys
@@ -17,6 +17,19 @@ from sim.env import SimEnv  # noqa: E402
 from sim.noise import apply  # noqa: E402
 
 
+def items(category, index, count):
+    """COUNT items from INDEX on, without those that do not exist: some scenes cannot be exchanged left and right."""
+    while count:
+        try:
+            item = exam.item(category, index)
+        except RuntimeError as why:
+            print(f"{category} {index} left out: {why}")
+        else:
+            yield index, item
+            count -= 1
+        index += 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -25,10 +38,8 @@ def main():
     ap.add_argument("--count", type=int, default=4)
     args = ap.parse_args()
     tiles = []
-    jobs = ([(c, args.index) for c in exam.CATEGORIES] if args.category is None else
-            [(args.category, args.index + k) for k in range(args.count)])
-    for c, index in jobs:
-        it = exam.item(c, index)
+    groups = [(c, 1) for c in exam.CATEGORIES] if args.category is None else [(args.category, args.count)]
+    for c, index, it in ((c, *found) for c, count in groups for found in items(c, args.index, count)):
         env = SimEnv(it["scene"])
         env.reset(it["run"]["start"] if it["run"]["start"] is not None else tasks.HOME, settle_s=0.3)
         wrist, column = env.render("wrist"), env.render("column")

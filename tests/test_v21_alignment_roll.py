@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fcpg.v21_alignment_cem import (ARM, ARM_JOINT_NAMES, COLUMN_SCHEMA, MAX_ROLL_OFFSET, ROLL,
+from fcpg.v21_alignment_cem import (ARM, ARM_JOINT_NAMES, COLUMN_SCHEMA, MAX_ROLL_OFFSET, ROLL, WAY_UNKNOWN_PLANS,
                                     AlignmentCEM, AlignmentCEMAdapter, ColumnCamera, GeometricResponse, WristResponse,
                                     _camera_can_fast_fk, _camera_jaw_pitch_and_jac_fd_mm, across_deg, arc_from_across,
                                     fish_on_table, load_column_camera)
@@ -218,6 +218,20 @@ def test_no_fish_axis_leaves_the_roll_and_says_why():
     selected, record = plan(cem(align_roll=True), None)
     assert record['roll'] == dict(reason='no_fish_axis') and np.array_equal(selected[:, ROLL], proposal()[:, ROLL])
     assert ARM == 5
+
+
+def test_a_fish_of_which_no_camera_shows_the_way_is_taken_in_the_end():
+    planner = cem(align_roll=True)
+
+    def close(axis):
+        return planner.plan(Q, proposal(10.), token(), follows_commands(Q), lambda c: True, commit=True, fish_axis=axis)[1]
+    for _ in range(WAY_UNKNOWN_PLANS):
+        record = close(None)
+        assert record['close_gate']['reason'] == 'no_fish_axis' and record['close_deferred']
+    record = close(None)                                                           # as if it lay across the jaws
+    assert record['close_gate']['axis_source'] == 'unknown' and record['close_gate']['aimed'] and not record['close_deferred']
+    assert close(fish(15.))['close_deferred'] and planner.way_unknown == 0         # shown again: the way it lies counts
+    assert close(None)['close_deferred']
 
 
 class Service:
@@ -571,6 +585,31 @@ def test_unified_axis_wrist_first_and_gate_matches_roll_law():
     assert rec_none['close_gate']['aimed'] is False and rec_none['close_gate']['angle_deg'] is None
     assert rec_none['close_gate']['axis_source'] == 'none' and rec_none['close_deferred'] is True
     assert np.allclose(sel_none[:, 5], Q[5])
+
+
+def test_the_way_the_wrist_camera_last_saw_it_lie_is_kept_until_a_grasp():
+    from types import SimpleNamespace
+    cam = camera()
+    jaw = cam.jaw(Q[None])[0]
+
+    class MockProj:
+        def cast(self, q, pixel, plane_z):
+            return np.array([jaw[0] + (pixel[0] - 112.) * .0005, jaw[1] + (pixel[1] - 112.) * .0005, float(plane_z)], np.float64)
+    adapter = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
+    adapter.planner, adapter.column_camera, adapter.clock = cem(align_roll=True), cam, iter(range(100)).__next__
+    adapter.service, adapter.fish_axis, adapter.task_geometry = Service(), None, dict(TEST_TASK_GEOM)
+    adapter.wrist_camera, adapter.wrist_axis, adapter.grasp_s = MockProj(), None, None
+    finder = SimpleNamespace(last_record=dict(cog_px=[112., 112.], theta_image=np.pi / 2., length_px=140., width_px=40.,
+                                              presence=0.99, cells=300, available=True))
+    adapter.service.owner = SimpleNamespace(object_relative=finder)
+    adapter.service.show(dict(visible=False))
+    seen, _ = adapter._resolve_fish_axis(Q)
+    finder.last_record = None                                                      # the lens is covered
+    kept, note = adapter._resolve_fish_axis(Q)
+    assert seen['source'] == 'wrist' and kept['source'] == note['axis_source'] == 'wrist_kept'
+    assert np.allclose(kept['direction'], seen['direction'])
+    adapter.grasp_s = float(adapter.clock())                                       # it may lie another way since
+    assert adapter._resolve_fish_axis(Q)[0] is None
 
 
 def test_aimed_open_high_targets_closing_band_without_close_request():

@@ -14,8 +14,8 @@ across the fish at its height, over the box's middle 6 cm above its rim). Then t
   plain       none.
   camera      the column camera moved around the point it aims at on the table (azimuth 5-20 degrees either way,
               elevation -8..+8), nearer or further (0.85-1.15), turned about its axis (-5..+5), field of view -6..+6
-              degrees; the system keeps the robot's calibration. Only the column camera (LIBERO-plus moves only its
-              agent-view camera); the box and the fish stay whole in the picture.
+              degrees; nothing tells the system. Only the column camera (LIBERO-plus moves only its agent-view
+              camera); the box and the fish stay whole in the picture.
   robot_init  the arm starts away from HOME: pan 5-20, lift 4-12, elbow 4-12, wrist flex 5-15, wrist roll 5-25 units,
               each either way (the fingertips 3 cm or more over the table).
   language    the instruction in other words (TASKS_PARAPHRASED; every word in the Actor package's vocabulary, as the
@@ -27,13 +27,20 @@ across the fish at its height, over the box's middle 6 cm above its rim). Then t
   noise       the column picture through one of LIBERO-plus's 50 corruptions (sim/noise.py: five kinds, ten levels).
   layout      1-4 other objects on the table besides the tube (not red; sim/objects.random_object).
 
-Three more groups are ours:
+Six more groups are ours:
 
   color       the fish, the box and the tube each in one random colour: any hue and saturation, dark to bright. The
               instruction then names no colour.
   random      background and color together, and the tube at any place and angle: with the box and the fish laid anew as
               in every item, nothing stands or looks as in the demonstrations.
   random_camera  random with the column camera moved as in camera.
+  new_things  random with another thing to pick up and another container in place of the fish and the box: each of a
+              random kind, size and colour (sim/objects.py), other ones in every item. The system first sees two
+              scripted demonstrations with them on the robot's table (sim/demonstrations.py), as it did with the
+              fish and the box, and nothing is trained. They keep their colours, as they are the things it was shown;
+              all else is random.
+  new_things_camera  new_things with the column camera moved as in camera.
+  new_things_color  new_things with the thing and the container each in another random colour than in the demonstrations.
 """
 from __future__ import annotations
 
@@ -50,7 +57,18 @@ from .textures import TEX_DIR
 
 EXAM_SEED = 20261107
 CATEGORIES = ("plain", "camera", "robot_init", "language", "light", "background", "noise", "layout", "color", "random",
-              "random_camera")                    # an item's seed holds its group's place in this list: add at the end
+              "random_camera", "new_things", "new_things_camera", "new_things_color", "random_mirrored",
+              "new_things_mirrored", "random_anywhere", "new_things_anywhere")
+#             an item's seed holds its group's place in this list: add new groups at the end
+NEW_THINGS = ("new_things", "new_things_camera", "new_things_color", "new_things_mirrored", "new_things_anywhere")
+AS_SHOWN = tuple(c for c in NEW_THINGS if c != "new_things_color")   # the thing and the container as in the demonstrations
+# From where our robot's camera stands, a container on the arm's right is never whole in the picture: in every group above
+# it is on the left. MIRRORED: the same items with left and right exchanged, the camera too. ANYWHERE: the camera anywhere
+# left, right and in front of the arm, the container and the thing wherever it sees them.
+MIRRORED = dict(random_mirrored="random", new_things_mirrored="new_things")
+ANYWHERE = ("random_anywhere", "new_things_anywhere")
+THING_KINDS = tuple(k for k in objects.OBJECT_KINDS if k != "tube")    # it could not be told from the tube lying about
+THING_WORDS = dict(hexagon="block", cone="object", lshape="block", tshape="block", mug="cup", disk="puck")
 FISH_REGION = dict(x=(0.12, 0.36), y=(-0.24, 0.28), r=(0.15, 0.36))
 BOX_REGION = dict(x=(0.06, 0.33), y=(-0.30, 0.33), r=(0.17, 0.33), turn_deg=15.0)
 TASK = "Pick up the red fish toy and place it in the cardboard box"           # the robot service's (sim/driver.py)
@@ -75,29 +93,66 @@ BASE_HALF = (0.055, 0.045)                        # the base's mounting block (s
 _HOME_TIP = None
 
 
-def _footprint(placement):
-    """Points along the fish's axis on the table (its head at +x of its own frame)."""
+def new_things(index):
+    """The thing and the container of the new_things groups' item: 13 kinds and 6 kinds in turn, so that every pair of
+    kinds comes once in 78 items; sizes and colours at random, the container wide enough for the thing."""
+    rng = np.random.default_rng([EXAM_SEED, 1000, int(index)])
+    thing = objects.random_object(rng, kind=THING_KINDS[int(index) % len(THING_KINDS)])
+    kind = objects.CONTAINER_KINDS[int(index) % len(objects.CONTAINER_KINDS)]
+    return thing, objects.random_container(rng, need=thing["half_extent"], avoid_color=thing["color"], kind=kind)
+
+
+def invisible(scene):
+    """The scene with the thing to pick up still in its place, but drawn for no camera: a control, no trial may succeed."""
+    def unseen(spec):
+        return dict(spec, geoms=[dict(g, rgba=[*g["rgba"][:3], 0.0]) for g in spec["geoms"]])
+    return dict(scene, things=[dict(t, spec=unseen(t["spec"])) if t["role"] == "target" else t for t in scene["things"]])
+
+
+def _rectangle(thing):
+    """The rectangle a thing of sim/objects.py covers on the table, in its own frame: nine points of it."""
+    low, high = [], []
+    for g in thing["geoms"]:
+        if g["type"] == "mesh":
+            v = np.array(next(m for m in thing["meshes"] if m["name"] == g["mesh"])["vertex"])[:, :2]
+            low, high = low + [v.min(0)], high + [v.max(0)]
+            continue
+        r = g["size"][0]
+        half = (g["size"][:2] if g["type"] in ("box", "ellipsoid") else
+                (r, g["size"][1] if g["euler"][0] else r))                                            # euler: lying along y
+        low, high = low + [np.subtract(g["pos"][:2], half)], high + [np.add(g["pos"][:2], half)]
+    (x0, y0), (x1, y1) = np.min(low, axis=0), np.max(high, axis=0)
+    return np.array([(x, y) for x in np.linspace(x0, x1, 3) for y in np.linspace(y0, y1, 3)])
+
+
+def _footprint(placement, thing=None):
+    """Points along the fish's axis on the table (its head at +x of its own frame); all over another thing."""
     c, s = math.cos(placement["yaw"]), math.sin(placement["yaw"])
+    if thing is not None:
+        return _rectangle(thing) @ np.array([[c, s], [-s, c]]) + (placement["x"], placement["y"])
     t = np.linspace(-FISH_HALF_LENGTH, FISH_HALF_LENGTH, 7)
     return np.stack((placement["x"] + c * t, placement["y"] + s * t), axis=1)
 
 
-def _box_half():
-    spec = objects.paper_box()
+def _box_half(container=None):
+    """Outer half sizes and height of the box, or of another container."""
+    spec = container or objects.paper_box()
+    if spec["kind"] in ("bowl", "plate"):
+        return spec["half_extent"], spec["half_extent"], spec["height"]
     return spec["inner"][0] + 0.004, spec["inner"][1] + 0.004, spec["height"]
 
 
-def _in_box(box, points, margin):
+def _in_box(box, points, margin, container=None):
     """Which points [n, 2] lie within the box's outer walls widened by margin."""
-    hx, hy, _ = _box_half()
+    hx, hy, _ = _box_half(container)
     c, s = math.cos(box["yaw"]), math.sin(box["yaw"])
     d = np.asarray(points, float) - (box["x"], box["y"])
     lx, ly = d @ (c, s), d @ (-s, c)
     return (np.abs(lx) < hx + margin) & (np.abs(ly) < hy + margin)
 
 
-def _box_corners(box):
-    hx, hy, h = _box_half()
+def _box_corners(box, container=None):
+    hx, hy, h = _box_half(container)
     c, s = math.cos(box["yaw"]), math.sin(box["yaw"])
     pts = []
     for sx in (-1, 1):
@@ -150,31 +205,33 @@ def _sample(rng, region, turn):
             return dict(x=x, y=y, yaw=turn(rng))
 
 
-def _geometric_layout(rng, column, tube=tasks.TUBE_POS):
-    """A box and a fish that pass the checks needing no simulation. tube: where the tube lies; None: it comes later."""
+def _geometric_layout(rng, column, tube=tasks.TUBE_POS, thing=None, container=None):
+    """A box and a fish (or another container and thing) that pass the checks needing no simulation. tube: where the
+    tube lies; None: it comes later."""
+    top = FISH_TOP if thing is None else thing["height"]
     base_pts = [(sx * (BASE_HALF[0] + 0.03), sy * (BASE_HALF[1] + 0.03)) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
     tube_pts = np.empty((0, 2)) if tube is None else (
         [(tube[0] + 0.05 * math.cos(a), tube[1] + 0.05 * math.sin(a))
          for a in np.linspace(0, 2 * math.pi, 8, endpoint=False)] + [tube])
     for _ in range(20000):
         box = _sample(rng, BOX_REGION, lambda r: math.radians(r.uniform(-BOX_REGION["turn_deg"], BOX_REGION["turn_deg"])))
-        if (_in_box(box, base_pts, 0.0).any() or _in_box(box, tube_pts, 0.02).any()
-                or _in_box(box, [_home_tip()], 0.05).any()):
+        if (_in_box(box, base_pts, 0.0, container).any() or _in_box(box, tube_pts, 0.02, container).any()
+                or _in_box(box, [_home_tip()], 0.05, container).any()):
             continue
-        if not _in_picture(column, _box_corners(box)):
+        if not _in_picture(column, _box_corners(box, container)):
             continue
         fish = _sample(rng, FISH_REGION, lambda r: float(r.uniform(-math.pi, math.pi)))
-        pts = _footprint(fish)
-        if (_in_box(box, pts, 0.03).any() or (tube is not None and not _clear_of(pts, tube, 0.07))
+        pts = _footprint(fish, thing)
+        if (_in_box(box, pts, 0.03, container).any() or (tube is not None and not _clear_of(pts, tube, 0.07))
                 or not _clear_of(pts, _home_tip(), 0.07) or (np.abs(pts) < np.add(BASE_HALF, 0.03)).all(1).any()):
             continue
-        if not _in_picture(column, [(px, py, z) for px, py in pts for z in (TABLE_Z, TABLE_Z + FISH_TOP)]):
+        if not _in_picture(column, [(px, py, z) for px, py in pts for z in (TABLE_Z, TABLE_Z + top)]):
             continue
         return box, fish
     raise RuntimeError("no layout")
 
 
-def _checked(scene, box, fish):
+def _checked(scene, box, fish, thing=None, container=None):
     """The checks needing the simulation: the arm reaches both (inverse kinematics), and at HOME the column picture
     shows at least 90% of the box and 80% of the fish (the arm hides the rest). -> (ok, notes)."""
     import mujoco
@@ -193,9 +250,12 @@ def _checked(scene, box, fish):
             return False, dict(home_touches_box=True)
         ik = IK(m, env.qadr, env.dadr, env.ranges, env.site)
         q0 = env.to_radians(tasks.HOME)[:5]
-        grasp = solve_down(ik, np.array([fish["x"], fish["y"], TABLE_Z + 0.012]), fish["yaw"] + math.pi / 2, q0,
+        low, across = 0.012, math.pi / 2
+        if thing is not None:
+            low, across = max(low, 0.5 * thing["height"]), thing["grasp_axis"]
+        grasp = solve_down(ik, np.array([fish["x"], fish["y"], TABLE_Z + low]), fish["yaw"] + across, q0,
                            tilts=TILTS, flip=True)
-        over = solve_down(ik, np.array([box["x"], box["y"], TABLE_Z + _box_half()[2] + 0.06]),
+        over = solve_down(ik, np.array([box["x"], box["y"], TABLE_Z + _box_half(container)[2] + 0.06]),
                           math.atan2(box["y"], box["x"]) + math.pi / 2, q0, tilts=TILTS, flip=True)
         notes = dict(grasp_error_mm=grasp[1] * 1000, over_box_error_mm=over[1] * 1000)
         if grasp[1] > 0.006 or over[1] > 0.006:
@@ -244,6 +304,50 @@ def moved_column(rng, base, must_see):
             return column, dict(azimuth_deg=math.degrees(d_az), elevation_deg=math.degrees(d_el), distance=scale,
                                 roll_deg=math.degrees(roll), fovy=fovy)
     return None, None
+
+
+def mirrored_column(column):
+    """The column camera on the other side of the arm: its picture is the mirror image."""
+    (ax, ay, az, bx, by, bz), (px, py, pz) = column["xyaxes"], column["pos"]
+    return dict(column, pos=[px, -py, pz], xyaxes=[-ax, ay, -az, bx, -by, bz])
+
+
+def anywhere_column(rng, base):
+    """A column camera anywhere left, right and in front of the arm, looking at the table before it."""
+    pos = np.asarray(base["pos"], float)
+    axis = -np.cross(base["xyaxes"][:3], base["xyaxes"][3:])
+    far = (pos[2] - TABLE_Z) / -axis[2]                        # from our robot's camera to the table along its axis
+    while True:
+        az, el = math.radians(rng.uniform(-65, 65)), math.radians(rng.uniform(20, 52))
+        aim = np.array([rng.uniform(0.02, 0.18), rng.uniform(-0.09, 0.09), TABLE_Z])
+        scale, roll = float(rng.uniform(0.85, 1.2)), math.radians(rng.uniform(-6, 6))
+        new = aim + scale * far * np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+        xy = np.array([float(t) for t in look_at_xyaxes(new, aim, (0, 0, 1)).split()])
+        right, up = xy[:3], xy[3:]
+        right, up = math.cos(roll) * right + math.sin(roll) * up, -math.sin(roll) * right + math.cos(roll) * up
+        column = dict(pos=new.tolist(), xyaxes=[*right.tolist(), *up.tolist()],
+                      fovy=float(base["fovy"] + rng.uniform(-6, 6)))
+        if _in_picture(column, [(0.0, 0.0, 0.0)]):
+            return column, dict(azimuth_from_front_deg=math.degrees(az), elevation_deg=math.degrees(el), distance=scale,
+                                roll_deg=math.degrees(roll), fovy=column["fovy"])
+
+
+def mirrored(it, check):
+    """The item with left and right exchanged: thing, container, tube, lights and the column camera."""
+    scene, flip = it["scene"], lambda v: [v[0], -v[1], v[2]]
+    light = scene["light"]
+    lights = dict(light, main=dict(light["main"], pos=flip(light["main"]["pos"]), dir=flip(light["main"]["dir"])),
+                  extra=[dict(e, pos=flip(e["pos"]), dir=flip(e["dir"])) for e in light.get("extra", [])])
+    scene = dict(scene, light=lights, column=mirrored_column(scene["column"]),
+                 things=[dict(t, pos=flip(t["pos"]), yaw=-t["yaw"]) for t in scene["things"]])
+    fish, box = (dict(p, y=-p["y"], yaw=-p["yaw"]) for p in (it["placement"], it["box"]))
+    notes = {}
+    if check:
+        specs = {t["role"]: t["spec"] for t in scene["things"]} if it["category"] in NEW_THINGS else {}
+        ok, notes = _checked(scene, box, fish, specs.get("target"), specs.get("container"))
+        if not ok:
+            raise RuntimeError(f"out of reach on the other side: {notes}")
+    return dict(it, scene=scene, placement=fish, box=box, checks=dict(it["checks"], mirrored=notes))
 
 
 def start_pose(rng):
@@ -301,12 +405,12 @@ def backdrop(rng):
             dict(texture=wall, rgb=[0.6, 0.6, 0.6], floor_rgb=floor), dict(table=table, wall=wall, floor=floor))
 
 
-def placed_tube(rng, fish, box):
+def placed_tube(rng, fish, box, thing=None, container=None):
     """The tube anywhere on the table, any heading, clear of the fish, the box, the base and the jaws at HOME."""
     for _ in range(5000):
         x, y = float(rng.uniform(0.10, 0.42)), float(rng.uniform(-0.30, 0.32))
-        if (math.hypot(x, y) >= 0.15 and not _in_box(box, [(x, y)], 0.07).any()
-                and _clear_of(_footprint(fish), (x, y), 0.07) and _clear_of([(x, y)], _home_tip(), 0.10)):
+        if (math.hypot(x, y) >= 0.15 and not _in_box(box, [(x, y)], 0.07, container).any()
+                and _clear_of(_footprint(fish, thing), (x, y), 0.07) and _clear_of([(x, y)], _home_tip(), 0.10)):
             return dict(name="tube", role="distractor", spec=objects.blue_tube(), pos=[x, y, TABLE_Z + 0.001],
                         yaw=float(rng.uniform(-math.pi, math.pi)), free=True, density=600)
     return None
@@ -340,20 +444,43 @@ def distractors(rng, fish, box, n):
     return things
 
 
+def demonstration_scene(index, attempt):
+    """The attempt-th scene for the demonstrations of a new_things item: laid as a plain item, with its thing and
+    container in their own colours. The exam's scenes never come here."""
+    rng = np.random.default_rng([EXAM_SEED, 1001, int(index), int(attempt)])
+    thing, container = new_things(index)
+    column = column_from_calibration()
+    for _ in range(50):
+        box, fish = _geometric_layout(rng, column, thing=thing, container=container)
+        scene = tasks.fish_scene(fish, box=box, column=column, thing=thing, container=container)
+        if _checked(scene, box, fish, thing, container)[0]:
+            return scene
+    raise RuntimeError(f"no demonstration scene for item {index}")
+
+
 def item(category, index, check=True):
     """-> dict(category, index, scene, run=dict(task, start, noise, seed), placement, box, perturbation, checks).
     check=False skips the simulation's checks (reach, what the arm hides): for quick listings only."""
     if category not in CATEGORIES:
         raise ValueError(category)
+    if category in MIRRORED:
+        return dict(mirrored(item(MIRRORED[category], index, check), check), category=category)
     rng = np.random.default_rng([EXAM_SEED, CATEGORIES.index(category), int(index)])
     calibrated = column_from_calibration()
-    everything = category in ("random", "random_camera")
+    everything = category in ("random", "random_camera", "random_anywhere", *NEW_THINGS)
+    thing, container = new_things(index) if category in NEW_THINGS else (None, None)
     for attempt in range(50):
-        box, fish = _geometric_layout(rng, calibrated, None if everything else tasks.TUBE_POS)
+        column, perturbation = (anywhere_column(rng, calibrated) if category in ANYWHERE else (calibrated, {}))
+        try:
+            box, fish = _geometric_layout(rng, column, None if everything else tasks.TUBE_POS, thing, container)
+        except RuntimeError:                                  # this camera sees no place for both
+            if category in ANYWHERE:
+                continue
+            raise
         run = dict(task=TASK, start=None, noise=None, seed=int(index) + 1)
-        perturbation, kw = {}, dict(column=calibrated, box=box)
-        if category in ("camera", "random_camera"):
-            must_see = list(_box_corners(box)) + [(px, py, TABLE_Z) for px, py in _footprint(fish)]
+        kw = dict(column=column, box=box, thing=thing, container=container)
+        if category in ("camera", "random_camera", "new_things_camera"):
+            must_see = list(_box_corners(box, container)) + [(px, py, TABLE_Z) for px, py in _footprint(fish, thing)]
             column, perturbation = moved_column(rng, calibrated, must_see)
             if column is None:
                 continue
@@ -376,7 +503,7 @@ def item(category, index, check=True):
             kw["extra_things"] = distractors(rng, fish, box, int(rng.integers(1, 5)))
             perturbation = dict(distractors=[t["spec"]["words"] for t in kw["extra_things"]])
         if everything:
-            tube = placed_tube(rng, fish, box)
+            tube = placed_tube(rng, fish, box, thing, container)
             if tube is None:
                 continue
             table, kw["backdrop"], surfaces = backdrop(rng)
@@ -387,11 +514,19 @@ def item(category, index, check=True):
             scene["table"] = table
         if everything or category == "color":
             run["task"], perturbation = TASK_NO_COLOR, dict(perturbation, colors={})
-            for thing in scene["things"]:
-                thing["spec"], perturbation["colors"][thing["name"]] = recoloured(rng, thing["spec"])
+            for t in scene["things"]:
+                other = recoloured(rng, t["spec"])
+                if not (category in AS_SHOWN and t["role"] in ("target", "container")):
+                    t["spec"], perturbation["colors"][t["name"]] = other
+        if category in NEW_THINGS:
+            what, where = THING_WORDS.get(thing["kind"], thing["kind"]), container["kind"]
+            run["task"] = f"Pick up the {what} and place it {'on' if where in ('plate', 'mat') else 'in'} the {where}"
+            perturbation["things"] = [dict(kind=s["kind"], color=s["color"], height_mm=round(1000 * s["height"], 1),
+                                           half_extent_mm=round(1000 * s["half_extent"], 1)) for s in (thing, container)]
+            perturbation["things"][0]["grasp_width_mm"] = round(1000 * thing["grasp_width"], 1)
         notes = {}
         if check:
-            ok, notes = _checked(scene, box, fish)
+            ok, notes = _checked(scene, box, fish, thing, container)
             if not ok:
                 continue
         return dict(category=category, index=int(index), scene=scene, run=run, placement=fish, box=box,

@@ -122,6 +122,14 @@ class SimEnv:
         self.renderer.update_scene(self.data, camera=camera)
         return self.renderer.render().copy()
 
+    def place_camera(self, name, column):
+        """From now on this camera stands somewhere else: column: dict(pos, xyaxes, fovy), as in the scene."""
+        m, camera = self.model, self.model.camera(name).id
+        right, up = np.reshape(np.asarray(column["xyaxes"], dtype=np.float64), (2, 3))
+        m.cam_pos[camera], m.cam_fovy[camera] = column["pos"], column["fovy"]
+        mujoco.mju_mat2Quat(m.cam_quat[camera], np.stack((right, up, np.cross(right, up)), 1).ravel())
+        mujoco.mj_camlight(m, self.data)
+
     def segmentation(self, camera):
         """Per pixel: the body id of the geom drawn there (-1 = nothing)."""
         if self.seg_renderer is None:

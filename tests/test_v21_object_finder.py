@@ -122,7 +122,7 @@ def test_patch_weights_on_the_dinov2_grid_are_the_exact_four_by_four_cells():
 
 
 def test_single_component_geometry_drops_disconnected_island_and_keeps_default():
-    # The column finder isolates the largest-mass connected component so a secondary island
+    # The column finder isolates the connected component it is surest of, so a secondary island
     # (e.g. blue tube or distractor) cannot inflate length_px past the cap.
     prob = np.zeros((OUT, OUT), np.float32)
     prob[30:36, 4:10] = 0.9   # target blob (36 cells, mass 32.4)
@@ -134,3 +134,5 @@ def test_single_component_geometry_drops_disconnected_island_and_keeps_default()
     assert g_all['length_px'] > 2.0 * g_one['length_px']
     assert abs(g_one['centre_px'][0] - 7.0 * (224.0 / OUT)) < 1e-6
     assert abs(g_one['centre_px'][1] - 33.0 * (224.0 / OUT)) < 1e-6
+    prob[10:22, 40:60] = 0.7  # something larger that is marked faintly does not take the target's place
+    assert geometry(prob, single_component=True)['centre_px'] == g_one['centre_px']

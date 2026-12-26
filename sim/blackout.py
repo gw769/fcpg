@@ -15,6 +15,12 @@ import numpy as np
 OPEN_GRIP = 15.                                 # the jaws count as open from this reading on
 
 
+def keep_still(memory):
+    """The place remembered from the wrist picture (fcpg/wrist_token_memory.py) stays as it was, in both ways in which the
+    joints would carry it along."""
+    memory.move = memory._shown_at = lambda *args, **kw: (None, None, "kept still")
+
+
 def _zero(tensor, dim=1):
     """The tensor without the wrist camera, the first of the two along dim."""
     if tensor is None:

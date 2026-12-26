@@ -1,5 +1,4 @@
-"""Things on the table: random objects and containers for the pre-training scenes, and the task's own red toy fish,
-paper box and blue tube.
+"""Things on the table: random objects and containers, and the task's own red toy fish, paper box and blue tube.
 
 Every thing is a list of primitive geoms (and a few convex meshes) in its own frame, z = 0 at its bottom, so the
 scene can be written as MuJoCo XML on any machine from a JSON description. No random object has a tail or a
@@ -146,9 +145,9 @@ def random_object(rng, color=None, kind=None):
                 mass=float(_u(rng, 0.03, 0.12)))
 
 
-def random_container(rng, need=0.03, avoid_color=None):
+def random_container(rng, need=0.03, avoid_color=None, kind=None):
     """-> dict(kind, color, words, geoms, inner (half sizes of the drop area), height, half_extent)."""
-    kind = CONTAINER_KINDS[int(rng.integers(len(CONTAINER_KINDS)))]
+    kind = kind or CONTAINER_KINDS[int(rng.integers(len(CONTAINER_KINDS)))]
     names = [c for c in COLORS if c != avoid_color]
     color = names[int(rng.integers(len(names)))]
     rgb = jitter(rng, COLORS[color], 0.06)
@@ -194,7 +193,7 @@ FISH_RED = (0.90, 0.20, 0.22)
 # setting before (solref 0.03, solimp 0.6 0.95 0.012) let the jaws sink through it to a read-back of 0. The body
 # 2.6 cm wide at the head (it was 1.6 cm): with the flat-sided boxes the jaws hold, the soft pads stop them at a
 # read-back of 8.8-11.0 on it (the robot's: 10-11) and every one of 10 closes lifted it (3 cm wide: 8 of 10).
-FISH_SOFT = dict(solref="0.01 1", solimp="0.9 0.95 0.004")
+FISH_SOFT = dict(solref="0.01 1", solimp="0.9 0.95 0.004", condim="4")
 FISH_HEAD_HALF_WIDTH = 0.013
 
 

@@ -49,6 +49,13 @@ class WristCamera:
         distance = (plane_z - origin[2]) / ray[2]
         return origin + distance * ray if np.isfinite(distance) and distance > NEAR_M else None
 
+    def project(self, q, points):
+        """Points [n, 3] -> their pixels [n, 2], NaN behind the camera."""
+        origin, axes = self.frame(q)
+        local = (np.asarray(points, np.float64) - origin) @ axes
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(local[:, 2:] > NEAR_M, local[:, :2] / local[:, 2:] * self.focal + PICTURE / 2., np.nan)
+
     def mm_per_px(self, q, point):
         origin, axes = self.frame(q)
         depth = float(axes[:, 2] @ (np.asarray(point, np.float64) - origin))

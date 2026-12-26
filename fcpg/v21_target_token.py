@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .v21_alignment_cem import FISH_LENGTH_AGREE, fish_on_table, object_grasp_height_m
+from .v21_alignment_cem import fish_on_table, knows_middle, length_bounds_m, object_grasp_height_m
 from .v21_place_goal import UNIT_M, LivePlaceGoal
 
 LAYOUT = 'v2'
@@ -74,7 +74,9 @@ class TargetToken:
             direction = self.fish_direction if xy is not None else None
             if seen_from_wrist is not None:
                 direction = seen_from_wrist['direction']
-            if direction is not None:
+            if xy is not None and adapter.any_way():
+                out[5:7] = 1., 0.                               # the jaws are right whichever way they are turned
+            elif direction is not None:
                 line = self.camera.jaw_line(q[None])[0]
                 turned = 2. * (math.atan2(line[1], line[0]) - math.atan2(direction[1], direction[0]) - self.grasp_rad)
                 out[5:7] = math.cos(turned), math.sin(turned)
@@ -94,7 +96,7 @@ class TargetToken:
         if record.get('view_source') != 'current_observation':
             return None
         geometry = adapter.task_geometry
-        length = float(geometry['object_length_mm']) / 1000.
-        fish = fish_on_table(adapter.column_camera, record, max_length_m=(1. + FISH_LENGTH_AGREE) * length,
-                             height_m=object_grasp_height_m(geometry)[0])
-        return None if fish is None else dict(fish, whole=bool(fish['length_m'] >= (1. - FISH_LENGTH_AGREE) * length))
+        shortest, longest = length_bounds_m(geometry)
+        fish = fish_on_table(adapter.column_camera, record, max_length_m=longest,
+                             height_m=object_grasp_height_m(geometry)[0], middle=knows_middle(geometry))
+        return None if fish is None else dict(fish, whole=bool(fish['length_m'] >= shortest))

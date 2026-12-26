@@ -8,8 +8,14 @@ decisions, and the time (sim/clock.py).
 
 control = the full system; shadow = the Actor alone drives arm and jaws (the CEM and the latch only record).
 System(world_model=False) plans as if the arm followed every command, without the world model's forecast.
+System(stored_camera=True) takes the external camera to stand where our robot's stands (sim/realcams.py), instead of
+comparing inside its pictures (fcpg/v21_hand_forecast.py); System(one_finder=True) finds the things in those pictures with
+the wrist camera's object finder, instead of the external camera's own.
 System(dark_from_mm=60) switches the wrist camera off near the fish (sim/blackout.py); with kept_still=True the planner then
 keeps the fish's last place in that picture as it was, instead of carrying it along by the joints.
+System(cover=...) covers the lens of one camera or of both during a trial (sim/cover.py), System(camera_moves_every=5.)
+lets the external camera suddenly stand somewhere else every 5 seconds (sim/moving_camera.py).
+use_references() gives it another thing to pick up and another container (sim/demonstrations.py).
 The weights and calibration files are not in this repository: fcpg/model_files.py says where they go.
 """
 from __future__ import annotations
@@ -87,6 +93,8 @@ class SimIO:
         self._last_raw_frames = {}
         self.noise = None                    # (k, rng): the exam's sensor noise on the column picture (sim/noise.py)
         self.blackout = None                 # sim/blackout.py
+        self.cover = None                    # sim/cover.py
+        self.moving_camera = None            # sim/moving_camera.py
 
     def _read_state_only(self):
         self.clock.advance(SECONDS["read"])
@@ -106,7 +114,9 @@ class SimIO:
         if view == "wrist" and self.blackout is not None and self.blackout.dark:
             raise TimeoutError("the wrist camera is dark")
         raw = self.robot.render(view)
-        if self.noise is not None and view == "column":
+        if self.cover is not None and self.cover.hides(view):
+            raw = self.cover.picture(raw)
+        elif self.noise is not None and view == "column":
             from .noise import apply
             raw = apply(raw, *self.noise)
         self._last_raw_frames[view] = raw.copy()
@@ -154,8 +164,9 @@ def make_owner_class(R):
         def capture(self):
             """The robot's capture, with the Actor's target input from the finders' records of these pictures."""
             blackout = self.io.blackout
-            if blackout is not None:
-                blackout.before_capture()
+            for change in (blackout, self.io.cover, self.io.moving_camera):
+                if change is not None:
+                    change.before_capture()
             endpoint = super().capture()
             self.shim.refresh_targets()
             vector = self.target.read(self.shim.c4, self.shim.targets, endpoint.q[0].detach().cpu().numpy())
@@ -266,7 +277,8 @@ def _forget(thing):
 class System:
     """Loaded once (models, finders); one SimRobot per trial."""
 
-    def __init__(self, output, device="cuda:0", *, world_model=True, dark_from_mm=None, kept_still=False):
+    def __init__(self, output, device="cuda:0", *, world_model=True, dark_from_mm=None, kept_still=False,
+                 cover=None, camera_moves_every=None, stored_camera=False, one_finder=False):
         import numpy as np
         self.np = np
         repeatable()
@@ -292,21 +304,46 @@ class System:
         self.owner = Owner(files.CHECKPOINT, self.output, TASK, device, robot, self.clock)
         measure_as_encoders(self.owner.kinematics)
         self.owner.clearance = self._table_gate(self.owner.clearance)
+        self.external_finder = None if one_finder else files.EXTERNAL_FINDER
+        self.hand_forecast, self.arm_and_table = None, files.ARM_AND_TABLE
+        if stored_camera:
+            from sim.realcams import COLUMN_CALIBRATION
+            self.arm_and_table = self.output / "column-camera.json"
+            self.arm_and_table.write_text(json.dumps(dict(json.loads(files.ARM_AND_TABLE.read_text()),
+                                                          params=COLUMN_CALIBRATION["params"])))
+        else:
+            from fcpg.v21_hand_forecast import load_hand_forecast
+            self.hand_forecast = load_hand_forecast(files.HAND_FORECAST, self.owner.device)
         self.shim = Shim(files.CHECKPOINT, self.output, TASK, self.owner, self.clock, R.WRIST_REFERENCE, forbidden)
-        self.shim.object_finder = self.shim._install_object_finder(dict(
-            kind="learned", model=files.FINDER, column_model=files.FINDER, box_model=files.FINDER,
-            references=files.FINDER_REFERENCES, hold_reference=files.HOLD_REFERENCE,
-            require_geometry=True, require_closing_band=True, require_wall_height=True))
-        self.owner.shim, self.owner.target = self.shim, R.TargetToken(files.COLUMN_CAMERA, reference)
+        self.use_references(files.FINDER_REFERENCES)
+        self.owner.shim, self.owner.target = self.shim, R.TargetToken(self.arm_and_table, reference)
         if dark_from_mm is not None:
             from .blackout import Blackout
             self.owner.io.blackout = Blackout(self.owner, dark_from_mm)
+        if cover is not None:
+            from .cover import Cover
+            self.owner.io.cover = Cover(self.owner, **cover)
+        if camera_moves_every is not None:
+            from .moving_camera import MovingCamera
+            self.owner.io.moving_camera = MovingCamera(self.owner, camera_moves_every)
+
+    def use_references(self, path):
+        """What to pick up and where to put it, for the next trials: the reference file of two demonstrations
+        (models/object-finder-references.npz, or one of sim/demonstrations.py)."""
+        files = self.R.model_files
+        with self.np.load(path, allow_pickle=False) as z:
+            hold = path if "report" in z.files else files.HOLD_REFERENCE       # where the held thing is in the wrist picture
+        self.shim.object_finder = self.shim._install_object_finder(dict(
+            kind="learned", model=files.FINDER, column_model=files.FINDER, box_model=files.FINDER,
+            external_model=self.external_finder,
+            references=Path(path), hold_reference=hold,
+            require_geometry=True, require_closing_band=True, require_wall_height=True))
 
     def _table_gate(self, gate):
         """The robot's table gate with the joints as its encoders measure them, and the table where the fingertips touch it
-        in that frame (the column camera's file)."""
+        in that frame."""
         np, R = self.np, self.R
-        camera = R.cem.load_column_camera(R.model_files.COLUMN_CAMERA)
+        camera = R.cem.load_column_camera(R.model_files.ARM_AND_TABLE)
         kinematics = R.established.SO101MuJoCoKinematics(R.established.DEFAULT_KINEMATICS_MODEL)
 
         def forward_anchors(states):
@@ -315,6 +352,16 @@ class System:
             return np.asarray(anchors).reshape(*states.shape[:-1], 3, 3)
         kinematics.forward_anchors, kinematics._to_hinges = forward_anchors, camera.to_hinges
         return dataclasses.replace(gate, kinematics=kinematics, table_z_mm=round(camera.table_z * 1000., 3))
+
+    def external_cameras(self, pictures, states):
+        """The planner's picture functions for recorded external pictures (letterbox224), each taken at its joint reading."""
+        from fcpg.v21_hand_forecast import in_picture
+        arm = self.R.cem.load_column_camera(self.arm_and_table)
+        if self.hand_forecast is None:
+            return [arm] * len(pictures)
+        return [in_picture(arm, self.hand_forecast,
+                           SimpleNamespace(last_model_tokens=(None, tokens), last_token_joints=(None, q)))
+                for tokens, q in zip(self.owner.model_tokens.encode(pictures), states)]
 
     def set_task(self, text):
         """The instruction for the next trials (the exam's language category): the runtime's token ids (the robot
@@ -335,6 +382,12 @@ class System:
         from sim.realcams import column_from_calibration
         return column_from_calibration()
 
+    def _home(self):
+        """HOME, with the jaws open as far as the thing to pick up needs (the fish: as they are there)."""
+        q = self.tasks.HOME.copy()
+        q[5] = max(q[5], self.R.cem.opens_to((self.shim.task_geometry or {}).get("grasp_jaw_reading")))
+        return q
+
     def _robot(self, scene, start=None):
         from sim.robot import SimRobot
         return SimRobot(scene, self.tasks.HOME if start is None else start, clock=self.clock)
@@ -346,12 +399,13 @@ class System:
             mode, wrist_response(env, owner.kinematics), bf16=False, save_inputs=save_inputs, dynamics=self.dynamics,
             grip_latch=True, steer_approach=True, align_roll=True, wrist_token_memory=True,
             require_task_geometry=True, require_wall_height=True, final_admission=True,
-            box_solid_camera=R.model_files.COLUMN_CAMERA, unclipped_jaw=True, wrist_camera=WristCamera(env),
-            max_roll_offset=MAX_ROLL_OFFSET,
+            box_solid_camera=self.arm_and_table, unclipped_jaw=True, wrist_camera=WristCamera(env),
+            max_roll_offset=MAX_ROLL_OFFSET, hand_forecast=self.hand_forecast,
             encoder_resolution=R.cem.gripper_encoder_resolution(kinematics=owner.kinematics)[0])
         a.attach(self.shim)
         if self.kept_still:
-            a.wrist_memory.move = lambda *args, **kw: (None, None, "kept still")
+            from .blackout import keep_still
+            keep_still(a.wrist_memory)
         a.planner.rng = self.np.random.default_rng(seed)
         self.shim.c4 = a
         return a
@@ -379,20 +433,43 @@ class System:
         runtime.requires_home_after_incomplete_execution, runtime.state = False, None
         runtime.core.reader._projection_cache = None
 
+    def _go_back_up(self, robot, blocks, camera):
+        """After it let go the arm goes back up the way it came down, to its highest point, one block's way per second, the
+        jaws as open as they are: what counts as put into the box has to stay there without a finger at it. (Opening the
+        jaws moves their middle by a few millimetres: a way down of less than 10 mm is no way down.)"""
+        np = self.np
+        ways = [np.asarray(b["truth"]["q"], float) for b in blocks]
+        height = 1000.0 * np.asarray(camera.jaw(np.stack(ways)))[:, 2]
+        now, top = np.asarray(robot.goal, float), len(ways) - 1
+        for k in reversed(range(len(ways) - 1)):
+            if height[k] < height[top] - 10.0:
+                break
+            top = k if height[k] > height[top] else top
+        for k in reversed(range(top, len(ways) - 1)):
+            to = np.append(ways[k][:5], now[5])
+            for part in np.arange(1, 31) / 30.0:
+                robot.set_goal(now + part * (to - now))
+                self.clock.sleep(1.0 / 30.0)
+            now = to
+
     def run_trial(self, mode, scene, seed, log=print, save_inputs=False, start=None, noise=None, max_blocks=None):
         """One trial from HOME (or `start`, units): up to 32 blocks, ends on released_over_box or the budget.
         noise: LIBERO-plus's corruption number (1-50) for the column picture. -> result dict. Each block row keeps the
         adapter's record (`cem`, without the CEM's per-round costs)."""
         import torch
-        np, owner, shim, blackout = self.np, self.owner, self.shim, self.owner.io.blackout
+        np, owner, shim, blackout, cover = self.np, self.owner, self.shim, self.owner.io.blackout, self.owner.io.cover
         self._start_fresh()
+        start = self._home() if start is None else np.asarray(start, float)
         owner.io.robot.close()
         robot = owner.io.robot = self._robot(scene, start)
         seed_everything(seed)
         owner.io.noise = None if noise is None else (int(noise), np.random.default_rng([int(noise), int(seed)]))
         adapter = self.new_adapter(mode, seed, save_inputs)
-        if blackout is not None:
-            blackout.reset()
+        for hidden in (blackout, cover):
+            if hidden is not None:
+                hidden.reset()
+        if owner.io.moving_camera is not None:
+            owner.io.moving_camera.reset(seed)
 
         def builder(state, command_offsets):
             return adapter.builder(state if blackout is None else blackout.state(state), command_offsets)
@@ -402,8 +479,7 @@ class System:
             shim.refresh_targets()
         self.clock.sleep(2.0)                                # as the robot's trial script waits before a trial
         q = np.asarray(robot.read_q())
-        expected = self.tasks.HOME if start is None else np.asarray(start, float)
-        if np.abs(q - expected).max() > 3.0:
+        if np.abs(q - start).max() > 3.0:
             raise RuntimeError(f"not at the start pose before the trial: {q.tolist()}")
         blocks, outcome, error, started = [], "budget_exhausted", None, self.clock()
         for block in range(1, (MAX_BLOCKS if max_blocks is None else max_blocks) + 1):
@@ -432,13 +508,17 @@ class System:
                        commands=np.asarray(result.get("commands_position", []), float).round(2).tolist(),
                        action_source=result.get("action_source"), released_over_box=bool(record.get("released_over_box")),
                        latch=latch.get("event"), holding=latch.get("holding"), truth=robot.truth(),
-                       wrist_camera_dark=blackout is not None and blackout.dark, cem=record)
+                       wrist_camera_dark=blackout is not None and blackout.dark,
+                       covered=[] if cover is None else [v for v in cover.cameras if cover.hides(v)],
+                       camera_moves=0 if owner.io.moving_camera is None else owner.io.moving_camera.moves, cem=record)
             blocks.append(row)
             log(row)
             if record.get("released_over_box"):
                 outcome = "released_over_box"
                 break
         owner.bridge.stop()
+        if outcome == "released_over_box":
+            self._go_back_up(robot, blocks, adapter.column_camera)
         self.clock.sleep(2.0)                                # let the fish settle
         truth = robot.truth()
         return dict(mode=mode, seed=seed, outcome=outcome, error=error, blocks=len(blocks),

@@ -123,6 +123,8 @@ MAX_ROLL_OFFSET = 20.                          # largest roll departure from the
 # +-FISH_LENGTH_AGREE (both sides). Its position stays usable up to 1.25 * L.
 FISH_LENGTH_AGREE = .25                        # dimensionless ratio: column outline is a valid axis when table length
                                                # lies in [(1 - FISH_LENGTH_AGREE), (1 + FISH_LENGTH_AGREE)] * object_length_mm
+OUTLINE_CELL_M = .015                          # but no picture shows a small thing's length to a quarter: one cell of an
+                                               # outline in the column picture covers 6 to 17 mm of the table (length_bounds_m)
 DROPPED_ABOVE_MM = 40.                         # 11/04 (sam31hb trial 1): a hold the grip latch finds empty with the jaws
                                                # this far above the table dropped the fish off the table: the kept whole
                                                # fish (its place and its length) is forgotten and the next outline sets
@@ -135,16 +137,29 @@ IMAGE = 224.
 OPEN_GRIP = 15.                                # jaws count as open from this read-back up (was 20 until 10/16: H1b
                                                # half-shuts to 18-20 on its last approach, so the alignment and its close
                                                # check were off and it closed with the fish 30 px off-centre, audit 14.12)
+OPEN_ABOVE_HOLD = 5.4                          # and for a thing the demonstrations held wider apart than the fish (9.6),
+                                               # from this much above its own reading (open_from)
 CLOSE_STEP = 3.                                # the proposal closes when its last gripper command is this far below it
 SQUEEZE = 3.                                   # GripLatch legacy v1..v4 fallback only (v5 reads grasp_hold_squeeze_units)
 # GripLatch locks grasp_reading once settled and holds the demonstrated grasp_hold_squeeze_units below it.
 KEPT_APART = .5                                # GripLatch: settled reading kept at least this far above the
                                                # reference command (last_sent before hold; latch.command while holding)
+STOPPED_SHORT = 2.5                            # GripLatch: or stopped this far above what they were last sent to. Where a
+                                               # block ends short of its goal the arm holds where it stands, and a thing
+                                               # that does not spring back then keeps nothing apart; an empty close ends
+                                               # within 2 of its command
 CLOSED_GRIP = 2.                               # GripLatch: hardware jaw-met floor (robot jaws touch at 1.3 u; KEPT_APART at
                                                # cmd=0 does not exclude 1.3 u): below this nothing is held
 LOST_PLANS = 2                                 # GripLatch: plans in a row not kept apart by KEPT_APART: nothing held
+SETTLE_PLANS = 3                               # GripLatch: a thing that gives a little at every plan counts as settled after
+                                               # this many. With 6 the arm waited while a round one crept out of the jaws
 RELEASE_OPEN = 30.                             # GripLatch: a release opens at least this far (HOME opens to about 31)
+OPEN_BEYOND_HOLD = 20.4                        # and for a thing the demonstrations held wider apart than the fish (9.6),
+                                               # this far beyond its own reading: the room the fish has (opens_to)
 # No container height is typed in here: without a measured container the release rule is inactive.
+WAY_UNKNOWN_PLANS = 6                          # near the object without knowing which way it lies: so many plans the jaws
+                                               # neither go down nor close, then as if it lay across them. In 733 simulated
+                                               # trials 22 waited longer than that; 3 of them still ended well
 RELEASE_DEFERRALS = 6                          # GripLatch: after this many held-back releases in one hold it lets go
 WRIST_BOX_SIDE_PX = 40.                        # section 17.148 (10/31 trial 2: let go 19 mm inside a box solid
                                                # measured from the corner the column picture shows, the fish fell
@@ -171,9 +186,11 @@ GEOMETRIC_NAMES = ('focal_px', 'principal_x_px', 'principal_y_px', 'mount_rotvec
                    'mount_x_m', 'mount_y_m', 'mount_z_m', 'table_z_m', 'jaw_midpoint_x_px', 'jaw_midpoint_y_px')
 FD_STEP = 1.                                   # joint units for the central differences of the geometric response
 COLUMN_SCHEMA = 'v21-column-self-calibration-v1'
+ARM_SCHEMA = 'v21-arm-and-table-v1'                        # the same file without a camera
 # The object's height above the table is the demonstrations' (object_grasp_height_m, task_geometry).
 ARM_JOINT_NAMES = ('shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll')
-BOX_SOLID_LOW = np.asarray((.0, -.10, -np.pi / 2, .08, .08, .02))    # section 17.118:
+# to the arm's right as far as to its left (before: only 10 cm to the right, no trial had a container there)
+BOX_SOLID_LOW = np.asarray((.0, -.50, -np.pi / 2, .08, .08, .02))    # section 17.118:
 BOX_SOLID_HIGH = np.asarray((.60, .50, np.pi / 2, .45, .45, .30))    # centre x, y, turn, length, width, height (m, rad)
 BOX_SOLID_POPULATION, BOX_SOLID_ELITES, BOX_SOLID_ROUNDS, BOX_SOLID_RESTARTS = 64, 8, 40, 3
 SAG_WEIGHT = 10.                               # section 17.120: carrying, each mm the forecast
@@ -183,6 +200,10 @@ SAG_WEIGHT = 10.                               # section 17.120: carrying, each 
                                                # error 2.3 mm), so the search also lifts the commands until the arm
                                                # itself ends where the Actor commanded; how high stays the Actor's
 SAG_SLACK_MM = 1.
+LET_GO_SLACK_MM = 10.                          # a reference that says how high the demonstrations let go of their thing over
+                                               # its container: the release waits until the jaws are down to that height and
+                                               # this much. The Actor learned from the fish and its box to let go 100-130 mm
+                                               # up; from there things jumped off a plate
 # The heights to close at are the demonstrations' closing band [closing_band_low_mm, closing_band_high_mm]
 # (the finder reference file's task_geometry).
 STEP_SUPPORT_SCHEMA = 'v21-plane-law-step-support-v1'
@@ -265,7 +286,8 @@ def _validate_planner_task_geometry(task_geometry, *, require=False, require_wal
         if not np.isfinite(wh) or wh <= 0.:
             raise ValueError(f"task_geometry field 'container_wall_height_mm' must be finite > 0, got {wh}")
         out['container_wall_height_mm'] = wh
-    for opt_pos in ('grasp_jaw_mid_clearance_mm', 'grasp_hold_squeeze_units'):
+    for opt_pos in ('grasp_jaw_mid_clearance_mm', 'grasp_hold_squeeze_units', 'approach_jaw_mid_clearance_mm',
+                    'outline_middle_height_mm', 'let_go_jaw_mid_clearance_mm'):
         if opt_pos in task_geometry and task_geometry[opt_pos] is not None:
             v = float(task_geometry[opt_pos])
             if not np.isfinite(v) or v <= 0.:
@@ -289,10 +311,35 @@ def _validate_planner_task_geometry(task_geometry, *, require=False, require_wal
     return out
 
 
+def open_from(grasp_jaw_reading):
+    """The read-back from which the jaws count as open, for a thing that the demonstrations held at grasp_jaw_reading."""
+    return OPEN_GRIP if grasp_jaw_reading is None else max(OPEN_GRIP, float(grasp_jaw_reading) + OPEN_ABOVE_HOLD)
+
+
+def opens_to(grasp_jaw_reading):
+    """How far the jaws open for a thing that the demonstrations held at grasp_jaw_reading."""
+    return RELEASE_OPEN if grasp_jaw_reading is None else max(RELEASE_OPEN, float(grasp_jaw_reading) + OPEN_BEYOND_HOLD)
+
+
+def length_bounds_m(task_geometry):
+    """(shortest, longest) length of an outline on the table that agrees with the demonstrated object_length_mm."""
+    length = float(task_geometry['object_length_mm']) / 1000.
+    return (min((1. - FISH_LENGTH_AGREE) * length, length - OUTLINE_CELL_M),
+            max((1. + FISH_LENGTH_AGREE) * length, length + OUTLINE_CELL_M))
+
+
+def knows_middle(task_geometry):
+    """Whether the reference says how high the middle of the thing's outline lies over the table."""
+    return isinstance(task_geometry, dict) and task_geometry.get('outline_middle_height_mm') is not None
+
+
 def object_grasp_height_m(task_geometry):
     """The demonstrated object height above table (m) read from v5 task_geometry
     (grasp_jaw_mid_clearance_mm / 1000). On old v1..v4 refs lacking v5 grasp-point geometry,
-    preserves legacy 15 mm projection height with recorded reason."""
+    preserves legacy 15 mm projection height with recorded reason. A reference that says how high the middle of the
+    thing's outline lies (outline_middle_height_mm: a thing that stands higher than it is gripped) gives that."""
+    if knows_middle(task_geometry):
+        return float(task_geometry['outline_middle_height_mm']) / 1000., 'task_geometry.outline_middle_height_mm'
     if (isinstance(task_geometry, dict)
             and task_geometry.get('closing_band_height_frame') == 'jaw_midpoint'
             and task_geometry.get('grasp_jaw_mid_clearance_mm') is not None):
@@ -420,13 +467,46 @@ def fit_response(joint_change, offset_change_px):
     return np.linalg.lstsq(joint_change, offset_change_px, rcond=None)[0].T
 
 
-def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, height_m=None):
+def _swept(sides):
+    """12 x the second moments [2, 2] of the figure that one point covers when it is moved along each of `sides` [n, 2]
+    (a rectangle's two sides give its length and width squared)."""
+    sides = np.where(sides[:, 1:] < 0., -sides, sides)
+    sides = sides[np.argsort(np.arctan2(sides[:, 1], sides[:, 0]))]
+    corner = np.cumsum(np.concatenate((-.5 * sides.sum(0)[None], sides, -sides[:-1])), axis=0)
+    following = np.roll(corner, -1, axis=0)
+    area = corner[:, 0] * following[:, 1] - corner[:, 1] * following[:, 0]
+    return sum(np.einsum('i,ij,ik->jk', area, v, v) for v in (corner, following, corner + following)) / area.sum()
+
+
+def _own_place(along, across, behind=(0., 0.)):
+    """The place of a thing on the table from its outline in a slanted picture -> its own (unit axis [2], length, width).
+    along, across [2]: where the outline's long and short axis in the picture run on the table, as long as they are. A
+    slanted view shortens one direction, so the longest direction there is neither of them but that of both together.
+    behind [2]: how far the thing's height moves its outline, which then also covers the table behind it: the thing is
+    the block that, moved by `behind`, covers what the outline does."""
+    def root(spread):
+        values, vectors = np.linalg.eigh(spread)
+        return (vectors * np.sqrt(np.maximum(values, 0.))) @ vectors.T
+
+    seen = root(np.outer(along, along) + np.outer(across, across))
+    own, least = seen, 1e-3 * np.linalg.norm(along)
+    for _ in range(40 if np.any(behind) else 0):
+        values, vectors = np.linalg.eigh(own)
+        values = np.maximum(values, least)
+        own = (vectors * values) @ vectors.T + seen - root(_swept(np.stack((*(vectors * values).T, behind))))
+    values, vectors = np.linalg.eigh(own)
+    width, length = np.maximum(values, 0.)
+    return vectors[:, 1], float(length), float(width)
+
+
+def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, height_m=None, middle=False):
     """align_roll & _column_fish_point: the object on the table from a column finder record
     (fcpg/v21_object_finder.LearnedColumnFinder: centre cog_px, axis_px, length_px and width_px in letterbox224
-    pixels): its outline's two ends, the centre +- half its length along its axis, placed at height_m (demonstrated
+    pixels): its outline's axes, the centre +- half its length and half its width, placed at height_m (demonstrated
     object grasp height above table) by the column camera -> dict(centre [2], point [3], direction [2] (unit),
     length_m, source='column'), base frame; None when unseen, missing/non-positive extent, off the table, shorter
-    than min_length_m, or longer than max_length_m."""
+    than min_length_m, or longer than max_length_m. middle: height_m is the height of the thing's middle
+    (knows_middle), and what its height covers does not count (_own_place)."""
     if not record or not record.get('visible'):
         return None
     try:
@@ -447,15 +527,20 @@ def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, heigh
         return None
     along = (ends[1] - ends[0])[:2]
     span = float(np.linalg.norm(along))
-    if (not span > 0. or (min_length_m is not None and span < float(min_length_m))
-            or (max_length_m is not None and span > float(max_length_m))):
-        return None
     perp = np.array((-unit_axis[1], unit_axis[0]), np.float64)
     half_w = .5 * max(width, 0.) * perp
     sides = ([camera.point_on_plane(centre - half_w, h_m),
               camera.point_on_plane(centre + half_w, h_m)] if width > 0. else [])
     width_m = (float(np.linalg.norm((sides[1] - sides[0])[:2]))
                if len(sides) == 2 and all(s is not None and np.isfinite(s).all() for s in sides) else None)
+    if width_m is not None:
+        low, high = (camera.point_on_plane(centre, h) if middle else None for h in (0., 2. * h_m))
+        behind = np.zeros(2) if low is None or high is None else (low - high)[:2]
+        axis_m, span, width_m = _own_place(along, (sides[1] - sides[0])[:2], behind)
+        along = axis_m * span
+    if (not span > 0. or (min_length_m is not None and span < float(min_length_m))
+            or (max_length_m is not None and span > float(max_length_m))):
+        return None
     out = dict(centre=.5 * (ends[0] + ends[1])[:2], point=.5 * (ends[0] + ends[1]), direction=along / span,
                length_m=span, source='column')
     if width_m is not None and width_m > 0.:
@@ -464,14 +549,15 @@ def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, heigh
 
 
 def wrist_fish_on_table(camera, q, record, *, plane_z=None, wrist_camera=None, response=None,
-                        min_length_m=None, max_length_m=None, max_distance_m=None, col_point=None):
+                        min_length_m=None, max_length_m=None, max_distance_m=None, col_point=None, middle=False):
     """The object's axis on the table from the wrist finder's record (LearnedObjectRelativeEncoder.last_record: cog_px,
     theta_image, length_px, width_px, presence, cells) cast onto plane_z (the demonstrated grasp height) by the wrist
     camera's calibration (wrist_camera) or, without one, by the fitted GeometricResponse. Valid when presence >=
     record.get('presence_threshold', FOUND), cells >= MIN_CELLS, the jaws are within max_distance_m of the object on the
     table (NEAR_FISH_MM; both col_point, when known, and the cast point) and the table length lies in (min_length_m,
     max_length_m]
-    (min_length_m = grasp_jaw_gap_mm so a stub shorter than the object's own width cannot define its long axis)."""
+    (min_length_m = grasp_jaw_gap_mm so a stub shorter than the object's own width cannot define its long axis).
+    middle: plane_z is the height of the thing's middle, as in fish_on_table (with a wrist_camera)."""
     from .v21_object_finder import FOUND, MIN_CELLS
     if not isinstance(record, dict) or not record.get('available', True):
         return None
@@ -532,13 +618,23 @@ def wrist_fish_on_table(camera, q, record, *, plane_z=None, wrist_camera=None, r
         return None
     if max_distance_m is not None and float(np.linalg.norm(point[:2] - jaw_xy)) > float(max_distance_m):
         return None
-    if max_length_m is not None and span > float(max_length_m):
-        return None
     perp = np.array((-unit_axis[1], unit_axis[0]), np.float64)
     half_w = .5 * width * perp
     sides = ([_cast_px(centre - half_w), _cast_px(centre + half_w)] if width > 0. else [])
     width_m = (float(np.linalg.norm((sides[1] - sides[0])[:2]))
                if len(sides) == 2 and all(s is not None and np.isfinite(s).all() for s in sides) else None)
+    if width_m is not None:
+        low = high = None
+        if middle and wrist_camera is not None:
+            table = float(camera.table_z)
+            low, high = (wrist_camera.cast(q, centre, z) for z in (table, 2. * plane_z - table))
+        behind = np.zeros(2) if low is None or high is None else (low - high)[:2]
+        axis_m, span, width_m = _own_place(along, (sides[1] - sides[0])[:2], behind)
+        along = axis_m * span
+        if not span > 1e-6:
+            return None
+    if max_length_m is not None and span > float(max_length_m):
+        return None
     if min_length_m is not None:
         if span <= float(min_length_m):
             return None
@@ -710,6 +806,8 @@ class ColumnCamera:
     unclipped_jaw: bool = False
 
     def __post_init__(self):
+        if self.params is None:                                 # the arm and the table only: the two picture functions fail
+            return
         params = np.asarray(self.params, np.float64)
         if params.shape != (7,) or not np.isfinite(params).all() or not np.isfinite(self.table_z):
             raise ValueError('column camera needs 7 finite numbers and a finite table height')
@@ -1021,9 +1119,10 @@ def _camera_jaw_pitch_and_jac_mm(camera, states, jaw_len_mm, need_jac=True):
 
 
 def load_column_camera(path, *, unclipped_jaw=False):
+    """The arm, the height of the table and, if the file says so (params), where the external camera stands."""
     data = json.loads(Path(path).read_text())
-    if data.get('schema') != COLUMN_SCHEMA:
-        raise ValueError(f'{path} is not a {COLUMN_SCHEMA} file')
+    if data.get('schema') not in (COLUMN_SCHEMA, ARM_SCHEMA):
+        raise ValueError(f'{path} is not a {COLUMN_SCHEMA} or {ARM_SCHEMA} file')
     from .model_files import named_in
     from .so101_kinematics import (SO101MuJoCoKinematics, normalized_positions_to_mujoco_qpos,
                                    radians_to_normalized_arm_positions)
@@ -1057,9 +1156,9 @@ def load_column_camera(path, *, unclipped_jaw=False):
             return states
     elif data['conversion'] != 'model_ranges':
         raise ValueError(f'{path}: unknown joint conversion {data["conversion"]!r}')
-    return ColumnCamera(np.asarray(data['params'], np.float64), tuple(data['working_size']), tuple(data['raw_size']),
-                        float(data['table_z_m']), kinematics, to_model_units, str(path), data['conversion'], to_hinges,
-                        gripper_span, bool(unclipped_jaw))
+    return ColumnCamera(data.get('params'), tuple(data['working_size']), tuple(data['raw_size']), float(data['table_z_m']),
+                        kinematics, to_model_units, str(path), data['conversion'], to_hinges, gripper_span,
+                        bool(unclipped_jaw))
 
 
 @dataclass(frozen=True)
@@ -1117,16 +1216,21 @@ def _hull(points):
     return chain(points)[:-1] + chain(reversed(points))[:-1]
 
 
-def box_outline(camera, params, grid, margin=0, floor=False):
+def corner_pixels(camera, rows):
+    """The pixels [n, 8, 2] of the corners of n cuboids (cuboid_corners' params), asked for all at once."""
+    return camera.project(np.concatenate([cuboid_corners(r, camera.table_z) for r in rows])).reshape(-1, 8, 2)
+
+
+def box_outline(camera, params, grid, margin=0, floor=False, pixels=None):
     """[grid + 2 margin, grid + 2 margin] bool: the cells of the letterbox224 column grid, extended by margin cells on
     every side, inside the outline of the cuboid params (floor: of its floor only); None when a corner is behind the
-    camera.
+    camera. pixels: its corner_pixels [8, 2], if known.
 
     A cell belongs to the outline when its CENTRE ((j + .5) cell, (i + .5) cell) lies inside the projected hull -
     the convention the finder's mask is made with (the projected true container reproduces the demonstrations' mask
     cell for cell). The polygon fill used before sat half a cell off and counted edge cells in (about 40 cells too
     many on a 500-cell container), which biased size, centre and turn of the fit."""
-    pixels = camera.project(cuboid_corners(params, camera.table_z)[:4 if floor else 8])
+    pixels = (corner_pixels(camera, [params])[0] if pixels is None else pixels)[:4 if floor else 8]
     if not np.isfinite(pixels).all():
         return None
     side = grid + 2 * margin
@@ -1175,9 +1279,9 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
     rng = np.random.default_rng(seed)
 
     if length_m is None and width_m is None and height_m is None:
-        def score_free(params):
-            full = box_outline(camera, params, grid, margin=grid)
-            floor = box_outline(camera, params, grid, margin=grid, floor=True)
+        def score_free(params, pixels):
+            full = box_outline(camera, params, grid, margin=grid, pixels=pixels)
+            floor = box_outline(camera, params, grid, margin=grid, floor=True, pixels=pixels)
             if full is None or floor is None:
                 return -1.
             outline = full[grid:2 * grid, grid:2 * grid] & inside
@@ -1192,7 +1296,7 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
                 samples = np.clip(rng.normal(mean, spread, (BOX_SOLID_POPULATION, 6)), BOX_SOLID_LOW, BOX_SOLID_HIGH)
                 if best is not None:
                     samples[0] = best
-                scores = np.asarray([score_free(s) for s in samples])
+                scores = np.asarray([score_free(*v) for v in zip(samples, corner_pixels(camera, samples))])
                 elite = samples[np.argsort(scores, kind='stable')[-BOX_SOLID_ELITES:]]
                 mean, spread = elite.mean(0), elite.std(0) + 1e-3 * (BOX_SOLID_HIGH - BOX_SOLID_LOW)
                 if scores.max() > best_score:
@@ -1223,9 +1327,8 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
             p[i] = vec[k]
         return p
 
-    def score_known(vec):
-        params = full_params(vec)
-        full = box_outline(camera, params, grid, margin=grid)
+    def score_known(params, pixels):
+        full = box_outline(camera, params, grid, margin=grid, pixels=pixels)
         if full is None:
             return -1.
         outline = full[grid:2 * grid, grid:2 * grid] & inside
@@ -1233,7 +1336,7 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
         iou = float((outline & target).sum() / union if union else 0.)
         if fixed_floor:
             return iou
-        floor = box_outline(camera, params, grid, margin=grid, floor=True)
+        floor = box_outline(camera, params, grid, margin=grid, floor=True, pixels=pixels)
         if floor is None:
             return -1.
         unseen = int(floor.sum() - (floor[grid:2 * grid, grid:2 * grid] & inside).sum())
@@ -1255,7 +1358,8 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
                 samples = np.clip(samples, lo, hi)
                 if best is not None:
                     samples[0] = best
-                scores = np.asarray([score_known(s) for s in samples])
+                rows = [full_params(s) for s in samples]
+                scores = np.asarray([score_known(*v) for v in zip(rows, corner_pixels(camera, rows))])
                 elite = samples[np.argsort(scores, kind='stable')[-BOX_SOLID_ELITES:]]
                 ang2 = 2. * elite[:, turn_pos]
                 t_mean = 0.5 * math.atan2(float(np.mean(np.sin(ang2))), float(np.mean(np.cos(ang2))))
@@ -1352,13 +1456,19 @@ class AlignmentCEM:
         self.plane_law_attempts = 0
         self.plane_law_fallbacks = 0
         self.grasped = False
+        self.way_unknown = 0                    # plans in a row near the object without knowing which way it lies
 
     def reset(self):
         self.plane_law_attempts = 0
         self.plane_law_fallbacks = 0
         self.grasped = False
+        self.way_unknown = 0
         self.box_solid = None
         self._last_plane_context = None
+
+    @property
+    def open_grip(self):
+        return open_from((self.task_geometry or {}).get('grasp_jaw_reading'))
 
     def _object_height_m(self):
         return object_grasp_height_m(self.task_geometry)
@@ -1426,7 +1536,7 @@ class AlignmentCEM:
 
     def plan(self, q, proposal, token, forecast, admissible, *, commit=True, box_token=None, fish_point=None,
              jaw_height=None, box_from_wrist=False, fish_axis=None, last_sent=None, latch_event=None,
-             wrist_pixel=None):
+             wrist_pixel=None, lower_to_mm=None):
         """-> (commands [5, 6], record). token: the fish's wrist token, box_token the box's in the same layout
         (fcpg/v21_object_relative.py), None when unseen. fish_point: the fish on the table from the column picture (base
         frame, m; section 17.118 d), None when the column finder does not see it. commit=False (shadow) leaves the
@@ -1434,7 +1544,8 @@ class AlignmentCEM:
         (mm); with it a close at the fish waits until the jaws are low enough, and the search lowers them meanwhile.
         fish_axis (align_roll): the fish on the table (fish_on_table, from the column picture); with it the search
         also turns the wrist roll while the jaws are open and aimed at the fish. wrist_pixel: where the fish's centre lies
-        in the wrist picture (letterbox224), read only with a wrist_camera."""
+        in the wrist picture (letterbox224), read only with a wrist_camera. lower_to_mm: over the box, the height above the
+        table (mm) the jaws are to come down to before they let go; None: how high stays the Actor's."""
         started = self.clock()
         self._wrist_pixel = None if wrist_pixel is None else np.asarray(wrist_pixel, np.float64).reshape(2)
         self._last_plane_context = None
@@ -1451,16 +1562,17 @@ class AlignmentCEM:
                              or getattr(latch, 'settled', True))
         latch_settling = bool(latch_holding and not latch_settled and latch_event != 'release')
         aim_box_latch = bool((latch_holding and latch_settled) or latch_event == 'release')
-        # The close gate governs the START of a close (open jaws q[5] >= OPEN_GRIP);
-        # once already below OPEN_GRIP without a latch, Actor squeeze passes so GripLatch sees kept_apart.
-        closing = bool(not aim_box_latch and q[5] >= OPEN_GRIP and (
+        # The close gate governs the START of a close (open jaws q[5] >= open_grip);
+        # once already below open_grip without a latch, Actor squeeze passes so GripLatch sees kept_apart.
+        # What the Actor asks for is read on its own scale (OPEN_GRIP), however wide the thing holds the jaws apart.
+        closing = bool(not aim_box_latch and q[5] >= self.open_grip and (
             proposal[-1, 5] < q[5] - CLOSE_STEP or proposal[-1, 5] < OPEN_GRIP))
         record = dict(population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX, searched=False,
                       closing=closing, latch_held=latch_holding, latch_settled=latch_settled,
                       close_deferred=False, selected_is_actor=True,
                       lewm_calls=0, response_source=self.response.source, target_px=self.target.tolist())
         fish, box = _seen(token), _seen(box_token)
-        opened = bool(q[5] >= OPEN_GRIP)
+        opened = bool(q[5] >= self.open_grip)
         between = bool(fish is not None and np.linalg.norm(fish[2:4] * IMAGE - self.target) <= BETWEEN_PX)
         if self.grasped and opened and not between and box is not None:
             record.update(released_over_box=True)
@@ -1476,7 +1588,7 @@ class AlignmentCEM:
             held_source = 'legacy_no_latch'
             sent = None if last_sent is None else float(last_sent)
             mech_apart = bool(sent is not None and (float(q[5]) - float(sent)) >= KEPT_APART)
-            sent_shut = bool(sent is not None and sent < OPEN_GRIP)
+            sent_shut = bool(sent is not None and sent < self.open_grip)
             grasp_seen = bool(sent_shut and not opened and float(q[5]) >= CLOSED_GRIP and mech_apart)
             if grasp_seen:
                 self.grasped = True
@@ -1535,7 +1647,7 @@ class AlignmentCEM:
             record.update(jaw_mm=jaw_mm.round(1).tolist())
             selected = self._align(q, proposal, offset_mm, forecast, admissible, record, closing and guided, commit,
                                    target=np.zeros(2), units='mm', target_xy_mm=column_target * 1000., lift=solid,
-                                   jaw_height=jaw_height if guided else None,
+                                   jaw_height=jaw_height if guided else None, lower_to_mm=lower_to_mm if solid else None,
                                    fish_axis=self._roll_axis(fish_axis, record) if guided else None)
         elif reason is None:
             fish_size_px = (None if name != 'fish' or len(item) < 6 or not np.isfinite(item[4:6]).all()
@@ -1867,6 +1979,8 @@ class AlignmentCEM:
         if self.task_geometry is not None:
             obj_l_mm = float(self.task_geometry['object_length_mm'])
             obj_w_mm = float(self.task_geometry['grasp_jaw_gap_mm'])
+            if fish_axis is not None and fish_axis.get('source') == 'any':      # not only as the demonstrations took it
+                obj_w_mm = max(obj_w_mm, 1000. * fish_axis['width_m'])
             size_source = 'task_geometry'
         elif fish_size_px is not None and mm_per_px is not None and np.isfinite(mm_per_px) and mm_per_px > 0.:
             obj_l_mm = float(fish_size_px[0] * mm_per_px)
@@ -1881,12 +1995,12 @@ class AlignmentCEM:
             cos_c = float(np.clip(abs(float(u_close @ np.asarray(fish_axis['direction'], np.float64))), 0., 1.))
             alpha = float(np.arcsin(cos_c))
             axis_source = str(fish_axis.get('source') or 'column')
-        elif self.align_roll:
+        elif self.align_roll and self.way_unknown < WAY_UNKNOWN_PLANS:
             alpha = None
             axis_source = 'none'
-        else:
+        else:                                   # not asked for, or no camera will show it any more: as if it lay across
             alpha = 0.
-            axis_source = 'disabled'
+            axis_source = 'unknown' if self.align_roll else 'disabled'
         d_close = d_across = tol_close = tol_across = w_eff = None
         aimed = False
         if (alpha is not None and np.isfinite(u_close).all() and np.isfinite(gap_mm) and gap_mm > 0.
@@ -2126,7 +2240,7 @@ class AlignmentCEM:
 
     def _align(self, q, proposal, token_px, forecast, admissible, record, gate_close, commit, response=None,
                target=None, units='px', target_xy_mm=None, lift=False, jaw_height=None, fish_axis=None,
-               fish_size_px=None, fish_token_cs=None):
+               fish_size_px=None, fish_token_cs=None, lower_to_mm=None):
         """Table-plane CEM search (box_solid, column_fish, wrist/fish in mm via bounded exact-FK NLS inside
         physical_limits intersect LeWM step support r_j) and non-law pixel search for wrist/box (px, MAX_OFFSET)."""
         token_px = np.asarray(token_px, np.float64)
@@ -2241,6 +2355,8 @@ class AlignmentCEM:
             close_cost = None
             aimed = True
         near_fish = self._is_near_fish(record, dist_mm=close_cost)
+        if commit:
+            self.way_unknown = self.way_unknown + 1 if near_fish and pre_plane_ok and fish_axis is None else 0
         pre_aimed_over_fish = bool(pre_plane_ok and aimed and has_height_source
                                    and not lift and not self.grasped and near_fish)
         pre_use_descend = bool(pre_aimed_over_fish and has_closing_band)
@@ -2289,7 +2405,10 @@ class AlignmentCEM:
             actor_z_mm = float(jaw_z_mm(proposal[PREFIX - 1]))
             ov_cl = (None if self.task_geometry is None
                      else self.task_geometry.get('container_over_opening_min_clearance_mm'))
-            if (ov_cl is not None and np.isfinite(float(ov_cl)) and float(ov_cl) > 0.
+            if lower_to_mm is not None:
+                commanded = float(self.camera.table_z) * 1000. + float(lower_to_mm)
+                carry_height_source = 'task_geometry.let_go_jaw_mid_clearance_mm'
+            elif (ov_cl is not None and np.isfinite(float(ov_cl)) and float(ov_cl) > 0.
                     and self.camera is not None):
                 carry_z_mm = float(self.camera.table_z) * 1000. + float(ov_cl)
                 commanded = max(actor_z_mm, carry_z_mm)
@@ -2305,16 +2424,22 @@ class AlignmentCEM:
         aimed_over_fish = bool(plane_active and aimed and has_height_source
                                and not lift and not self.grasped and near_fish)
         use_descend = bool(aimed_over_fish and has_closing_band)
+        # Until the jaws are aimed over it they must not touch the thing. How high that is, the Actor learned from the fish;
+        # a reference that says from where the demonstrations came down on their thing sets it for the whole approach.
+        came_down_from = ((self.task_geometry or {}).get('approach_jaw_mid_clearance_mm')
+                          if use_mid_band and record.get('object') == 'fish' else None)
         use_approach_floor = bool(plane_active and not aimed_over_fish and has_height_source and has_closing_band
-                                  and not lift and not self.grasped and near_fish)
+                                  and not lift and not self.grasped and (near_fish or came_down_from is not None))
+        approach_floor_mm = band_low if came_down_from is None else float(came_down_from)
         grasp_family_rec = None
         gf_pitch_rad = None
         open_fish_aim = bool(plane_active and not lift and not self.grasped
                              and record.get('object') == 'fish' and fish_axis is not None
                              and self.camera is not None)
         if open_fish_aim and self.clearance_gate is not None:
-            gf_q5_open = (float(proposal[-1, 5]) if float(proposal[-1, 5]) >= OPEN_GRIP else
-                          (float(q[5]) if float(q[5]) >= OPEN_GRIP else float(RELEASE_OPEN)))
+            gf_q5_open = (float(proposal[-1, 5]) if float(proposal[-1, 5]) >= self.open_grip else
+                          (float(q[5]) if float(q[5]) >= self.open_grip else
+                           opens_to((self.task_geometry or {}).get('grasp_jaw_reading'))))
             gf_q, _, gf_pr, grasp_family_rec = select_grasp_family(
                 object_xy_mm=plane['target_xy_mm'],
                 object_axis=fish_axis['direction'],
@@ -2365,7 +2490,7 @@ class AlignmentCEM:
                 return np.maximum(height - band_high, 0.) + np.maximum(band_low - height, 0.)
             if use_approach_floor:
                 height = close_heights(path)
-                return np.maximum(band_low - height, 0.)
+                return np.maximum(approach_floor_mm - height, 0.)
             return np.zeros(len(path))
 
         def pitched(path):
@@ -2378,7 +2503,9 @@ class AlignmentCEM:
         def sagged(path):
             if commanded is None:
                 return np.zeros(len(path))
-            return SAG_WEIGHT * np.maximum(commanded - SAG_SLACK_MM - jaw_z_mm(path[:, PREFIX]), 0.)
+            ends = jaw_z_mm(path[:, PREFIX])
+            short = SAG_WEIGHT * np.maximum(commanded - SAG_SLACK_MM - ends, 0.)
+            return short if lower_to_mm is None else short + np.maximum(ends - commanded, 0.)
 
         need = (plane['target_xy_mm'] - plane['jaw0_mm'][:2] if plane_active else
                 np.zeros(2, np.float64) if plane_fallback else target - predicted[0][0])
@@ -2399,7 +2526,7 @@ class AlignmentCEM:
             mean, spread = np.r_[mean, rise], np.r_[spread, max(abs(rise) / 2., 2.)]
         elif use_approach_floor:
             h0_approach = float(close_heights(paths[0])[0])
-            approach_floor_rise = max(band_low - h0_approach, 0.)
+            approach_floor_rise = max(approach_floor_mm - h0_approach, 0.)
         if roll is not None:                                                    # the roll itself, last
             mean, spread = np.r_[mean, roll['guess']], np.r_[spread, max(abs(roll['guess']) / 2., 2.)]
         if plane_active:
@@ -2766,7 +2893,7 @@ class GripLatch:
     capped at the hold level and, from 11/03, held at most SQUEEZE_LIMIT below the grasp read-back as well (the
     Actor's own squeeze pushed the fish out); the jaws never open on the way. The hold ends when the
     Actor asks for open jaws (its last gripper command at least OPEN_GRIP) with the box in the wrist picture -- that
-    block opens to at least RELEASE_OPEN, ramped in -- or when nothing is held: the jaws met (read-back below
+    block opens to at least release_open (opens_to), ramped in -- or when nothing is held: the jaws met (read-back below
     CLOSED_GRIP) or LOST_PLANS plans in a row do not see the fish between them; that block opens the jaws again in
     the same way, for another grasp (section 17.140). Outside a hold the gripper is the Actor's (None). A release asked for where the adapter holds it back is held back, at most RELEASE_DEFERRALS times
     in one hold; the arm stays the Actor's and CEM's. The adapter holds back while the jaws are not over the box solid
@@ -2781,23 +2908,31 @@ class GripLatch:
         self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
         self.hold_squeeze = None if hold_squeeze is None else float(hold_squeeze)
         self.grasp_jaw_reading = None if grasp_jaw_reading is None else float(grasp_jaw_reading)
+        self.open_grip, self.release_open = open_from(self.grasp_jaw_reading), opens_to(self.grasp_jaw_reading)
         self.reset()
 
     def reset(self):
         self.holding, self.command, self.grasp_reading, self.unseen, self.held_back = False, None, None, 0, 0
-        self.settled, self.prev_reading = False, None
+        self.settled, self.prev_reading, self.settling = False, None, 0
+        self.lowering = False                   # asked to let go, over the box, still too high
         self.last_note = {}
 
-    def step(self, reading, actor5, last_sent, box_seen, hold_back=False, *, over_box=None):
+    def step(self, reading, actor5, last_sent, box_seen, hold_back=False, *, over_box=None, commanded=None,
+             too_high=False):
         """One mechanical statement of whether something is held:
-        - Not holding: grasp when jaws were sent shut (last_sent < OPEN_GRIP), read-back is in
-          [CLOSED_GRIP, OPEN_GRIP), and kept apart from last_sent by >= KEPT_APART.
+        - Not holding: grasp when jaws were sent shut (last_sent < open_grip), read-back is in
+          [CLOSED_GRIP, open_grip), and kept apart from last_sent (the goal the servo holds now) by >= KEPT_APART, or
+          from the last command of the block before (commanded) by >= STOPPED_SHORT.
         - Settled reading: grasp_reading tracks the closing jaws until two consecutive readings match
-          within the encoder's 1-tick resolution (encoder_resolution), then locks.
+          within the encoder's 1-tick resolution (encoder_resolution), or for SETTLE_PLANS plans, then locks.
         - Hold command (v5): max(lower, grasp_reading - hold_squeeze) from the demonstrations' hold
           frames (grasp_hold_squeeze_units). Old v1..v4 refs lacking hold_squeeze preserve legacy
           behaviour with recorded squeeze_source='legacy_no_hold_squeeze'.
         - Empty: withdrawn on reading < CLOSED_GRIP or LOST_PLANS plans with gap < KEPT_APART.
+        - Nothing held, a thing wider than the fish, and the Actor not asking to close: the jaws open as far as that thing
+          needs. The Actor leaves them where they are, and after a close that caught nothing that is too narrow.
+        - Too high (LET_GO_SLACK_MM): once the Actor asks to let go over the box the arm first comes down; asked once
+          is enough, for on the way down the jaws are where the Actor never let go.
         -> (five gripper commands, or None for the Actor's; event: free / grasp / hold / release_held / release / empty)"""
         if isinstance(last_sent, (bool, np.bool_)):
             raise TypeError('GripLatch.step takes last_sent gripper command (float or None), not boolean grasp_seen')
@@ -2810,11 +2945,12 @@ class GripLatch:
         was_holding = self.holding
         reference = self.command if was_holding else sent
         gap = None if reference is None else reading - reference
-        apart = bool(gap is not None and gap >= KEPT_APART)
+        short = None if commanded is None or was_holding else reading - float(commanded)
+        apart = bool((gap is not None and gap >= KEPT_APART) or (short is not None and short >= STOPPED_SHORT))
         over_flag = None if over_box is None else bool(over_box)
         use_v5_sq = self.hold_squeeze is not None
         sq_source = 'task_geometry.grasp_hold_squeeze_units' if use_v5_sq else 'legacy_no_hold_squeeze'
-        note = dict(kept_apart=apart, kept_apart_units=gap, kept_apart_threshold=KEPT_APART,
+        note = dict(kept_apart=apart, kept_apart_units=gap, kept_apart_threshold=KEPT_APART, stopped_short_units=short,
                     gap_reference='latch_command' if was_holding else 'last_sent_command',
                     reference_command=reference, started_by=None,
                     release_over_box_rule=True, release_held_outside=False, release_over_box=over_flag,
@@ -2824,11 +2960,11 @@ class GripLatch:
                     demo_grasp_jaw_reading=self.grasp_jaw_reading,
                     reading_vs_demo_units=(None if self.grasp_jaw_reading is None else reading - self.grasp_jaw_reading))
         if not was_holding:
-            sent_shut = bool(sent is not None and sent < OPEN_GRIP)
-            if sent_shut and CLOSED_GRIP <= reading < OPEN_GRIP and apart:
+            sent_shut = bool(sent is not None and sent < self.open_grip)
+            if sent_shut and CLOSED_GRIP <= reading < self.open_grip and apart:
                 self.holding, self.grasp_reading, self.prev_reading = True, reading, reading
                 self.settled = (self.encoder_resolution is None)
-                self.unseen, self.held_back = 0, 0
+                self.unseen, self.held_back, self.settling = 0, 0, 0
                 if use_v5_sq:
                     self.command = max(self.lower, self.grasp_reading - self.hold_squeeze)
                     cmd_out = np.full(5, self.command, np.float64)
@@ -2839,13 +2975,18 @@ class GripLatch:
                 self.last_note = note
                 return cmd_out, 'grasp'
             self.last_note = note
+            if (self.release_open > RELEASE_OPEN and self.open_grip <= reading < self.release_open
+                    and actor5[-1] >= max(OPEN_GRIP, reading - CLOSE_STEP)):
+                return reading + (self.release_open - reading) * RAMP, 'free'
             return None, 'free'
         if not self.settled:
             if self.encoder_resolution is None:
                 self.settled = True
             else:
                 tol = float(self.encoder_resolution) * 1.01
-                if self.prev_reading is not None and abs(reading - self.prev_reading) <= tol:
+                self.settling += 1
+                if (self.prev_reading is not None and abs(reading - self.prev_reading) <= tol
+                        or self.settling >= SETTLE_PLANS):
                     self.settled = True
                     self.grasp_reading = reading
                 else:
@@ -2855,13 +2996,14 @@ class GripLatch:
         if reading < CLOSED_GRIP or self.unseen >= LOST_PLANS:
             self.reset()
             self.last_note = note
-            return reading + (max(RELEASE_OPEN, reading) - reading) * RAMP, 'empty'
+            return reading + (max(self.release_open, reading) - reading) * RAMP, 'empty'
         event = 'hold'
-        if (over_flag is True or box_seen) and actor5[-1] >= OPEN_GRIP:
-            if not (hold_back and (over_flag is False or self.held_back < RELEASE_DEFERRALS)):
+        if (over_flag is True or box_seen) and (actor5[-1] >= OPEN_GRIP or (self.lowering and over_flag is True)):
+            self.lowering = bool(too_high and over_flag is True)
+            if not ((hold_back or self.lowering) and (over_flag is False or self.held_back < RELEASE_DEFERRALS)):
                 self.reset()
                 self.last_note = note
-                return reading + (max(float(actor5[-1]), RELEASE_OPEN) - reading) * RAMP, 'release'
+                return reading + (max(float(actor5[-1]), self.release_open) - reading) * RAMP, 'release'
             self.held_back += 1
             event = 'release_held'
         note.update(release_held_outside=bool(event == 'release_held' and over_flag is False),
@@ -2912,10 +3054,12 @@ class AlignmentCEMAdapter:
                  steer_approach=False, align_roll=False, jaw_term=False,
                  task_geometry=None, require_task_geometry=False, require_wall_height=False,
                  wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET, unclipped_jaw=False, encoder_resolution=None,
-                 final_admission=False):
+                 final_admission=False, hand_forecast=None):
         """wrist_camera, max_roll_offset: AlignmentCEM's. unclipped_jaw: ColumnCamera's. encoder_resolution: one gripper
         tick in units, instead of the calibration's. final_admission: a block the physical gate refuses after every other
-        rule is replaced by holding the measured pose, instead of ending the trial."""
+        rule is replaced by holding the measured pose, instead of ending the trial. hand_forecast: the network that says
+        where in an external picture the jaws would be seen at a place (fcpg/v21_hand_forecast.py), by which the planner
+        compares inside that picture; None: with the camera position of the box_solid_camera file."""
         if mode not in MODES:
             raise ValueError('alignment CEM mode must be shadow or control')
         if not isinstance(grip_latch, bool):
@@ -2928,7 +3072,10 @@ class AlignmentCEMAdapter:
         self.mode, self.source = mode, SOURCES[mode]
         self.response, self.bf16, self.save_inputs = response, bool(bf16), bool(save_inputs)
         self.wrist_token_memory = wrist_token_memory
-        self.wrist_memory = None
+        self.wrist_memory = self.blank_pictures = None
+        self.mirror, self.mirrored, self.actor_mirror = None, None, None
+        self.actor_sees = True                  # whether the Actor gets the pictures of this plan
+        self.actor_cue = False                  # or blank ones and the thing's outline
         self.wrist_camera = wrist_camera
         self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
         self.final_admission, self._final_hold = bool(final_admission), False
@@ -2941,6 +3088,9 @@ class AlignmentCEMAdapter:
         self.box_solid_camera = None if box_solid_camera is None else Path(box_solid_camera)
         self.column_camera = (None if box_solid_camera is None else
                               load_column_camera(box_solid_camera, unclipped_jaw=unclipped_jaw))
+        self.hand_forecast = hand_forecast
+        if self.column_camera is not None and self.column_camera.params is None and hand_forecast is None:
+            raise ValueError(f'{box_solid_camera} does not say where the external camera stands: a hand_forecast is needed')
         self.box_solid_fit = None
         self.grip_latch = grip_latch       # section 17.45: control executes it, shadow only records it
         self.latch = None
@@ -2953,6 +3103,7 @@ class AlignmentCEMAdapter:
         self.planned_at_s = None
         self.input_errors = 0
         self.fish_axis = None              # the kept column fish on the table this trial (_fish_axis)
+        self.wrist_axis = None             # which way it lay when the wrist camera last showed that (_resolve_fish_axis)
         self.grasp_s = None                # when the grip latch last took a grasp this trial (_fish_in_box)
         self.column_reference_of = None    # the wrist text finder's column reference (_choose_wrist_reference)
         self._explicit_task_geometry = _validate_planner_task_geometry(task_geometry, require=False)
@@ -2961,6 +3112,10 @@ class AlignmentCEMAdapter:
         self.task_geometry = self._explicit_task_geometry
         self._last_sent_grip = None
         self._lewm_calls = 0
+
+    @property
+    def open_grip(self):
+        return open_from((self.task_geometry or {}).get('grasp_jaw_reading'))
 
     def attach(self, service):
         self.service, self.clock = service, service.clock
@@ -2981,6 +3136,9 @@ class AlignmentCEMAdapter:
             require=self.require_task_geometry,
             require_wall_height=self.require_wall_height,
         )
+        if self.hand_forecast is not None and self.column_camera is not None:
+            from .v21_hand_forecast import in_picture
+            self.column_camera = in_picture(self.column_camera, self.hand_forecast, service.owner)
         self.planner = AlignmentCEM(self.response, lower=bounds[0], upper=bounds[1], column_camera=self.column_camera,
                                     task_geometry=self.task_geometry, require_task_geometry=self.require_task_geometry,
                                     require_wall_height=self.require_wall_height,
@@ -3003,8 +3161,12 @@ class AlignmentCEMAdapter:
             )
             self.planner.grip_latch = self.latch
         if self.wrist_token_memory:
+            from .blank_pictures import BlankPictures
             from .wrist_token_memory import WristTokenMemory
-            self.wrist_memory = WristTokenMemory()
+            self.wrist_memory, self.blank_pictures = WristTokenMemory(), BlankPictures()
+            if self.column_camera is not None:
+                from .mirrored_actor import Mirror
+                self.mirror = Mirror(self.column_camera.to_hinges)
         # A model that reads where the object goes (V21Config.place_relative, training overhaul doc section 17) carries
         # that token in its state; the CEM then aligns to the very token the Actor sees. Earlier models: the service's
         # DINO targets, as before.
@@ -3042,7 +3204,7 @@ class AlignmentCEMAdapter:
             hold_px=None if self.hold_px is None else self.hold_px.tolist(),
             wrist_drop_zone=None if registration is None else {key: registration[key] for key in
                                                                ('path', 'sha256', 'source', 'centre_px', 'radius_px')},
-            open_from=OPEN_GRIP, max_offset_wrist_box=MAX_OFFSET.tolist(),
+            open_from=self.open_grip, max_offset_wrist_box=MAX_OFFSET.tolist(),
             plane_law=dict(solver='bounded_fk_lm_box_qp', reach_mm=PLANE_LAW_REACH_MM,
                            stop_mm=PLANE_LAW_STOP_MM, max_iters=PLANE_LAW_MAX_ITERS,
                            step_support_schema=STEP_SUPPORT['schema'],
@@ -3064,9 +3226,9 @@ class AlignmentCEMAdapter:
             align_roll=dict(on=self.planner.align_roll, max_offset=self.planner.max_roll_offset,
                             axis_order=('wrist', 'column', 'none'),
                             min_object_mm=(None if self.task_geometry is None else
-                                           round((1. - FISH_LENGTH_AGREE) * self.task_geometry['object_length_mm'], 2)),
+                                           round(1000. * length_bounds_m(self.task_geometry)[0], 2)),
                             max_object_mm=(None if self.task_geometry is None else
-                                           round((1. + FISH_LENGTH_AGREE) * self.task_geometry['object_length_mm'], 2)),
+                                           round(1000. * length_bounds_m(self.task_geometry)[1], 2)),
                             length_agree=FISH_LENGTH_AGREE,
                             fish='one object axis: wrist outline on table when presence >= FOUND, '
                                  'cells >= MIN_CELLS, within NEAR_FISH_MM, length in (grasp_jaw_gap_mm, 1.25*L]; '
@@ -3097,7 +3259,7 @@ class AlignmentCEMAdapter:
                           encoder_resolution_source=self._encoder_resolution_source,
                           grasp_jaw_reading=self.latch.grasp_jaw_reading,
                           kept_apart=KEPT_APART, closed_grip=CLOSED_GRIP,
-                          lost_plans=LOST_PLANS, release_open=RELEASE_OPEN, open_from=OPEN_GRIP,
+                          lost_plans=LOST_PLANS, release_open=self.latch.release_open, open_from=self.latch.open_grip,
                           release_held_back=('while the gate held_object_solid is not inside the measured container '
                                              'opening (unlimited when over_box=False; releases on over_box=True)'
                                              if self.column_camera is not None else
@@ -3198,8 +3360,7 @@ class AlignmentCEMAdapter:
         geom = getattr(self, 'task_geometry', None)
         if not isinstance(geom, dict) or 'object_length_mm' not in geom:
             return None, None
-        demo_m = float(geom['object_length_mm']) / 1000.
-        return (1. - FISH_LENGTH_AGREE) * demo_m, (1. + FISH_LENGTH_AGREE) * demo_m
+        return length_bounds_m(geom)
 
     def _wrist_fish_axis(self, q, *, col_point=None, record=None):
         """Table-plane object axis from the wrist finder when not held (follows latch) and near."""
@@ -3209,7 +3370,7 @@ class AlignmentCEMAdapter:
         if q.shape != (6,) or not np.isfinite(q).all():
             return None
         latch = getattr(self, 'latch', None)
-        is_held = bool(latch.holding) if latch is not None else bool(float(q[5]) < OPEN_GRIP)
+        is_held = bool(latch.holding) if latch is not None else bool(float(q[5]) < self.open_grip)
         if is_held:
             return None
         if record is None:
@@ -3229,7 +3390,7 @@ class AlignmentCEMAdapter:
                 plane_z=plane_z,
                 wrist_camera=self.wrist_camera, response=resp,
                 min_length_m=min_len_m, max_length_m=max_len_m,
-                max_distance_m=NEAR_FISH_MM / 1000., col_point=col_point,
+                max_distance_m=NEAR_FISH_MM / 1000., col_point=col_point, middle=knows_middle(geom),
             )
         except Exception:
             return None
@@ -3246,7 +3407,8 @@ class AlignmentCEMAdapter:
         record = ((targets.get('targets') or {}).get('pickup') or {}).get('column') or {}
         min_len_m, max_len_m = self._column_axis_bounds()
         try:
-            fish = fish_on_table(self.column_camera, record, max_length_m=max_len_m, height_m=self._object_height_m()[0])
+            fish = fish_on_table(self.column_camera, record, max_length_m=max_len_m, height_m=self._object_height_m()[0],
+                                 middle=knows_middle(getattr(self, 'task_geometry', None)))
         except Exception:
             fish = None
         whole = bool(fish is not None and (min_len_m is None or fish['length_m'] >= min_len_m))
@@ -3272,14 +3434,36 @@ class AlignmentCEMAdapter:
                     axis_source='none' if col_axis is None else 'column')
         return col_axis, note
 
+    def any_way(self):
+        """Whether the jaws may close on the thing whichever way it lies: with even its longest side between them they stop
+        below the reading from which they count as open (open_grip)."""
+        geometry = self.task_geometry
+        if self.column_camera is None or not knows_middle(geometry):
+            return False
+        return bool(float(geometry['object_length_mm'])
+                    < float(self.column_camera.jaw_gap_mm(np.r_[np.zeros(5), self.open_grip])))
+
     def _resolve_fish_axis(self, q):
-        """The object axis (single source order for roll law and close gate):
-        (1) wrist outline when valid, (2) kept whole column outline, (3) None."""
+        """The object axis (single source order for roll law and close gate): (0) of a thing that may be taken any way,
+        the one the jaws lie across already, (1) wrist outline when valid, (2) kept whole column outline, (3) the last
+        valid wrist outline, until a grasp moves the thing, (4) None."""
         col_axis, note = self._fish_axis()
+        if getattr(self.planner, 'align_roll', False) and self.any_way():
+            line = self.column_camera.jaw_line(np.asarray(q, np.float64)[None])[0]
+            if np.isfinite(line).all():
+                if isinstance(note, dict):
+                    note['axis_source'] = 'any'
+                longest = float(self.task_geometry['object_length_mm']) / 1000.           # it may lie between the jaws
+                return dict(direction=np.array((-line[1], line[0])), source='any', length_m=longest, width_m=longest), note
         if not getattr(self.planner, 'align_roll', False):
             return col_axis, note
         wrist_axis = self._wrist_fish_axis(q, col_point=self._column_fish_point())
         chosen = wrist_axis if wrist_axis is not None else col_axis
+        if wrist_axis is not None:
+            self.wrist_axis = dict(wrist_axis, source='wrist_kept', measured_s=float(self.clock()))
+        kept, grasp_s = getattr(self, 'wrist_axis', None), getattr(self, 'grasp_s', None)
+        if chosen is None and kept is not None and (grasp_s is None or kept['measured_s'] > grasp_s):
+            chosen = kept
         if isinstance(note, dict):
             note['axis_source'] = 'none' if chosen is None else str(chosen.get('source') or 'column')
             note['wrist_length_mm'] = None if wrist_axis is None else wrist_axis['length_m'] * 1e3
@@ -3343,12 +3527,42 @@ class AlignmentCEMAdapter:
         rt = self.service.owner.runtime
         if self.wrist_memory is None:
             return rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        from .blank_pictures import any_picture
         imputed, note = self.wrist_memory.begin(self, state)
+        dispatch = bool(getattr(rt, 'recomputing_at_dispatch', False))
+        if not dispatch:                        # before the send it is the same as when the plan was made
+            holding = self.latch is not None and self.latch.holding
+            self.actor_cue = not holding and self._wrist_shows_it(state)
+            self.actor_sees = (any_picture(self) and not self.actor_cue and imputed is None
+                               and not (holding and knows_middle(self.task_geometry)))
+            self.actor_mirror = self._actor_mirror(state)
+        mirror = self.actor_mirror
+        state = self.blank_pictures.state(rt.core, state, picture=self.actor_sees, cue=self.actor_cue,
+                                          dispatch=dispatch, mirror=mirror)
         if imputed is None:
-            return rt.core.act(state, rt.text_ids, command_offsets).commands_position
-        from .wrist_token_memory import actor_token_scope
-        with actor_token_scope(rt.core, imputed, note):
-            return rt.core.act(state, rt.text_ids, command_offsets).commands_position
+            commands = rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        else:
+            from .wrist_token_memory import actor_token_scope
+            with actor_token_scope(rt.core, imputed if mirror is None else mirror.cue(imputed), note):
+                commands = rt.core.act(state, rt.text_ids, command_offsets).commands_position
+        return commands if mirror is None else mirror.joints(commands).clamp(-100., 100.)
+
+    @staticmethod
+    def _wrist_shows_it(state):
+        """Whether the wrist picture of this plan shows the thing: its outline is in the state."""
+        from .wrist_token_memory import as_token, seen
+        return seen(as_token(getattr(state, 'object_relative', None)))
+
+    def _actor_mirror(self, state):
+        """The Mirror (fcpg/mirrored_actor.py) for a trial whose container stands on the arm's right, else None. Decided
+        once per trial, at the first plan after the container was measured."""
+        if not state.history.valid.any():
+            self.mirrored = None                # a new trial: the planner still has the last one's container
+            return None
+        solid = getattr(self.planner, 'box_solid', None)
+        if self.mirrored is None and solid is not None:
+            self.mirrored = bool(solid.centre[1] < 0.)
+        return self.mirror if self.mirrored else None
 
     def _last_grip_command(self, fresh):
         """Last gripper goal held by the servo (from owner.last_hold_record's held_state on both real robot and
@@ -3367,6 +3581,12 @@ class AlignmentCEMAdapter:
                     if np.isfinite(val):
                         return val
         return getattr(self, '_last_sent_grip', None)
+
+    def _lost_into_the_box(self, over_box):
+        """The thing slipped out of the jaws over the box while no camera sees anything: it counts as let go there. Nothing
+        can show where else it went, and searching on, the arm took it out of the box again."""
+        from .blank_pictures import any_picture
+        return bool(over_box and not any_picture(self))
 
     def _sync_clearance_solid(self, *, holding):
         """Register the measured container solid (and holding state) with the single clearance gate
@@ -3445,7 +3665,7 @@ class AlignmentCEMAdapter:
             self.planner.reset()
             self.let_go = False
             self._last_sent_grip = None
-            self.fish_axis, self.grasp_s = None, None
+            self.fish_axis, self.wrist_axis, self.grasp_s = None, None, None
             if self.latch is not None:
                 self.latch.reset()
             if self.column_camera is not None:
@@ -3489,11 +3709,16 @@ class AlignmentCEMAdapter:
         over_box = self._over_box_solid(q)
         held_obj_margin_mm, over_box_source = getattr(self, '_last_over_box_info', (None, None))
         hold_back = (not over_box) if over_box is not None else bool(beside)
+        let_go_mm = (self.task_geometry or {}).get('let_go_jaw_mid_clearance_mm')
+        too_high = bool(over_box and let_go_mm is not None and self._jaw_mid_height_mm(q) > let_go_mm + LET_GO_SLACK_MM)
         # One held decision: step GripLatch BEFORE planner.plan so target, solid gate,
         # wrist axis, and wrist reference all follow the latch only.
         jaw, event = (None, None) if self.latch is None else self.latch.step(
             q[5], actor5[0, :, 5].detach().float().cpu().numpy(), last_sent, box_seen,
-            hold_back=hold_back, over_box=over_box)
+            hold_back=hold_back, over_box=over_box, commanded=self._last_sent_grip, too_high=too_high)
+        if event == 'empty' and self._lost_into_the_box(over_box):
+            event = 'release'
+            record.update(lost_over_the_box_unseen=True)
         if event == 'grasp':
             self.grasp_s = float(self.clock())
         if self._forget_grasp(event, clearance):
@@ -3507,12 +3732,14 @@ class AlignmentCEMAdapter:
             plan_proposal = plan_proposal.copy()
             plan_proposal[:, 5] = jaw
         token = self._token(state)
+        lower_to_mm = let_go_mm if event == 'release_held' and self.latch.lowering else None
         selected, plan = self.planner.plan(
             q, plan_proposal, self._jaw_layout(token, q),
             forecast_fn, admissible, commit=self.mode == 'control', box_token=box_token,
             fish_point=self._column_fish_point(), jaw_height=self._jaw_heights(),
-            box_from_wrist=bool(beside and over_box is not False and margin is not None and margin > -NEAR_BOX_MM), fish_axis=fish_axis,
-            last_sent=last_sent, latch_event=event,
+            box_from_wrist=bool(beside and over_box is not False and margin is not None and margin > -NEAR_BOX_MM
+                                and lower_to_mm is None),       # the wrist picture says nothing about the height
+            fish_axis=fish_axis, last_sent=last_sent, latch_event=event, lower_to_mm=lower_to_mm,
             wrist_pixel=None if self.wrist_camera is None else self._observed_wrist_pixel(token, q))
         record.update(plan, available=True, box_token=None if box_token is None else box_token.tolist())
         if self.dynamics == 'commands':
@@ -3522,16 +3749,18 @@ class AlignmentCEMAdapter:
         reference = self._choose_wrist_reference(q)
         if reference is not None:
             record.update(wrist_reference_next=reference)
-        if self.let_go and q[5] >= OPEN_GRIP and not plan.get('released_over_box'):
+        if self.let_go and q[5] >= self.open_grip and not plan.get('released_over_box'):
             # section 17.120 trial 24: the fish dropped straight below the open jaws still looks between them
             record.update(released_over_box=True, released_over_box_by='grip_latch')
         # 11/04 (sam31hb trial 1): the fish slipped out of the jaws over the box and lay in it; the trial searched on
         in_box = self._fish_in_box()
         if in_box is not None:
             record.update(fish_in_box_margin_mm=in_box)
-            if (in_box >= 0. and q[5] >= OPEN_GRIP and not record.get('released_over_box')
+        in_box_wrist = self._fish_in_box_by_wrist(plan)
+        for seen_by, inside in (('column', in_box), ('wrist', in_box_wrist)):
+            if (inside is not None and inside >= 0. and q[5] >= self.open_grip and not record.get('released_over_box')
                     and not (self.latch is not None and self.latch.holding)):
-                record.update(released_over_box=True, released_over_box_by='column_fish_in_box')
+                record.update(released_over_box=True, released_over_box_by=f'{seen_by}_fish_in_box')
         if self.save_inputs:
             self._save_input(state, record)
         if self.wrist_memory is not None:
@@ -3580,6 +3809,15 @@ class AlignmentCEMAdapter:
                                         held_back=self.latch.held_back,
                                         **getattr(self.latch, 'last_note', {}))
             self.let_go = event == 'release' or (self.let_go and event != 'grasp')
+        if event == 'release' or record.get('released_over_box'):
+            # the arm stays where it lets go, while the jaws open and after it: in that half second it went up to 5 cm
+            # aside and dropped things over the rim, and on a plate, where the thing lies in plain sight, it went down to
+            # take it again
+            still = np.asarray(selected).copy()
+            still[:, :ARM] = q[:ARM]
+            if admissible(still):
+                selected = still
+                record['stays_where_it_lets_go'] = True
         chosen5 = torch.as_tensor(selected, dtype=actor5.dtype, device=actor5.device)[None]
         arm_only = torch.tensor([1.] * ARM + [0.], dtype=actor5.dtype, device=actor5.device)
         self.offset5 = (chosen5 - actor5) * arm_only          # the gripper is the Actor's, held (below) or the rule's
@@ -3598,7 +3836,7 @@ class AlignmentCEMAdapter:
         if getattr(self, 'column_reference_of', None) is None or encoder is None or self.column_camera is None:
             return None
         latch = getattr(self, 'latch', None)
-        near = bool(latch.holding) if latch is not None else bool(q[5] < OPEN_GRIP)
+        near = bool(latch.holding) if latch is not None else bool(q[5] < self.open_grip)
         point = self._column_fish_point()
         if not near and point is not None:
             try:
@@ -3722,6 +3960,20 @@ class AlignmentCEMAdapter:
         if solid is None or kept is None or getattr(self, 'grasp_s', None) is None or not kept['measured_s'] > self.grasp_s:
             return None
         return footprint_margin_mm(solid, kept['centre'])
+
+    def _fish_in_box_by_wrist(self, plan):
+        """The same of the place on the table where the wrist camera sees the object: the external camera does not see into
+        a container with high walls."""
+        solid, law = getattr(self.planner, 'box_solid', None), plan.get('plane_law') or {}
+        if (solid is None or getattr(self, 'grasp_s', None) is None or law.get('target_source') != 'wrist_camera'
+                or law.get('target_xy_mm') is None):
+            return None
+        return footprint_margin_mm(solid, np.asarray(law['target_xy_mm'], np.float64) / 1000.)
+
+    def _jaw_mid_height_mm(self, q):
+        """How high the point between the fingertips is over the table (mm), as the planner measures it."""
+        camera = self.planner.camera
+        return 1000. * float(np.asarray(camera.jaw(np.asarray(q, np.float64).reshape(1, 6)), np.float64)[0, 2] - float(camera.table_z))
 
     def _jaw_clearance_mm(self, q):
         """The jaws' height above the table (mm) by the service's own clearance gate, or None when it has none."""

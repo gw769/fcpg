@@ -516,32 +516,30 @@ class TrialOwner:
                     policy_tokens[valid] = self.model_tokens.encode(pictures[valid])
         # a learned finder or judge made on the model's encoder reads these (fcpg/v21_live_service.py, 17.56)
         self.last_model_tokens = tokens
+        self.last_token_joints = q_images          # the joints each was taken at (fcpg/v21_hand_forecast.py)
         self.last_model_prefix = prefix
         relative = place = None
         if getattr(self, 'object_relative', None) is not None:
-            wrist_held = bool((self.lens_cover_status.get("wrist") or {}).get("within_paper_window"))
+            # A covered wrist lens is no observation: no token of it is handed on (fcpg/v21_source_evidence.py refuses
+            # one). The planner carries the last one seen along by the joints (fcpg/wrist_token_memory.py).
             if valid[0]:
                 vector = self.object_relative.encode(rgb[0], q_images[0])
                 self.last_object_relative = vector.tolist()
-            elif wrist_held:
-                vector = np.asarray(getattr(self, "last_object_relative", np.zeros(8, np.float32)), np.float32)
             else:
                 vector = np.zeros(8, np.float32)
                 if hasattr(self.object_relative, "clear_observation"):
                     self.object_relative.clear_observation()
                 self.last_object_relative = vector.tolist()
             diagnostic=(getattr(self.object_relative,'last_diagnostic_vector',vector)
-                        if valid[0] or wrist_held else np.zeros(8,np.float32))
+                        if valid[0] else np.zeros(8,np.float32))
             self.last_object_diagnostic=np.asarray(diagnostic,np.float32).tolist()
             relative = torch.as_tensor(vector, device=self.device)[None]
             # Where the object goes (training overhaul doc section 17): the same encoder, the same wrist picture and
-            # jaw pair, only for a model that reads it; a covered wrist keeps the last one like the object token.
+            # jaw pair, only for a model that reads it; none from a covered wrist, like the object token.
             if getattr(getattr(self.runtime, 'core', None), 'config', None) is not None and \
                     getattr(self.runtime.core.config, 'place_relative', False):
                 if valid[0]:
                     place_vector = self.object_relative.encode_place(rgb[0], q_images[0])
-                elif wrist_held:
-                    place_vector = np.asarray(getattr(self, 'last_place_relative', np.zeros(8, np.float32)), np.float32)
                 else:
                     place_vector = np.zeros(8, np.float32)
                 self.last_place_relative = np.asarray(place_vector, np.float32).tolist()

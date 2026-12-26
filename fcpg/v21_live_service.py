@@ -731,6 +731,11 @@ class V21LiveService:
             if (column_model_path is None and primary_model.config.get('conditional')
                     and (ref_vecs is not None or primary_blob.get('column_reference') is not None)):
                 column_model_path = config['model']
+            # external_model: the external camera's own finder, for the thing and for the box
+            # (scripts/train_v21_external_finder.py); its thresholds stay at FOUND
+            external_path = config.get('external_model')
+            if external_path is not None:
+                column_model_path = external_path
             if box_model_path is not None and self.wrist_drop_zone is not None:
                 raise ValueError('the learned box finder (section 17.57) replaces the wrist drop-zone registration')
             if DINOV2_OFF and box_model_path is None:
@@ -761,7 +766,7 @@ class V21LiveService:
                               else (ref_bundle.get('presence_threshold_meta') or {}).get('finder_sha256'))
             if ref_finder_sha is not None:
                 for used_as, used_path in (('model', config['model']), ('box_model', box_model_path),
-                                           ('column_model', column_model_path)):
+                                           ('column_model', None if external_path is not None else column_model_path)):
                     if used_path is None:
                         continue
                     used_sha = hashlib.sha256(Path(used_path).expanduser().read_bytes()).hexdigest()
@@ -769,10 +774,14 @@ class V21LiveService:
                         raise ValueError(
                             f'finder references {config["references"]!r} carry presence thresholds measured with '
                             f'finder sha256 {ref_finder_sha}, but {used_as} {str(used_path)!r} is {used_sha}')
+            if external_path is not None:
+                ref_thrs, ref_rsns = ({k: v for k, v in (given or {}).items() if not k.startswith('column_')}
+                                      for given in (ref_thrs, ref_rsns))
             if box_model_path is not None:
                 box = LearnedBoxFinder(box_model_path, device=dev, references=ref_vecs,
                                        loaded=load_once(box_model_path),
-                                       presence_thresholds=ref_thrs, presence_threshold_reasons=ref_rsns)
+                                       presence_thresholds=ref_thrs, presence_threshold_reasons=ref_rsns,
+                                       column_loaded=None if external_path is None else load_once(external_path))
                 if ref_bundle is not None and box.encoder != ref_bundle['encoder']:
                     raise ValueError(f"box finder encoder {box.encoder!r} != references {ref_bundle['encoder']!r}")
             # 11/03: the wrist finder's reference from the column picture of the same exposure (TextWristEncoder)

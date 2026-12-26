@@ -27,7 +27,9 @@ TABLE_CENTRE = (0.30, 0.0)
 # (the code's FK is 7.3 mm higher than the calibrated arm at low poses; resting jaws read
 # -23.6 mm by the code's FK on the robot). The base stands on a mounting block of that height.
 TABLE_Z = -0.0309
-OBJECT_CONTACT = dict(condim="4", friction="1.0 0.01 0.001", solref="0.004 1", solimp="0.95 0.99 0.001")
+# condim 6: with 4 the third friction number, against rolling, does not count, and a bottle lying on the table rolled away
+# by itself. The fish keeps 4 (sim/objects.py FISH_SOFT)
+OBJECT_CONTACT = dict(condim="6", friction="1.0 0.01 0.001", solref="0.004 1", solimp="0.95 0.99 0.001")
 
 # The external ("column") camera of our robot, as set up in the earlier SO-101 MuJoCo scene of the project:
 # 38 cm in front of the base, 31 cm to its right, 29 cm up, looking back at the work area.

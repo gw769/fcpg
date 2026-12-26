@@ -33,12 +33,14 @@ FISH_REGION_Y = (-0.17, 0.0)
 
 
 def fish_scene(placement, *, box=None, tube=True, table="wood_robot.png", light=None, column=None, extra_things=(),
-               backdrop=None):
-    """box: dict(x, y, yaw) for the paper box (default: where it stood in the robot trials)."""
+               backdrop=None, thing=None, container=None):
+    """box: dict(x, y, yaw) for the paper box (default: where it stood in the robot trials). thing, container: others
+    (sim/objects.py) in place of the fish and the paper box; in the scene they keep the names "fish" and "box"."""
     box = dict(x=BOX_POS[0], y=BOX_POS[1], yaw=BOX_YAW) if box is None else box
-    things = [dict(name="fish", role="target", spec=objects.fish(),
-                   pos=[placement["x"], placement["y"], TABLE_Z + 0.001], yaw=float(placement["yaw"]), free=True, density=900),
-              dict(name="box", role="container", spec=objects.paper_box(),
+    things = [dict(name="fish", role="target", spec=thing or objects.fish(),
+                   pos=[placement["x"], placement["y"], TABLE_Z + 0.001], yaw=float(placement["yaw"]), free=True,
+                   density=600 if thing else 900),
+              dict(name="box", role="container", spec=container or objects.paper_box(),
                    pos=[box["x"], box["y"], TABLE_Z], yaw=float(box["yaw"]), free=False)]
     if tube:
         things.append(dict(name="tube", role="distractor", spec=objects.blue_tube(),

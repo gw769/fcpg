@@ -1,4 +1,5 @@
-"""Remember the last seen wrist object token and update its (dx, dy) by the joints while the wrist frame is missing.
+"""Remember the last seen wrist object token and update its (dx, dy) by the joints while the wrist frame is missing, or
+while it shows only a part of a thing that was seen whole before.
 
 Uses only the planner's own wrist response (fcpg.v21_alignment_cem.GeometricResponse / WristResponse and
 geometric_shift). No new learned model, no calibration files, and no simulator camera or truth. Default OFF on
@@ -11,7 +12,14 @@ import contextvars
 
 import numpy as np
 
-from .v21_alignment_cem import ARM, IMAGE, OPEN_GRIP, GeometricResponse, WristResponse, geometric_shift
+from .v21_alignment_cem import (ARM, IMAGE, NEAR_FISH_MM, OPEN_GRIP, GeometricResponse, WristResponse,
+                                geometric_shift, knows_middle)
+
+MOVED_MM = 20.          # The middle of the visible part of a thing lies up to about 16 mm beside the middle of the whole. A look
+                        # of a part further than this from where the whole was seen: the thing was moved
+LOOK_NEAR_MM = 60.      # With the jaws further than this from the fish the wrist camera is 17 to 24 mm wrong about its place in
+                        # the median and the external camera 8; from nearer they are equally good (1,700 looks in simulated
+                        # trials)
 
 _ACTIVE = contextvars.ContextVar('v21_wrist_token_memory_active', default=None)
 
@@ -85,6 +93,17 @@ def exposure_q(adapter, state):
     if mem_q is not None:
         return mem_q, 'wrist_memory_newest_slot'
     return as_q(state.q), 'state_q'
+
+
+def table_place(adapter, q):
+    """Where the thing in the wrist picture just taken at joints q lies on the table [2] (m); None without a wrist camera
+    model or without an outline."""
+    camera, column = getattr(adapter, 'wrist_camera', None), getattr(adapter, 'column_camera', None)
+    record = getattr(getattr(getattr(adapter.service, 'owner', None), 'object_relative', None), 'last_record', None) or {}
+    if camera is None or column is None or record.get('cog_px') is None:
+        return None
+    point = camera.cast(as_q(q), record['cog_px'], float(column.table_z) + adapter._object_height_m()[0])
+    return None if point is None else np.asarray(point, np.float64)[:2]
 
 
 def move_token(response, token, q0, q1, *, hold_px=None, jaw_midpoint=None):
@@ -227,8 +246,16 @@ class WristTokenMemory:
 
     def step(self, *, response, q, raw_token, wrist_delivered, fresh=False, dispatch=False,
              latch_holding=False, source_q=None, source_q_from=None, now_s=None,
-             hold_px=None, jaw_midpoint=None):
-        """Decide whether to remember or impute for one planning/dispatch step.
+             hold_px=None, jaw_midpoint=None, open_grip=OPEN_GRIP, place=None, column_place=None,
+             cut_off=False, middle_known=True, far=False, project=None):
+        """Decide whether to remember or impute for one planning/dispatch step. place: where on the table raw_token lies
+        (table_place); column_place: where the external camera saw the thing. A remembered look that lies further than
+        NEAR_FISH_MM from that was at something else, and no later look of the wrist camera can correct it. cut_off: the
+        picture shows only a part of the thing (close to the lens, a high one is never seen whole); where the whole of it
+        was seen counts more, by this camera before, for a thing whose middle is known (middle_known) and that was not
+        moved (MOVED_MM). far: the jaws were further than LOOK_NEAR_MM from the thing. Once the pictures stop, a look at a
+        part or from far counts less than the external camera's. project(q, place): the pixel in which a place shows at
+        joints q, with a wrist camera model; without one the planner's response moves the token.
 
         Never mutates external state. Returns `(imputed_token [8] float64 or None, note dict)`.
         """
@@ -252,7 +279,8 @@ class WristTokenMemory:
         if wrist_delivered is None:
             note['reason'] = 'no_endpoint'
             return None, note
-        if wrist_delivered:
+        part = bool(cut_off and middle_known and q[5] >= open_grip and self._seen_whole_at(place))
+        if wrist_delivered and not part:
             if seen(raw):
                 q0 = q.copy() if source_q is None else as_q(source_q)
                 q_src = 'state_q' if source_q is None else (source_q_from or 'provided')
@@ -262,6 +290,9 @@ class WristTokenMemory:
                     q=q0,
                     q_source=q_src,
                     plan_index=plans,
+                    place=place,
+                    whole=not cut_off,
+                    exact=not (cut_off or far),
                 )
                 note['reason'] = 'frame_delivered_token_remembered'
             else:
@@ -270,29 +301,38 @@ class WristTokenMemory:
         if self._off:
             note['reason'] = 'off_after_latched_grasp'
             return None, note
-        if not q[5] >= OPEN_GRIP:
+        if not q[5] >= open_grip:
             note['reason'] = 'jaws_not_open'
             return None, note
         if self._memory is None:
             note['reason'] = 'never_seen_this_trial'
             return None, note
-        moved, delta_px, why = self.move(
-            response, self._memory['token'], self._memory['q'], q,
-            hold_px=hold_px, jaw_midpoint=jaw_midpoint,
-        )
+        if self._memory['place'] is not None and column_place is not None:
+            apart_mm = 1000. * float(np.linalg.norm(self._memory['place'] - np.asarray(column_place, np.float64)[:2]))
+            if apart_mm > NEAR_FISH_MM:
+                note.update(reason='seen_elsewhere_than_by_the_external_camera', apart_mm=apart_mm)
+                return None, note
+        at = self._memory['place']
+        if at is not None and not self._memory['exact'] and column_place is not None:
+            at, note['place_from'] = np.asarray(column_place, np.float64)[:2], 'the external camera'
+        moved, delta_px, why = (
+            self.move(response, self._memory['token'], self._memory['q'], q, hold_px=hold_px, jaw_midpoint=jaw_midpoint)
+            if project is None or at is None else
+            self._shown_at(project(q, at), hold_px if hold_px is not None else jaw_midpoint(q)))
         if moved is None:
             out, used = self._memory['token'].copy(), 'hold_fallback'
             note['fallback_reason'] = why
         else:
             out = moved
-            used = 'geometric' if isinstance(response, GeometricResponse) else 'linear'
+            used = ('camera' if project is not None and at is not None else
+                    'geometric' if isinstance(response, GeometricResponse) else 'linear')
             note['delta_px'] = delta_px.tolist()
         if out.shape != (8,) or not np.isfinite(out).all() or not out[0] > .5:
             raise RuntimeError(f'wrist_token_memory: imputed token is not a valid seen 8-vector: {out}')
         note.update(
             applied=True,
             used=used,
-            reason=None,
+            reason='only_a_part_in_the_picture' if part else None,
             source_time=self._memory['time'],
             source_q=self._memory['q'].tolist(),
             source_q_from=self._memory['q_source'],
@@ -300,6 +340,20 @@ class WristTokenMemory:
             token_after=out.tolist(),
         )
         return out, note
+
+    def _seen_whole_at(self, place):
+        """Whether the whole thing was seen before, about where the part in the picture lies now."""
+        m = self._memory
+        return bool(not self._off and m is not None and m['whole'] and m['place'] is not None and place is not None
+                    and 1000. * np.linalg.norm(np.asarray(place) - m['place']) <= MOVED_MM)
+
+    def _shown_at(self, pixel, reference):
+        """As move_token, for a centre that shows at `pixel` (letterbox224), counted from the reference pixel."""
+        out = self._memory['token'].copy()
+        out[2:4] = (np.asarray(pixel, np.float64) - np.asarray(reference, np.float64)) / IMAGE
+        if not np.isfinite(out).all():
+            return None, None, 'not_in_front_of_the_camera'
+        return out, (out[2:4] - self._memory['token'][2:4]) * IMAGE, None
 
     def begin(self, adapter, state):
         """Prepare one `AlignmentCEMAdapter.builder` invocation -> `(imputed or None, note)`."""
@@ -311,9 +365,13 @@ class WristTokenMemory:
         raw = getattr(state, 'object_relative', None)
         raw_token = None if raw is None else raw.detach().float().cpu().numpy().reshape(-1)
         got = wrist_frame_delivered(adapter)
-        src_q, src_q_from = (None, None)
+        src_q, src_q_from, place, far = None, None, None, False
         if got and seen(as_token(raw_token)):
             src_q, src_q_from = exposure_q(adapter, state)
+            place = table_place(adapter, src_q)
+            if place is not None:
+                jaws = np.asarray(adapter.column_camera.jaw(as_q(src_q)[None]), np.float64).reshape(-1)[:2]
+                far = bool(1000. * np.linalg.norm(place - jaws) > LOOK_NEAR_MM)
         latch = getattr(adapter, 'latch', None)
         encoder = getattr(getattr(adapter.service, 'owner', None), 'object_relative', None)
         jaw_mid = (
@@ -333,11 +391,27 @@ class WristTokenMemory:
             now_s=float(state.time.reshape(-1)[0]),
             hold_px=getattr(adapter, 'hold_px', None),
             jaw_midpoint=jaw_mid,
+            open_grip=getattr(adapter, 'open_grip', OPEN_GRIP),
+            place=place,
+            column_place=adapter._column_fish_point(),
+            cut_off=bool((getattr(encoder, 'last_record', None) or {}).get('cut_off')),
+            middle_known=knows_middle(getattr(adapter, 'task_geometry', None)),
+            far=far,
+            project=self._project(adapter),
         )
         self._active_token = imputed
         self._active_state = state if imputed is not None else None
         self._last_note = note
         return imputed, note
+
+    @staticmethod
+    def _project(adapter):
+        """(q, place [2]) -> the pixel in which the middle of the thing lying there shows; None without a wrist camera model."""
+        camera, column = getattr(adapter, 'wrist_camera', None), getattr(adapter, 'column_camera', None)
+        if camera is None or column is None:
+            return None
+        height = float(column.table_z) + adapter._object_height_m()[0]
+        return lambda q, place: camera.project(q, np.append(place, height)[None])[0]
 
     def finish(self, record, *, latch=None, dispatch=False):
         """Clear the active token after `builder`/`_at_dispatch`, update latch state, and attach the note."""

@@ -239,14 +239,15 @@ def reference(tokens, coverage):
     return (acc / total).astype(np.float32)
 
 
-def _largest_component(prob):
-    """Keep only the 8-connected component of prob >= FOUND with the highest probability mass."""
+def _surest_component(prob):
+    """Keep only the 8-connected component of prob >= FOUND with the highest probability anywhere in it. Not the largest: of
+    a small thing that lies far away, something bigger that is marked faintly as well would take the place."""
     import cv2
     mask = (prob >= FOUND).astype(np.uint8)
     n_cc, labels = cv2.connectedComponents(mask, connectivity=8)
     if n_cc <= 2:
         return prob
-    best = max(range(1, n_cc), key=lambda cc: float(prob[labels == cc].sum()))
+    best = max(range(1, n_cc), key=lambda cc: float(prob[labels == cc].max()))
     return np.where(labels == best, prob, 0.)
 
 
@@ -256,7 +257,7 @@ def geometry(prob, *, single_component=False):
     islands are dropped before fitting the single target's centre and principal axes."""
     prob = np.asarray(prob, np.float64)
     if single_component:
-        prob = _largest_component(prob)
+        prob = _surest_component(prob)
     keep = prob >= FOUND
     cells = int(keep.sum())
     out = dict(found=cells >= MIN_CELLS, cells=cells, peak=float(prob.max()))
@@ -494,6 +495,14 @@ def _encoder_base():
     return Sam3ObjectRelativeEncoder
 
 
+def cut_off(outline, raw_size=(640, 480), margin=2):
+    """Whether an outline [64, 64] comes within `margin` cells of the picture's edge: only a part of the thing is seen."""
+    band = (SIDE - raw_size[1] * SIDE / raw_size[0]) / 2.
+    top, bottom = int(np.ceil(band / 3.5)) + margin, int(np.floor((SIDE - band) / 3.5)) - margin
+    ys, xs = np.nonzero(np.asarray(outline) >= .5)
+    return bool(not len(ys) or ys.min() < top or ys.max() >= bottom or xs.min() < margin or xs.max() >= 64 - margin)
+
+
 def _centre_presence_eval(model, x, ref, started, *, single_component=False, presence_threshold=FOUND):
     """Unified forward and geometry extraction for centre_presence=True finder heads
     (wrist fish, column fish, wrist/column box)."""
@@ -625,7 +634,7 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
                           width_px=r['width_px'], score=r['presence'], finder_score=r['presence'],
                           presence=r['presence'], presence_threshold=self.presence_threshold,
                           presence_threshold_reason=self.presence_threshold_reason,
-                          cells=int(g['cells']), source=SOURCE, available=True)
+                          cells=int(g['cells']), cut_off=cut_off(r['prob']), source=SOURCE, available=True)
             return record, info
         logits = self.model(x, ref)
         prob = torch.sigmoid(logits.float())
@@ -771,9 +780,11 @@ class LearnedBoxFinder:
     released_over_box; the service's drop goal reads the column one."""
 
     def __init__(self, model_path, device='cpu', *, references=None, loaded=None,
-                 presence_thresholds=None, presence_threshold_reasons=None):
+                 presence_thresholds=None, presence_threshold_reasons=None, column_loaded=None):
         self.device = torch.device(device)
         self.model, blob = load(model_path, self.device) if loaded is None else loaded
+        # column_loaded: the external camera's own finder (scripts/train_v21_external_finder.py)
+        self.models = dict(wrist=self.model, column=self.model if column_loaded is None else column_loaded[0])
         if references is None:
             if not self.model.config['conditional'] or any(blob.get(f'{v}_box_reference') is None for v in BOX_VIEWS):
                 raise ValueError('the box finder is a conditional finder trained with --box-pairs (section 17.57)')
@@ -829,7 +840,7 @@ class LearnedBoxFinder:
         if getattr(self.model, 'centre_presence', False):
             thr_v = self.presence_thresholds[view]
             rsn_v = self.presence_threshold_reasons[view]
-            r = _centre_presence_eval(self.model, x, self.references[view], started, presence_threshold=thr_v)
+            r = _centre_presence_eval(self.models[view], x, self.references[view], started, presence_threshold=thr_v)
             self.last_prob[view] = r['prob']
             g = r['g']
             info = dict(cells=g['cells'], peak=g['peak'], presence=r['presence'],
@@ -842,7 +853,7 @@ class LearnedBoxFinder:
                         axis_px=r['axis_px'], length_px=r['length_px'], width_px=r['width_px'],
                         score=r['presence'], presence_threshold=thr_v, presence_threshold_reason=rsn_v,
                         theta_image=r['theta'], cells=int(g['cells']), finder=info)
-        logits = self.model(x, self.references[view])
+        logits = self.models[view](x, self.references[view])
         prob = torch.sigmoid(logits.float())[0].cpu().numpy()
         self.last_prob[view] = prob
         g = geometry(prob)
