@@ -295,13 +295,19 @@ trained for LIBERO's Franka arm and asked every variant once, with a version tha
 Bold: the highest of these five. CogACT2's numbers are means of five runs. On LIBERO itself, without variants, it is
 97.2 % (1943 of 2000 episodes).
 
+Higher totals that we know of, besides CogACT2: 94.8 % ([Phoenix](https://arxiv.org/abs/2611.24938)), 95.1 %
+([AG-WAM](https://arxiv.org/abs/2611.32722), trained on LIBERO-plus's own varied demonstrations), 95.5 %
+([4DTac](https://arxiv.org/abs/2612.36281)), and, with a language-model agent that steers the policy during the test,
+96.5 % ([Kairos 3.2](https://arxiv.org/abs/2612.00978); 92.9 % without the agent) and 99.4 %
+([InteractVLA](https://arxiv.org/abs/2611.22584); its agent practises in similar scenes first).
+
 The numbers of the others are those of the linked papers, and the conditions are not the same:
 
 - **More demonstrations.** FCPG was trained on LIBERO's own demonstrations (1,956 episodes) and then on about 70,000
   that we made in the simulator, with tables, light, camera positions, start poses and layouts drawn at random.
   CogACT2 and InternW0-Δ saw only LIBERO's own demonstrations of these tasks, after pre-training on very large sets of
-  open data. Of the methods that also train on varied data, the highest published number we know of is 83.5 %
-  ([PokeVLA](https://arxiv.org/abs/2604.20834)).
+  open data. An earlier text here called 83.5 % the highest published number of a method that also trains on varied
+  data. That was wrong: AG-WAM has 95.1 %, [PatchWAM](https://arxiv.org/abs/2609.25961) 91.8 %.
 - **Nothing of LIBERO-plus in the training**: none of its data, textures or settings. An earlier version had been
   tested on LIBERO-plus in October, and our demonstrations were chosen to repair what failed there.
 - **The teacher sees more than the system.** About two thirds of these demonstrations come from a program that reads
