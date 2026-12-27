@@ -268,7 +268,7 @@ start states once, with the version described below.
 | **all** | **88.8** | 1776 / 2000 | 83.1 | 75.9 | 74.0 |
 
 Bold: the highest of these four. The numbers of the others are those of the linked papers, and the conditions are not
-the same: the others learned the tasks from LIBERO's own demonstrations, FCPG also from about 70,000 of our own (see
+the same: GeoAlign-WAM learned the tasks from LIBERO's own demonstrations, FCPG also from about 70,000 of our own (see
 below; none was made with a thing that blocks the view). GeoAlign-WAM is also given point maps in the robot's frame,
 AWAM the depth of the first pictures. What stands in the view also stands in the way: in the long tasks the hand often
 runs against the obstacle and stays there until the time is over (in 106 of the 224 failures it stood still for five
