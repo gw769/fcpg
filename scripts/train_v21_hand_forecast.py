@@ -1,7 +1,7 @@
 """Training of the end-effector projection network (fcpg/v21_hand_forecast.py) on the images of
 scripts/make_camera_pictures.py.
 
-python scripts/train_v21_hand_forecast.py models/hand-forecast.pt --pictures TRAIN ROOMS --held-out HELD_OUT --work WORK
+python scripts/train_v21_hand_forecast.py models/hand-forecast.pt --images TRAIN ROOMS --held-out HELD_OUT --work WORK
 
 The images are encoded once by the frozen DINOv3-L, exactly as in the live system (fcpg/v21_live_encoder.py), and the
 tokens (int8, 200 KB per image) are stored in WORK. For every image, 64 query positions of the gripper are sampled anew
@@ -163,7 +163,7 @@ def judge(model, data, rows, close=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
-    ap.add_argument("--pictures", type=Path, nargs="+", required=True)
+    ap.add_argument("--images", "--pictures", dest="pictures", type=Path, nargs="+", required=True)
     ap.add_argument("--held-out", type=Path, nargs="*", default=[], help="folders for evaluation, never used for "
                                                                          "training")
     ap.add_argument("--work", type=Path, required=True, help="folder in which the tokens are stored")

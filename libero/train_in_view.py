@@ -1,7 +1,7 @@
 """Training of the task consistency network (words.InView), which scores how well each of the forty tasks matches the
 first two images; only needed for the paraphrased instructions of LIBERO-plus.
 
-usage: python train_in_view.py --data FOLDER [FOLDER ...] --words models/words.json --out in_view.pt
+usage: python train_in_view.py --data FOLDER [FOLDER ...] --vocabulary models/words.json --out in_view.pt
 
 The more the scenes of the episodes vary (surfaces, illumination, camera, distractors), the better the network isolates
 what is characteristic of a task.
@@ -23,7 +23,8 @@ from fcpg_libero.words import InView, shares
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", nargs="+", type=Path, required=True)
-    ap.add_argument("--words", type=Path, required=True)
+    ap.add_argument("--vocabulary", "--words", dest="words", type=Path, required=True,
+        help="words.json of the released models")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--per-task", type=int, default=240, help="episodes per task")

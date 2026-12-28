@@ -1,7 +1,7 @@
 """Fine-tuning of the object localization network for the external camera, on the images of
 scripts/make_finder_pictures.py.
 
-python scripts/train_v21_external_finder.py models/external-finder.pt --pictures TRAIN --held-out HELD_OUT --work WORK
+python scripts/train_v21_external_finder.py models/external-finder.pt --images TRAIN --held-out HELD_OUT --work WORK
 
 The training starts from models/object-finder.pt, the network for both cameras (fcpg/v21_object_finder.py; same
 architecture, same loss), which remains in use for the wrist camera. For each image the network is queried for the
@@ -106,7 +106,7 @@ class Pictures:
 
 
 def exam_references(folder):
-    """scene id of make_finder_pictures.py --exam -> [2, 1024] external reference features of object and container."""
+    """scene id of make_finder_pictures.py --groups -> [2, 1024] external reference features of object and container."""
     def of(number):
         from sim import exam
         group, index = exam.CATEGORIES[number // 100000], number % 100000
@@ -173,7 +173,7 @@ def judge(model, data, rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
-    ap.add_argument("--pictures", type=Path, nargs="+", required=True)
+    ap.add_argument("--images", "--pictures", dest="pictures", type=Path, nargs="+", required=True)
     ap.add_argument("--held-out", type=Path, nargs="*", default=[])
     ap.add_argument("--references", type=Path, default=None)
     ap.add_argument("--work", type=Path, required=True, help="folder in which the tokens are stored")

@@ -6,13 +6,13 @@ of the arm. Every image has its own viewpoint: in six of ten images an arbitrary
 in front of the arm, in the others one near the camera pose of our robot or its mirror image, but never exactly this
 pose: a network could memorize this one pose and would then contain a calibration of our camera. The arm configuration
 is new in every image, in one of five at or near the initial configuration of a trial, since the planner measures the
-container in the first image of a trial. With --rooms, the table dimensions, the walls, the floor, the mount and the
-colours of the arm also differ in every image, so that only the arm itself reveals the camera pose. The table and wall
-textures are the training set of sim/textures.py; the evaluation (sim/exam.py) uses the other set.
+container in the first image of a trial. With --randomize-room, the table dimensions, the walls, the floor, the mount
+and the colours of the arm also differ in every image, so that only the arm itself reveals the camera pose. The table
+and wall textures are the training set of sim/textures.py; the evaluation (sim/exam.py) uses the other set.
 
 python scripts/make_camera_pictures.py OUT --scenes 1000                          (about 150 images per minute and core)
-python scripts/make_camera_pictures.py OUT_ROOMS --scenes 4000 --first-scene 10000 --rooms
-python scripts/make_camera_pictures.py HELD_OUT --exam randomized_viewpoint unseen_viewpoint --indices 0 100
+python scripts/make_camera_pictures.py OUT_ROOMS --scenes 4000 --first-scene 10000 --randomize-room
+python scripts/make_camera_pictures.py HELD_OUT --groups randomized_viewpoint unseen_viewpoint --indices 0 100
 
 OUT/part-KKK-JJ.npz: images [n, 168, 224, 3] (the letterboxed image without its black bands), joints [n, 6] as read by
 the robot, cameras [n, 13] (axes right, down, forward; position; focal length at 640 x 480), ids [n, 2].
@@ -232,9 +232,10 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--scenes", type=int, default=1000)
     ap.add_argument("--first-scene", type=int, default=0)
-    ap.add_argument("--pictures", type=int, default=24, help="images per scene")
-    ap.add_argument("--rooms", action="store_true", help="another table, room, mount and arm colour in every image")
-    ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP", type=names.group,
+    ap.add_argument("--images", "--pictures", dest="pictures", type=int, default=24, help="images per scene")
+    ap.add_argument("--randomize-room", "--rooms", dest="rooms", action="store_true",
+                    help="another table, room, mount and arm colour in every image")
+    ap.add_argument("--groups", "--exam", dest="exam", nargs="+", default=None, metavar="GROUP", type=names.group,
                     help="images for evaluation instead: the scenes and viewpoints of these groups (sim/names.py)")
     ap.add_argument("--indices", type=int, nargs=2, default=(0, 100))
     ap.add_argument("--shard", default="0/1", help="K/N: this process generates the K-th of N parts")

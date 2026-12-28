@@ -1,7 +1,7 @@
 """Training of the goal offset network, which estimates the offset of the grasped object from its goal position
 (fcpg_libero/place.py).
 
-usage: python train_place.py --data FOLDER [FOLDER ...] --places places.json --out place.pt
+usage: python train_place.py --data FOLDER [FOLDER ...] --goal-positions places.json --out place.pt
 
 Two types of images are used. ov_* folders (rendered by labels.py): the moment before a release, rendered again with
 gripper and object displaced together, so that direction and magnitude of the offset are known. ep_* folders with ground
@@ -126,10 +126,11 @@ def loss_of(p, y, exact):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", nargs="+", type=Path, required=True)
-    ap.add_argument("--places", type=Path, required=True)
+    ap.add_argument("--goal-positions", "--places", dest="places", type=Path, required=True,
+        help="places.json: object and goal of the forty tasks")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=6000)
-    ap.add_argument("--pictures", type=int, default=37_500,
+    ap.add_argument("--images", "--pictures", dest="pictures", type=int, default=37_500,
         help="number of rendered images; one third as many are added from ordinary episodes")
     ap.add_argument("--lr", type=float, default=4e-4)
     args = ap.parse_args()

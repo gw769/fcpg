@@ -91,11 +91,11 @@ DINOV3=/path/to/dinov3 python extract.py data                              # ima
 
 python train_actor.py  --data data --settings models/actor.pt --out out/actor
 python train_actor.py  --data data more --settings models/actor.pt --init out/actor/actor.pt --share more=0.15 \
-    --after-mistakes more=0.7 --steps 12000 --lr 5e-5 --warmup 500 --out out/actor2        # additional type of demonstration
+    --recovery-fraction more=0.7 --steps 12000 --lr 5e-5 --warmup 500 --out out/actor2        # additional type of demonstration
 python train_lewm.py   --data data more --settings models/lewm.pt --out out/lewm
 python train_finder.py --data data --planner models/planner.json --out out/finder.pt
-python train_place.py  --data data --places places.json --out out/place.pt
-python train_in_view.py --data data --words models/words.json --out out/in_view.pt
+python train_place.py  --data data --goal-positions places.json --out out/place.pt
+python train_in_view.py --data data --vocabulary models/words.json --out out/in_view.pt
 ```
 
 Training of the released models:

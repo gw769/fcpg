@@ -3,7 +3,7 @@
 usage: python train_actor.py --data FOLDER [FOLDER ...] --settings models/actor.pt --out FOLDER
   second phase, with a fixed share of additional demonstrations of a new kind:
        python train_actor.py --data FOLDER NEW --settings models/actor.pt --init FIRST/actor.pt --share NEW=0.15 \
-           --after-mistakes NEW=0.7 --steps 12000 --lr 5e-5 --warmup 500 --out SECOND
+           --recovery-fraction NEW=0.7 --steps 12000 --lr 5e-5 --warmup 500 --out SECOND
 
 --settings provides the vocabulary, the joint ranges and the typical increment of every joint, not the weights. The
 released Actor: phase 1, 100,000 steps with a batch size of 256 from random initialization, about eleven hours on one
@@ -122,19 +122,20 @@ def main():
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1.6e-4, help="learning rate; half of it for the reader")
     ap.add_argument("--warmup", type=int, default=1000)
-    ap.add_argument("--pictures", type=int, default=12_000, help="image pairs in GPU memory, 0.65 MB each")
-    ap.add_argument("--renew", type=float, default=3.0, help="episodes exchanged in GPU memory in every step")
-    ap.add_argument("--hide", type=float, default=0.2, help="fraction of masked patches")
+    ap.add_argument("--cached-images", "--pictures", dest="pictures", type=int, default=12_000,
+        help="image pairs in GPU memory, 0.65 MB each")
+    ap.add_argument("--exchange-rate", "--renew", dest="renew", type=float, default=3.0,
+        help="episodes exchanged in GPU memory in every step")
+    ap.add_argument("--mask-ratio", "--hide", dest="hide", type=float, default=0.2, help="fraction of masked patches")
     ap.add_argument("--save-every", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true", help="resume from the last saved state in --out")
     ap.add_argument("--init", help="initialize with the weights of this file instead of randomly")
     ap.add_argument("--share", nargs="*", default=[], help="FOLDER=SHARE: fraction of the samples drawn from this "
                                                            "folder")
-    ap.add_argument("--after-mistakes", nargs="*", default=[], help="FOLDER=SHARE: for the episodes of this folder "
-                                                                    "that begin with an erroneous motion, fraction of "
-                                                                    "the samples drawn from the segments immediately "
-                                                                    "after it (otherwise 0.3)")
+    ap.add_argument("--recovery-fraction", "--after-mistakes", dest="after_mistakes", nargs="*", default=[],
+        help="FOLDER=FRACTION: for the episodes of this folder that begin with an erroneous motion, fraction of the "
+             "samples drawn from the segments immediately after it (otherwise 0.3)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.backends.cuda.matmul.allow_tf32 = True

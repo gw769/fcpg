@@ -86,7 +86,8 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--warmup", type=int, default=500)
-    ap.add_argument("--pictures", type=int, default=5000)
+    ap.add_argument("--cached-images", "--pictures", dest="pictures", type=int, default=5000,
+        help="image pairs in GPU memory, 0.65 MB each")
     ap.add_argument("--save-every", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()

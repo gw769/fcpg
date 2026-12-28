@@ -152,7 +152,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("socket")
     ap.add_argument("--models", required=True)
-    ap.add_argument("--most", type=int, default=32, help="maximum batch size")
+    ap.add_argument("--max-batch", "--most", dest="most", type=int, default=32, help="maximum batch size")
     args = ap.parse_args()
     networks = Networks(args.models)
     waiting = queue.Queue()

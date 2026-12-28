@@ -1,7 +1,7 @@
 """Training labels of the object localization network and of the goal offset network, rendered by the simulator from
 recorded episodes (exam.py --record).
 
-usage: python labels.py FOLDER [FOLDER ...] --models models [--drawn 24]
+usage: python labels.py FOLDER [FOLDER ...] --models models [--renders 24]
 
 For the object localization network, finder.npz in every ep_* folder: for every patch of the wrist image, the fraction
 covered by an object that still has to be grasped, the position of the object centre within the patch, and its depth.
@@ -179,7 +179,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--models", type=Path, required=True)
-    ap.add_argument("--drawn", type=int, default=24, help="rendered images per goal position")
+    ap.add_argument("--renders", "--drawn", dest="drawn", type=int, default=24,
+        help="rendered images per goal position")
     args = ap.parse_args()
     take, tasks = json.loads((args.models / "planner.json").read_text())["take"], {}
     for p in (p for f in args.folders for p in sorted(f.glob("ep_*")) if not (p / "finder.npz").exists()):
