@@ -1,5 +1,6 @@
-"""sim/prolonged_occlusion.py: the arm moves for the given time and returns, also if a path is blocked; and the target input
-of the Actor (fcpg/v21_target_token.py) remains finite in all configurations on the way."""
+"""sim/prolonged_occlusion.py: the arm moves for the given time and returns, also if a path is blocked, without coming
+close to the objects; and the target input of the Actor (fcpg/v21_target_token.py) remains finite in all configurations
+on the way."""
 import threading
 from types import SimpleNamespace
 
@@ -11,18 +12,23 @@ pytest.importorskip("mujoco")
 
 from fcpg.v21_target_token import TargetToken               # noqa: E402
 from sim import tasks                                       # noqa: E402
-from sim.prolonged_occlusion import RandomMotion, prediction_error      # noqa: E402
+from sim.env import SimEnv                                  # noqa: E402
+from sim.prolonged_occlusion import RandomMotion, Scene, prediction_error           # noqa: E402
 
 START = np.array((0., -40., 60., 40., -40., 31.))
+NEAR = np.array((-27.7, 8.3, 30.2, 27.1, 1.6, 31.8))         # a configuration at the object, close to the table
 
 
 class Arm:
     """An arm that tracks every command exactly. wall: limit of the pan joint, enforced only at execution."""
-    def __init__(self, wall=None):
-        self.q, self.now, self.goal, self.sent = START.copy(), 100., START.copy(), []
+    def __init__(self, wall=None, start=START, fish=(0.30, 0.20)):
+        self.q, self.now, self.goal, self.sent = start.copy(), 100., start.copy(), []
         self.wall, self.armed = wall, False
         self.runtime = SimpleNamespace(_physical=self.check)
-        self.io = SimpleNamespace(robot=SimpleNamespace(read_q=lambda: self.q.copy(), goal=self.goal), clock=lambda: self.now)
+        env = SimEnv(tasks.fish_scene(dict(x=fish[0], y=fish[1], yaw=0.0), tube=False), render=False)
+        env.reset(start, settle_s=0.)
+        self.io = SimpleNamespace(clock=lambda: self.now, robot=SimpleNamespace(
+            read_q=lambda: self.q.copy(), goal=self.goal, env=env, lock=threading.Lock()))
         self.bridge = SimpleNamespace(plan_from_completed_observation=self.plan, execute=self.execute)
         self.kinematics = SimpleNamespace(forward_gripper_poses=lambda q: np.tile(np.eye(4), (len(q), 1, 1)))
         self.stop_event, self.device = threading.Event(), "cpu"
@@ -49,7 +55,7 @@ def test_it_moves_for_the_time_and_comes_back(wall):
     motion = RandomMotion(arm, 60.)
     record = motion.run(seed=3)
     assert record["moved_s"] >= 60. and arm.now - 100. >= record["moved_s"]
-    assert np.abs(arm.q - START).max() < 2.5                # the configuration at the interruption
+    assert np.abs(arm.q - START).max() < 1e-3               # the configuration at the interruption
     sent = np.concatenate(arm.sent)
     assert np.abs(sent[:, 5] - START[5]).max() < 1e-4       # constant gripper opening
     assert record["way"] > 200. and np.ptp(sent[:, 0]) > 10.
@@ -57,6 +63,19 @@ def test_it_moves_for_the_time_and_comes_back(wall):
     if wall is not None:
         assert sent[:, 0].max() <= wall
     assert len(record["blocks"]) == len(arm.sent) and record["blocks"][0]["units"] == pytest.approx(1.)
+
+
+@pytest.mark.parametrize("fish, start_mm", [((0.33, 0.05), (20., 50.)), ((0.29, 0.06), (0., 10.))])
+def test_the_gripper_keeps_its_distance_from_the_objects(fish, start_mm):
+    arm = Arm(start=NEAR, fish=fish)
+    RandomMotion(arm, 30.).run(seed=1)
+    scene, way = Scene(arm.io.robot, NEAR[5]), np.concatenate((NEAR[None], *arm.sent))[:, :5]
+    distance, height = (1000. * np.array([f(q) for q in way]) for f in (scene.distance, scene.height))
+    assert start_mm[0] < distance[0] < start_mm[1] and height[0] < 60.
+    first, last = np.flatnonzero(height > 150.)[[0, -1]]
+    assert height[first:last].min() > 140.                  # never close to the table in between
+    for part in (distance[:first], distance[last:][::-1]):  # 2 cm, or a distance that does not decrease
+        assert (part >= np.minimum(20., np.maximum.accumulate(part)) - 1.5).all()
 
 
 def test_the_same_seed_gives_the_same_motion():

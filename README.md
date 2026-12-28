@@ -57,8 +57,9 @@ LIBERO benchmarks, are in [`libero/`](libero), with [models of their own](../../
   before the occlusion remain in memory, except where the table states that the memory is cleared. The onset is either
   *early* (after the first action segment) or *late* (when the gripper is within 6 cm of the object), and the
   occlusion lasts to the end of the trial.
-- **Occlusion duration.** 20 to 24 s in the median of the successful trials, depending on the condition, and up to 61
-  s, including the computation time of the planner.
+- **Occlusion duration.** From the onset to the release of the object, including the computation time of the planner:
+  15 to 19 s in the median of the successful trials, depending on the condition, and up to 47 s. Longer durations are
+  evaluated under [Prolonged occlusion](#prolonged-occlusion).
 - **Domain randomization.** Table and wall textures, the floor colour, and the positions, orientations and colours of
   the object, the container and a distractor are drawn at random in every scene; the illumination is not varied. The
   demonstrations show a red fish and a brown box on one table.
@@ -229,6 +230,68 @@ range. The planner also retains the last observed object orientation until the g
 an orientation for six planning steps near the object, the gripper closes as if the object lay across the fingers. If
 the object slips out of the gripper above the container while both cameras are occluded, the system treats it as
 released there, since no observation could reveal its position.
+
+### Prolonged occlusion
+
+In the conditions above the occlusion lasts as long as the task. To extend it, the task is interrupted after the first
+action segment by 60 s or 300 s of random joint motion between configurations with the fingertips 17 to 28 cm above
+the table, at up to 20 units per second and joint. The arm then returns to its last command before the interruption,
+and the policy resumes the task. All paths keep the gripper clear of the objects (known from the simulator, not
+available to the system). Both cameras are occluded from the end of the first action segment to the end of the trial.
+In the control condition the same motion is executed with both cameras available. The scenes are those of the two
+tables above; each was evaluated once per condition. The table lists the successful trials of 100; the duration is
+that from the onset to the end of the trial.
+
+| Interposed random motion | Occlusion duration, median (max.) | Fish and box: full system | Fish and box: w/o LeWM prediction | Unseen objects: full system | Unseen objects: w/o LeWM prediction |
+|---|---|---|---|---|---|
+| none (tables above) | 17–21 s (42 s) | 95 | 94 | 74 | 59 |
+| 60 s | 94–98 s (123 s) | 90 | 92 | 76 | 61 |
+| 300 s | 335–339 s (366 s) | 90 | 92 | 72 | 61 |
+| 300 s, both cameras available (control) | 0 s | 98 | – | 83 | – |
+
+![Left: success rate against the occlusion duration. Right: prediction error of the LeWM against the time since the onset](docs/prolonged-occlusion.svg)
+
+*Left: success rate against the occlusion duration with 95 % Wilson intervals; the first point is the task with both
+cameras available, the second one the occlusion of the uninterrupted task. Right: mean error of the predicted gripper
+position during the 300 s of random motion.*
+
+- **Duration.** After an occlusion of 335 to 339 s in the median (maximum 366 s) the system succeeds in 90 of 100
+  scenes with the fish and in 72 of 100 with unseen objects, against 95 and 74 in the uninterrupted task (*p* = 0.06
+  and 0.82). With the fish the same scenes succeed after 60 s and after 300 s of motion; with unseen objects there is
+  no significant difference (76 and 72, *p* = 0.34).
+- **Stored object position.** The stored object position does not degrade: its median error with respect to the
+  simulator is 6.2 mm (fish) and 7.9 mm (unseen objects) after 300 s of motion, the same as in the uninterrupted task.
+- **LeWM prediction.** The gripper position predicted by the LeWM for 0.5 s ahead deviates from the measured one by
+  3.6 mm on average between 10 and 30 s of the random motion and by 3.7 mm between 240 and 300 s (11.1 mm in both
+  periods if perfect tracking is assumed). The error does not grow with time, because every prediction starts from the
+  measured joint positions. During the same motion with both cameras available it is slightly larger (4.4 mm between
+  240 and 300 s).
+- **Ablation.** With unseen objects the full system succeeds more often than without the LeWM prediction: 76 against
+  61 at 60 s (*p* = 0.003) and 72 against 61 at 300 s (*p* = 0.06). With the fish there is no significant difference
+  (90 against 92 at both durations, *p* = 0.73).
+- **Control with both cameras available.** With both cameras available during and after the 300 s of motion the system
+  succeeds in 98 and 83 of 100 scenes, against 99 and 82 in the uninterrupted task with both cameras available (*p* =
+  1.00 and 1.00). The interruption alone therefore does not lower the success rate. Compared with this condition, 8
+  fewer scenes with the fish and 11 fewer with unseen objects succeed under occlusion (*p* = 0.04 and 0.052; the
+  latter is not significant).
+- **Failures after the interruption.** The five scenes with the fish that succeed only without the interruption are
+  the same at 60 s and at 300 s. All five succeed in the control condition, so these failures originate in the
+  interruption under occlusion and not in its duration. The first action segment after it starts from rest, and its
+  realized alignment deviates from the predicted one by 8.2 mm (60 s) and 8.5 mm (300 s) in the median, against 6.1 mm
+  in the same segment of the uninterrupted task; two segments later there is no such difference (4.3, 4.5 and 5.5 mm).
+  In four of the five scenes a finger comes down on the fish within the first two segments after the interruption. The
+  contact blocks the descent or displaces the fish, which cannot be observed while both cameras are occluded.
+- **Limitations.** The object and the container are static during the occlusion; a displacement caused from outside
+  could not be observed. The random motion displaced no object: the fish did not move, and unseen objects moved by at
+  most 5.4 mm in 300 s, by slow sliding of the simulated object at rest. 2 of the 1000 trials ended with an execution
+  error and count as failures. Five trials of the control condition were restarted because the GPU had run out of
+  memory.
+
+```bash
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/prolonged --categories unseen --indices 200 300 --modes full \
+    --references out/unseen/references --occlude both --random-motion 300     # fish and box: --categories randomized --indices 300 400
+# without LeWM prediction: also --no-world-model; control: without --occlude
+```
 
 ### Comparison with baselines
 
@@ -496,7 +559,7 @@ by the environment variable `FCPG_MODELS`:
 | File | Content |
 |---|---|
 | `checkpoint/` | FCPG reader, Actor and LeWM (17 million parameters) |
-| `object-finder.pt` | object localization network: finds the fish and the box in both images (2 million parameters) |
+| `object-finder.pt` | object localization network: localizes the fish and the box in both images (2 million parameters) |
 | `external-finder.pt` | the same for the external camera, fine-tuned on images from all directions |
 | `object-finder-references.npz` | reference features and dimensions of the simulated fish and box, from two scripted demonstrations in the simulator |
 | `hold-reference.npz` | pose of the fish in the closed gripper, from the two demonstrations on the real arm |
@@ -579,7 +642,7 @@ floating-point rounding.
 | `scripts/train_v21_hand_forecast.py` | trains the end-effector projection network |
 | `scripts/make_finder_pictures.py` | renders such images with masks of procedurally generated objects and containers, for object localization in the external camera |
 | `scripts/train_v21_external_finder.py` | fine-tunes the object localization network of the external camera |
-| `scripts/sim_exam_run.py` | closed-loop evaluation in the simulator; its options select occlusion, viewpoint changes and the ablations |
+| `scripts/sim_exam_run.py` | closed-loop evaluation in the simulator; its options select occlusion, viewpoint changes, prolonged occlusion and the ablations |
 
 ## Training details
 
