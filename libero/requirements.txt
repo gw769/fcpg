@@ -1,0 +1,20 @@
+# the versions the results were taken with (Python 3.11, CUDA 12.8)
+torch==2.8.0
+transformers==4.57.6
+numpy==1.26.4
+opencv-python-headless==5.0.0.93
+scipy==1.16.3
+# the simulator; LIBERO itself is installed from its repository
+robosuite==1.4.1
+mujoco==3.2.3
+bddl==1.0.1
+gym==0.25.2
+easydict
+future
+matplotlib
+pyyaml
+termcolor
+cloudpickle
+# only for LIBERO-plus, which also needs ImageMagick
+scikit-image==0.26.0
+wand==0.7.4

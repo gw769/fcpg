@@ -32,7 +32,8 @@ the external camera or both blocked for 0.5 to 16 seconds. In the second, it for
 
 This repository holds one version of the system: the code, a simulator of our table, and a checkpoint that runs in the
 simulator (see [Models](#models)). The planner in it and the networks that read the external camera have been tested in
-the simulator only, not on the arm.
+the simulator only, not on the arm. The same four parts, trained for the Franka arm of the LIBERO
+benchmarks, are in [`libero/`](libero), with [models of their own](../../releases/tag/2026.12-libero).
 
 ## Results
 
@@ -261,72 +262,124 @@ start states once, with the version described below.
 
 | Success in % | FCPG | episodes | [GeoAlign-WAM](https://arxiv.org/abs/2612.16256) | [AWAM](https://arxiv.org/abs/2610.23396) | [VIM, two cameras](https://arxiv.org/abs/2606.10862) |
 |---|---|---|---|---|---|
-| spatial | **97.8** | 489 / 500 | 84.3 | 84.6 | 83 |
-| goal | **98.6** | 493 / 500 | 85.2 | 84.8 | 81 |
-| object | **97.2** | 486 / 500 | 79.3 | 93.2 | 92 |
-| long | 61.6 | 308 / 500 | **83.7** | 41.0 | 40 |
-| **all** | **88.8** | 1776 / 2000 | 83.1 | 75.9 | 74.0 |
+| spatial | **98.2** | 491 / 500 | 84.3 | 84.6 | 83 |
+| goal | **97.4** | 487 / 500 | 85.2 | 84.8 | 81 |
+| object | **94.2** | 471 / 500 | 79.3 | 93.2 | 92 |
+| long | 68.2 | 341 / 500 | **83.7** | 41.0 | 40 |
+| **all** | **89.5** | 1790 / 2000 | 83.1 | 75.9 | 74.0 |
 
 Bold: the highest of these four. The numbers of the others are those of the linked papers, and the conditions are not
-the same: GeoAlign-WAM learned the tasks from LIBERO's own demonstrations, FCPG also from about 70,000 of our own (see
-below; none was made with a thing that blocks the view). GeoAlign-WAM is also given point maps in the robot's frame,
-AWAM the depth of the first pictures. What stands in the view also stands in the way: in the long tasks the hand often
-runs against the obstacle and stays there until the time is over (in 106 of the 224 failures it stood still for five
-seconds or more).
+the same. GeoAlign-WAM learned the tasks from LIBERO's own demonstrations, FCPG from about 57,000 that a program made in
+the simulator. In 3,181 of these, boxes stand between the external camera and the things. We made them after our first
+version had failed in this test: what stands in the view also stands in the way, and the hand ran against it. No scene
+and no thing of LIBERO-Occ was used for them. GeoAlign-WAM is also given point maps in the robot's frame, AWAM the depth
+of the first pictures. Of the 159 failures in the long tasks, the hand stood still for five seconds or more in 35. The
+Actor alone, without LeWM and planner, has 88.8 %.
 
 ### On LIBERO-plus, a public benchmark
 
 [LIBERO-plus](https://github.com/sylvestf/LIBERO-plus) asks the 40 tasks of LIBERO in 10,030 variants: another camera
 position, another start pose of the arm, another wording, other light, another background, noise in the picture, or
 more and moved things on the table. The same four parts (FCPG reader, Transformer Actor, LeWM, CEM planner) were
-trained for LIBERO's Franka arm and asked every variant once, with a version that had been frozen before.
+trained for LIBERO's Franka arm and asked every variant once.
 
-| Success in % | FCPG | episodes | [CogACT2](https://arxiv.org/abs/2611.37948) | [InternW0-Δ](https://arxiv.org/abs/2609.31394) | [UniWAM](https://arxiv.org/abs/2610.02054) | π0.5 ([here](https://arxiv.org/abs/2603.22078)) |
-|---|---|---|---|---|---|---|
-| camera | **98.0** | 1567 / 1599 | 91.1 | 90.6 | 92.0 | 75.4 |
-| start pose of the arm | **95.3** | 1477 / 1550 | 93.0 | 91.1 | 89.5 | 77.5 |
-| wording | 91.1 | 1400 / 1537 | **95.5** | 92.9 | 92.2 | 85.6 |
-| light | 97.9 | 1118 / 1142 | **99.6** | 95.8 | 97.9 | 96.9 |
-| background | 95.5 | 1028 / 1076 | **99.4** | **99.4** | 97.6 | 94.6 |
-| noise | **97.7** | 1564 / 1601 | 95.9 | 94.0 | 94.3 | 89.7 |
-| layout | 85.4 | 1303 / 1525 | **90.2** | 88.4 | 84.6 | 85.7 |
-| **all** | 94.3 | 9457 / 10030 | **94.6** | 92.8 | 92.6 | 85.7 |
+| Success in % | FCPG | episodes | [InteractVLA](https://arxiv.org/abs/2611.22584), with an agent | [Awomo-0.5I](https://arxiv.org/abs/2612.11741) | [AG-WAM](https://arxiv.org/abs/2611.32722) | [CogACT2](https://arxiv.org/abs/2611.37948) | π0.5 ([here](https://arxiv.org/abs/2603.22078)) |
+|---|---|---|---|---|---|---|---|
+| camera | 98.7 | 1578 / 1599 | **99.5** | 98.6 | 98.4 | 91.1 | 75.4 |
+| start pose of the arm | 97.0 | 1504 / 1550 | **98.9** | 89.9 | 94.5 | 93.0 | 77.5 |
+| wording | 94.8 | 1457 / 1537 | **99.9** | 94.3 | 90.1 | 95.5 | 85.6 |
+| light | 98.0 | 1119 / 1142 | **100.0** | 99.5 | 98.1 | 99.6 | 96.9 |
+| background | 97.0 | 1044 / 1076 | **100.0** | 98.8 | 99.0 | 99.4 | 94.6 |
+| noise | 97.3 | 1557 / 1601 | 98.4 | **99.1** | 98.4 | 95.9 | 89.7 |
+| layout | 91.5 | 1395 / 1525 | **99.2** | 91.0 | 88.9 | 90.2 | 85.7 |
+| **all** | 96.3 | 9654 / 10030 | **99.4** | 95.9 | 95.1 | 94.6 | 85.7 |
 
-Bold: the highest of these five. CogACT2's numbers are means of five runs. On LIBERO itself, without variants, it is
-97.2 % (1943 of 2000 episodes).
+Bold: the highest of these six. Awomo-0.5I's total is the mean of the seven kinds, CogACT2's numbers are means of five
+runs. The highest total we know of is InteractVLA's: a large language model steers a policy during the test, after it has
+practised in similar scenes (98.3 % without the practice). [Kairos 3.2](https://arxiv.org/abs/2612.00978) has 96.5 % with
+such an agent and 92.9 % without. Of the others, the highest we know of after Awomo-0.5I is
+[4DTac](https://arxiv.org/abs/2612.36281) with 95.5 %. On LIBERO itself, without variants, FCPG has
+98.2 % (1963 of 2000 episodes).
 
-Higher totals that we know of, besides CogACT2: 94.8 % ([Phoenix](https://arxiv.org/abs/2611.24938)), 95.1 %
-([AG-WAM](https://arxiv.org/abs/2611.32722), trained on LIBERO-plus's own varied demonstrations), 95.5 %
-([4DTac](https://arxiv.org/abs/2612.36281)), and, with a language-model agent that steers the policy during the test,
-96.5 % ([Kairos 3.2](https://arxiv.org/abs/2612.00978); 92.9 % without the agent) and 99.4 %
-([InteractVLA](https://arxiv.org/abs/2611.22584); its agent practises in similar scenes first).
+This is the third version. Each was finished before it was asked, every question was asked once, and these are all the
+results:
 
-The numbers of the others are those of the linked papers, and the conditions are not the same:
+| Success in % | LIBERO-Occ | its long tasks | LIBERO-plus | LIBERO | demonstrations, and what was new |
+|---|---|---|---|---|---|
+| first | 88.8 | 61.6 | 94.3 | 97.2 | trained on LIBERO's own demonstrations (1,956) and about 70,000 made by us |
+| second | 85.0 | 59.2 | 96.2 | 97.7 | trained on 53,546 made by us and none of LIBERO's own, now also with things far from the arm; the wording is read together with the first picture; all large networks trained again from random weights |
+| third | 89.5 | 68.2 | 96.3 | 98.2 | trained further with 3,181 with boxes in the way; the planner works out by the arm's geometry, no longer along a straight line, where a thing will be in the wrist picture |
 
-- **More demonstrations.** FCPG was trained on LIBERO's own demonstrations (1,956 episodes) and then on about 70,000
-  that we made in the simulator, with tables, light, camera positions, start poses and layouts drawn at random.
-  CogACT2 and InternW0-Δ saw only LIBERO's own demonstrations of these tasks, after pre-training on very large sets of
-  open data. An earlier text here called 83.5 % the highest published number of a method that also trains on varied
-  data. That was wrong: AG-WAM has 95.1 %, [PatchWAM](https://arxiv.org/abs/2609.25961) 91.8 %.
-- **Nothing of LIBERO-plus in the training**: none of its data, textures or settings. An earlier version had been
-  tested on LIBERO-plus in October, and our demonstrations were chosen to repair what failed there.
-- **The teacher sees more than the system.** About two thirds of these demonstrations come from a program that reads
-  the true places of the things from the simulator. During the test the system gets the two cameras, the joints and
-  the wording.
-- **40 tasks.** A text model picks, for every wording, the nearest of the 40 sentences of the training. It is right for
-  92 % of the variants with another wording; with the right sentence the arm then succeeds in 98 %. A task outside the
-  40 cannot be asked.
+The second and the third do not differ on LIBERO-plus by more than chance allows. Most of its variants (6,955 of the
+10,030) begin with the same one start state of their task, so a single arrangement that goes wrong counts dozens of
+times. On 640 new arrangements of our own, without variants, the three versions had 631, 627 and 626.
+
+What was new was chosen after looking at what the version before had failed at, in these tests and in scenes of our own.
+Whether it helped was decided on scenes of our own: with boxes in the way 476 instead of 430 of 560, without
+them 618 instead of 605 of 634.
+
+The numbers of the other methods are those of the linked papers, and the conditions are not the same:
+
+- **More demonstrations, made by a program.** The reader and the Actor were trained on 53,546 demonstrations of the 40
+  tasks from the simulator, about 27 times as many as LIBERO has, with tables, light, camera positions, start poses and
+  layouts drawn at random, and then for a short time with the 3,181 with boxes among them. The program repeats the
+  motions of successful runs of our earlier versions, and those had learned from LIBERO's own demonstrations (1,956
+  episodes). Awomo-0.5I and AG-WAM were trained on LIBERO-plus's own varied demonstrations, Awomo-0.5I also on more of
+  its makers' own; CogACT2 saw only LIBERO's own demonstrations of these tasks, after pre-training on very large sets of
+  open data.
+- **Nothing of LIBERO-plus in the training**: none of its data, textures or settings. But our demonstrations were chosen
+  to repair what earlier versions had failed at in this test.
+- **The teacher sees more than the system.** The program that made the demonstrations reads the true places of the
+  things from the simulator. During the test the system gets the two cameras, the joints and the wording.
+- **40 tasks.** For every wording, a text model and a small network that also sees the first picture pick one of the 40
+  sentences of the training. They are right for 97.7 % of the variants with another wording; with the right sentence
+  the arm then succeeds in 96.7 %. A task outside the 40 cannot be asked.
 - The planner knows the arm's own geometry, where the wrist camera sits on the hand, and how far beside its goal a thing
   may lie to count (from LIBERO's scene files). The noise is LIBERO-plus's own, on pictures of 320 x 240 instead of
   256 x 256.
-- The run was interrupted once because the machine ran out of memory. Episodes that had not ended were run again from
-  the start; no finished episode was repeated.
+- The first version's run was interrupted once because the machine ran out of memory. Episodes that had not ended were
+  run again from the start; no finished episode was repeated.
 
-What brings these successes: on 634 new scenes of our own for the 40 tasks, the whole system succeeded in 603, without
-the LeWM's forecast in 602, and the Actor alone in 597. Where no camera is ever covered, the LeWM and the planner add
-nothing that this test can show; the successes come from the Actor and its training data.
+The code is in [`libero/`](libero), with its own README: the policy server, the test programs and the five training
+programs. The models are in [their own release](../../releases/tag/2026.12-libero).
 
-The code and the models of the LIBERO version are not part of this release; they will follow.
+### What each part is worth
+
+The same scenes once more, with a part taken out. *Without the forecast*, the planner takes every command for reached
+instead of asking the LeWM where the arm will really be. *The Actor alone* has neither LeWM nor planner. Ten trials that
+a full graphics card had cut off were run again.
+
+| Scenes | Whole system | Without the LeWM's forecast | The Actor alone |
+|---|---|---|---|
+| *SO-101, learned from two demonstrations* | | | |
+| fish, the demonstrations' table with nothing else on it | 100 / 100 | 99 / 100 | 0 / 100 |
+| fish, everything random, both cameras working | 99 / 100 | 99 / 100 | 2 / 100 |
+| fish, everything random, external camera covered | 96 / 100 | 96 / 100 | 0 / 100 |
+| fish, everything random, both cameras covered | 95 / 100 | 94 / 100 | 0 / 100 |
+| another thing and container, both cameras working | 82 / 100 | 79 / 100 | 7 / 100 |
+| another thing and container, external camera covered | 78 / 100 | 73 / 100 | 5 / 100 |
+| another thing and container, both cameras covered | 74 / 100 | 59 / 100 | 0 / 100 |
+| 100 further things, both cameras covered | 78 / 100 | 65 / 100 |  |
+| *LIBERO's arm, learned from about 57,000 demonstrations* | | | |
+| scenes of our own | 618 / 634 | 615 / 634 | 615 / 634 |
+| scenes of our own, boxes in the way | 476 / 560 | 472 / 560 | 462 / 560 |
+| LIBERO-Occ | 1,790 / 2,000 | 1,783 / 2,000 | 1,776 / 2,000 |
+
+- **The planner stands in for demonstrations.** After two demonstrations the Actor knows how the task goes, but not
+  exactly where to reach: alone it puts the fish into the box in 2 of 200 scenes, with LeWM and planner in 199. After
+  57,000 it no longer needs them: on LIBERO no difference in the table is larger than chance allows.
+- **The LeWM's forecast counts when there is no picture to correct by and the thing is new.** With both cameras covered
+  from the first half second, 74 of 100 new things came into their containers, without the forecast 59. Since we had
+  looked at several groups of scenes, we asked this one again with 100 further things that had never been used, the rule
+  fixed before: 78 against 65 (16 succeeded only with the forecast, 3 only without). It is mostly the end that goes wrong
+  without it: a planner that takes every command for reached opens the jaws before the arm has arrived. In these 200
+  trials the hand let go beside the container 20 times, with the forecast 3 times. A simple formula does not replace the
+  LeWM: with one gain and one offset per joint in its place, fitted on the simulated arm itself, 131 of these 200 succeed,
+  against 152 with the LeWM and 124 without any forecast. With a camera working and with the fish there is no difference
+  larger than chance.
+- **In one task the planner does harm.** In LIBERO-Occ's milk task a black book stands right beside the milk. When the
+  hand comes near, the network that finds things points to the book. The whole system succeeds in 24 of 50 episodes, the
+  Actor alone in all 50.
 
 ### On the robot's own recordings
 
@@ -345,9 +398,12 @@ between versions of the LeWM: they are new to the model, not to us.
 | both cameras | 2.94 mm | 2.94 mm | 2.94 mm | 3.05 mm | 3.07 mm | 3.24 mm |
 
 With all pictures the error is 2.77 mm, with none 3.16 mm. Without a model it is 14.3 mm if the arm is
-taken to have reached every command, and 18.1 mm if it is taken to stay where it was. The joint error lies between
-0.29 and 0.32 units in all these conditions (an arm joint spans -100 to 100, the gripper 0 to
-100). On the held-out demonstration (demo 3) it is 0.30 units over the first 0.5 s and 0.49 over 4 s.
+taken to have reached every command, and 18.1 mm if it is taken to stay where it was. Simple formulas, fitted on the
+steps of the robot's own runs that the LeWM has learned from, come to 7.6 mm (one gain and one offset per joint),
+4.6 mm (the same, fitted apart for the arm's two servo settings) and 4.4 mm (a linear regression on the commands, the
+joints and the last half second). The joint error of the LeWM lies between 0.29 and 0.32 units in all these conditions
+(an arm joint spans -100 to 100, the gripper 0 to 100). On the held-out demonstration (demo 3) it is 0.30 units over the
+first 0.5 s and 0.49 over 4 s.
 
 The forecast exams are run with:
 
@@ -401,6 +457,9 @@ MUJOCO_GL=egl python scripts/sim_trial.py out/trial --device cuda:0        # or 
 It prints one line per move, ends with `released_over_box, fish in box True`, and leaves the pictures the system saw in
 `out/trial/`.
 
+The models of the LIBERO version are in [a release of their own](../../releases/tag/2026.12-libero); what each file is
+stands in [libero/README.md](libero/README.md).
+
 ## Simulator
 
 `sim/` is a MuJoCo copy of our table that runs the robot code of this repository in closed loop: the SO-101 with our
@@ -432,6 +491,7 @@ fast yours is. On another machine single trials can still go differently, becaus
 | `configs/`, `config/` | camera layouts, camera types, task and robot settings |
 | `v10/` | the task contract the data loader still reads |
 | `sim/` | the simulator, see above; it runs the same robot code |
+| `libero/` | the same four parts for LIBERO's Franka arm, as a package of its own with its own requirements |
 | `third_party/lewm` | LeWorldModel snapshot (MIT, see its `LICENSE` and `UPSTREAM.md`) |
 | `third_party/so_arm100` | SO-ARM100 simulation assets (Apache-2.0, see its `LICENSE`) |
 

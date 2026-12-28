@@ -1,0 +1,980 @@
+[
+ {
+  "index": 0,
+  "suite": "libero_spatial",
+  "task": 0,
+  "name": "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate",
+  "language": "pick up the black bowl between the plate and the ramekin and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 1,
+  "suite": "libero_spatial",
+  "task": 1,
+  "name": "pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate",
+  "language": "pick up the black bowl next to the ramekin and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 2,
+  "suite": "libero_spatial",
+  "task": 2,
+  "name": "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate",
+  "language": "pick up the black bowl from table center and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 3,
+  "suite": "libero_spatial",
+  "task": 3,
+  "name": "pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate",
+  "language": "pick up the black bowl on the cookie box and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 4,
+  "suite": "libero_spatial",
+  "task": 4,
+  "name": "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate",
+  "language": "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 5,
+  "suite": "libero_spatial",
+  "task": 5,
+  "name": "pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate",
+  "language": "pick up the black bowl on the ramekin and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 6,
+  "suite": "libero_spatial",
+  "task": 6,
+  "name": "pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate",
+  "language": "pick up the black bowl next to the cookie box and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 7,
+  "suite": "libero_spatial",
+  "task": 7,
+  "name": "pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate",
+  "language": "pick up the black bowl on the stove and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 8,
+  "suite": "libero_spatial",
+  "task": 8,
+  "name": "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate",
+  "language": "pick up the black bowl next to the plate and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 9,
+  "suite": "libero_spatial",
+  "task": 9,
+  "name": "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate",
+  "language": "pick up the black bowl on the wooden cabinet and place it on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 10,
+  "suite": "libero_object",
+  "task": 0,
+  "name": "pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+  "language": "pick up the alphabet soup and place it in the basket",
+  "places": [
+   {
+    "thing": "alphabet_soup_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 11,
+  "suite": "libero_object",
+  "task": 1,
+  "name": "pick_up_the_cream_cheese_and_place_it_in_the_basket",
+  "language": "pick up the cream cheese and place it in the basket",
+  "places": [
+   {
+    "thing": "cream_cheese_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 12,
+  "suite": "libero_object",
+  "task": 2,
+  "name": "pick_up_the_salad_dressing_and_place_it_in_the_basket",
+  "language": "pick up the salad dressing and place it in the basket",
+  "places": [
+   {
+    "thing": "salad_dressing_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 13,
+  "suite": "libero_object",
+  "task": 3,
+  "name": "pick_up_the_bbq_sauce_and_place_it_in_the_basket",
+  "language": "pick up the bbq sauce and place it in the basket",
+  "places": [
+   {
+    "thing": "bbq_sauce_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 14,
+  "suite": "libero_object",
+  "task": 4,
+  "name": "pick_up_the_ketchup_and_place_it_in_the_basket",
+  "language": "pick up the ketchup and place it in the basket",
+  "places": [
+   {
+    "thing": "ketchup_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 15,
+  "suite": "libero_object",
+  "task": 5,
+  "name": "pick_up_the_tomato_sauce_and_place_it_in_the_basket",
+  "language": "pick up the tomato sauce and place it in the basket",
+  "places": [
+   {
+    "thing": "tomato_sauce_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 16,
+  "suite": "libero_object",
+  "task": 6,
+  "name": "pick_up_the_butter_and_place_it_in_the_basket",
+  "language": "pick up the butter and place it in the basket",
+  "places": [
+   {
+    "thing": "butter_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 17,
+  "suite": "libero_object",
+  "task": 7,
+  "name": "pick_up_the_milk_and_place_it_in_the_basket",
+  "language": "pick up the milk and place it in the basket",
+  "places": [
+   {
+    "thing": "milk_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 18,
+  "suite": "libero_object",
+  "task": 8,
+  "name": "pick_up_the_chocolate_pudding_and_place_it_in_the_basket",
+  "language": "pick up the chocolate pudding and place it in the basket",
+  "places": [
+   {
+    "thing": "chocolate_pudding_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 19,
+  "suite": "libero_object",
+  "task": 9,
+  "name": "pick_up_the_orange_juice_and_place_it_in_the_basket",
+  "language": "pick up the orange juice and place it in the basket",
+  "places": [
+   {
+    "thing": "orange_juice_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 20,
+  "suite": "libero_goal",
+  "task": 0,
+  "name": "open_the_middle_drawer_of_the_cabinet",
+  "language": "open the middle drawer of the cabinet",
+  "places": []
+ },
+ {
+  "index": 21,
+  "suite": "libero_goal",
+  "task": 1,
+  "name": "put_the_bowl_on_the_stove",
+  "language": "put the bowl on the stove",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "flat_stove_1",
+    "region": "flat_stove_1_cook_region",
+    "offset": [
+     0.15,
+     0.0
+    ],
+    "half": [
+     0.075,
+     0.075,
+     0.0025
+    ],
+    "yaw": 0.0,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 22,
+  "suite": "libero_goal",
+  "task": 2,
+  "name": "put_the_wine_bottle_on_top_of_the_cabinet",
+  "language": "put the wine bottle on top of the cabinet",
+  "places": [
+   {
+    "thing": "wine_bottle_1",
+    "body": "wooden_cabinet_1",
+    "region": "wooden_cabinet_1_top_side",
+    "offset": [
+     0.0035,
+     0.0157
+    ],
+    "half": [
+     0.1253,
+     0.0944,
+     0.0015
+    ],
+    "yaw": 3.142,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 23,
+  "suite": "libero_goal",
+  "task": 3,
+  "name": "open_the_top_drawer_and_put_the_bowl_inside",
+  "language": "open the top drawer and put the bowl inside",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "wooden_cabinet_1",
+    "region": "wooden_cabinet_1_top_region",
+    "offset": [
+     0.0033,
+     0.0113
+    ],
+    "half": [
+     0.0299,
+     0.0756,
+     0.1022
+    ],
+    "yaw": 3.142,
+    "moves": true,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 24,
+  "suite": "libero_goal",
+  "task": 4,
+  "name": "put_the_bowl_on_top_of_the_cabinet",
+  "language": "put the bowl on top of the cabinet",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "wooden_cabinet_1",
+    "region": "wooden_cabinet_1_top_side",
+    "offset": [
+     0.0035,
+     0.0157
+    ],
+    "half": [
+     0.1253,
+     0.0944,
+     0.0015
+    ],
+    "yaw": 3.142,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 25,
+  "suite": "libero_goal",
+  "task": 5,
+  "name": "push_the_plate_to_the_front_of_the_stove",
+  "language": "push the plate to the front of the stove",
+  "places": [
+   {
+    "thing": "plate_1",
+    "body": null,
+    "region": "main_table_stove_front_region",
+    "at": [
+     -0.05,
+     0.21
+    ],
+    "half": [
+     0.04,
+     0.04
+    ]
+   }
+  ]
+ },
+ {
+  "index": 26,
+  "suite": "libero_goal",
+  "task": 6,
+  "name": "put_the_cream_cheese_in_the_bowl",
+  "language": "put the cream cheese in the bowl",
+  "places": [
+   {
+    "thing": "cream_cheese_1",
+    "body": "akita_black_bowl_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 27,
+  "suite": "libero_goal",
+  "task": 7,
+  "name": "turn_on_the_stove",
+  "language": "turn on the stove",
+  "places": []
+ },
+ {
+  "index": 28,
+  "suite": "libero_goal",
+  "task": 8,
+  "name": "put_the_bowl_on_the_plate",
+  "language": "put the bowl on the plate",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 29,
+  "suite": "libero_goal",
+  "task": 9,
+  "name": "put_the_wine_bottle_on_the_rack",
+  "language": "put the wine bottle on the rack",
+  "places": [
+   {
+    "thing": "wine_bottle_1",
+    "body": "wine_rack_1",
+    "region": "wine_rack_1_top_region",
+    "offset": [
+     0.0,
+     -0.08
+    ],
+    "half": [
+     0.1009,
+     0.022,
+     0.0025
+    ],
+    "yaw": 3.142,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 30,
+  "suite": "libero_10",
+  "task": 0,
+  "name": "LIVING_ROOM_SCENE2_put_both_the_alphabet_soup_and_the_tomato_sauce_in_the_basket",
+  "language": "put both the alphabet soup and the tomato sauce in the basket",
+  "places": [
+   {
+    "thing": "alphabet_soup_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   },
+   {
+    "thing": "tomato_sauce_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 31,
+  "suite": "libero_10",
+  "task": 1,
+  "name": "LIVING_ROOM_SCENE2_put_both_the_cream_cheese_box_and_the_butter_in_the_basket",
+  "language": "put both the cream cheese box and the butter in the basket",
+  "places": [
+   {
+    "thing": "cream_cheese_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   },
+   {
+    "thing": "butter_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 32,
+  "suite": "libero_10",
+  "task": 2,
+  "name": "KITCHEN_SCENE3_turn_on_the_stove_and_put_the_moka_pot_on_it",
+  "language": "turn on the stove and put the moka pot on it",
+  "places": [
+   {
+    "thing": "moka_pot_1",
+    "body": "flat_stove_1",
+    "region": "flat_stove_1_cook_region",
+    "offset": [
+     0.15,
+     0.0
+    ],
+    "half": [
+     0.075,
+     0.075,
+     0.0025
+    ],
+    "yaw": 0.0,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 33,
+  "suite": "libero_10",
+  "task": 3,
+  "name": "KITCHEN_SCENE4_put_the_black_bowl_in_the_bottom_drawer_of_the_cabinet_and_close_it",
+  "language": "put the black bowl in the bottom drawer of the cabinet and close it",
+  "places": [
+   {
+    "thing": "akita_black_bowl_1",
+    "body": "white_cabinet_1",
+    "region": "white_cabinet_1_bottom_region",
+    "offset": [
+     0.0033,
+     -0.1411
+    ],
+    "half": [
+     0.0299,
+     0.0756,
+     0.1022
+    ],
+    "yaw": 0.0,
+    "moves": true,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 34,
+  "suite": "libero_10",
+  "task": 4,
+  "name": "LIVING_ROOM_SCENE5_put_the_white_mug_on_the_left_plate_and_put_the_yellow_and_white_mug_on_the_right_plate",
+  "language": "put the white mug on the left plate and put the yellow and white mug on the right plate",
+  "places": [
+   {
+    "thing": "porcelain_mug_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   },
+   {
+    "thing": "white_yellow_mug_1",
+    "body": "plate_2",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   }
+  ]
+ },
+ {
+  "index": 35,
+  "suite": "libero_10",
+  "task": 5,
+  "name": "STUDY_SCENE1_pick_up_the_book_and_place_it_in_the_back_compartment_of_the_caddy",
+  "language": "pick up the book and place it in the back compartment of the caddy",
+  "places": [
+   {
+    "thing": "black_book_1",
+    "body": "desk_caddy_1",
+    "region": "desk_caddy_1_back_contain_region",
+    "offset": [
+     0.0336,
+     -0.0006
+    ],
+    "half": [
+     0.0278,
+     0.0622,
+     0.0605
+    ],
+    "yaw": 3.142,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 36,
+  "suite": "libero_10",
+  "task": 6,
+  "name": "LIVING_ROOM_SCENE6_put_the_white_mug_on_the_plate_and_put_the_chocolate_pudding_to_the_right_of_the_plate",
+  "language": "put the white mug on the plate and put the chocolate pudding to the right of the plate",
+  "places": [
+   {
+    "thing": "porcelain_mug_1",
+    "body": "plate_1",
+    "offset": [
+     0,
+     0
+    ],
+    "half": null
+   },
+   {
+    "thing": "chocolate_pudding_1",
+    "body": null,
+    "region": "living_room_table_plate_right_region",
+    "at": [
+     0.15,
+     0.1
+    ],
+    "half": [
+     0.05,
+     0.05
+    ]
+   }
+  ]
+ },
+ {
+  "index": 37,
+  "suite": "libero_10",
+  "task": 7,
+  "name": "LIVING_ROOM_SCENE1_put_both_the_alphabet_soup_and_the_cream_cheese_box_in_the_basket",
+  "language": "put both the alphabet soup and the cream cheese box in the basket",
+  "places": [
+   {
+    "thing": "alphabet_soup_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   },
+   {
+    "thing": "cream_cheese_1",
+    "body": "basket_1",
+    "region": "basket_1_contain_region",
+    "offset": [
+     0.0,
+     0.0
+    ],
+    "half": [
+     0.0611,
+     0.0611,
+     0.0695
+    ],
+    "yaw": 1.571,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 38,
+  "suite": "libero_10",
+  "task": 8,
+  "name": "KITCHEN_SCENE8_put_both_moka_pots_on_the_stove",
+  "language": "put both moka pots on the stove",
+  "places": [
+   {
+    "thing": "moka_pot_1",
+    "body": "flat_stove_1",
+    "region": "flat_stove_1_cook_region",
+    "offset": [
+     0.15,
+     0.0
+    ],
+    "half": [
+     0.075,
+     0.075,
+     0.0025
+    ],
+    "yaw": 0.0,
+    "moves": false,
+    "site_type": 6
+   },
+   {
+    "thing": "moka_pot_2",
+    "body": "flat_stove_1",
+    "region": "flat_stove_1_cook_region",
+    "offset": [
+     0.15,
+     0.0
+    ],
+    "half": [
+     0.075,
+     0.075,
+     0.0025
+    ],
+    "yaw": 0.0,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ },
+ {
+  "index": 39,
+  "suite": "libero_10",
+  "task": 9,
+  "name": "KITCHEN_SCENE6_put_the_yellow_and_white_mug_in_the_microwave_and_close_it",
+  "language": "put the yellow and white mug in the microwave and close it",
+  "places": [
+   {
+    "thing": "white_yellow_mug_1",
+    "body": "microwave_1",
+    "region": "microwave_1_heating_region",
+    "offset": [
+     0.0,
+     0.01
+    ],
+    "half": [
+     0.12,
+     0.0835,
+     0.08
+    ],
+    "yaw": 0.0,
+    "moves": false,
+    "site_type": 6
+   }
+  ]
+ }
+]
