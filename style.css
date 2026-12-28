@@ -60,6 +60,8 @@ th:last-child, td:last-child { text-align: right; white-space: nowrap; }
 .across { overflow-x: auto; }
 .across th, .across td { text-align: right; white-space: nowrap; }
 .across th:first-child, .across td:first-child { text-align: left; white-space: normal; }
+.across thead tr + tr th:first-child { text-align: right; }
+.charts figcaption { padding-top: 8px; text-align: center; font-size: 15px; line-height: 1.45; color: #555f6d; }
 .across b, .across .all td { color: #222; }
 .across .all td { border-top: 1px solid #333; }
 .across .all td:first-child { font-weight: 700; }
