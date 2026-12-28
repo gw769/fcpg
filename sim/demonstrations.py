@@ -38,6 +38,7 @@ PARTS = (("idle", "reach", "descend", "retry"), ("close", "lift"), ("carry", "lo
 ROLES = (("fish_reference", "wrist", "fish"), ("column_reference", "column", "fish"),
          ("wrist_box_reference", "wrist", "box"), ("column_box_reference", "column", "box"))
 STOPPED = 0.5                                   # the gripper counts as stopped if the reading changes by less per frame
+SAME_HEIGHT = 0.1                               # weight of "both cameras show the centre at the same height" against a view
 
 
 class NoDemonstration(RuntimeError):
@@ -107,22 +108,28 @@ def demonstrate(scene, seed):
 # --- dimensions and grasp ----------------------------------------------------------------------------------------
 
 def _shape(demos, camera, external, wrist, jaws, stops, opened):
-    """(height of the object centre above the table, length, width) in mm, from all views of both cameras before the
-    grasp. The centre: the intersection of the rays through the mask centroids, with one height for all
-    demonstrations (without a complete view of the wrist camera, the closing position of the gripper indicates where
-    the object was, although the fingers displace it while closing). Length and width: what the system itself will
-    measure from such masks at that height (fish_on_table, wrist_fish_on_table), the median over the views."""
+    """(height above the table at which the external image shows the centre of the object, the same for the wrist image,
+    length, width) in mm, from all views of both cameras before the grasp. The centre: the intersection of the rays
+    through the mask centroids, with one height per camera for all demonstrations (without a complete view of the wrist
+    camera, the closing position of the gripper indicates where the object was, although the fingers displace it while
+    closing). The external camera sees the object from the side, the wrist camera from above: there the top face is
+    closer and larger, and the centroid of a tall object lies above half its height. Length and width: what the system
+    itself will measure from such masks at these heights (fish_on_table, wrist_fish_on_table), the median over the
+    views."""
     from fcpg.v21_alignment_cem import fish_on_table, wrist_fish_on_table
     from fcpg.v21_object_finder import coverage_centre, cut_off, geometry
     table = float(camera.table_z)
-    n = 2 * len(demos) + 1                       # x and y of the centre in each demonstration, and the height
+    n = 2 * len(demos) + 2                       # x and y of the centre in each demonstration, and the two heights
     left, right, looks = np.zeros((n, n)), np.zeros(n), []
+    same = np.zeros(n)                           # views that do not determine the difference of the heights: none
+    same[-2:] = 1.0, -1.0
+    left += SAME_HEIGHT * np.outer(same, same)
 
-    def meet(k, low, high):
+    def meet(k, low, high, wrist_view):
         ray = high - low
         off = np.eye(3) - np.outer(ray, ray) / (ray @ ray)
         pick = np.zeros((3, n))
-        pick[0, 2 * k] = pick[1, 2 * k + 1] = pick[2, -1] = 1.0
+        pick[0, 2 * k] = pick[1, 2 * k + 1] = pick[2, -1 if wrist_view else -2] = 1.0
         return pick.T @ off @ pick, pick.T @ off @ low
 
     for k, demo in enumerate(demos):
@@ -131,19 +138,19 @@ def _shape(demos, camera, external, wrist, jaws, stops, opened):
                          and (outlines[i] >= 0.5).sum() > 3 and not cut_off(outlines[i], camera.raw_size)]
         looks.append([(demo["cells"]["column", "fish"][0] if i is None else outlines[i],
                        None if i is None else demo["states"][i]) for i in seen])
-        rays = [(np.r_[jaws[k][stops[k]], 0.0], np.r_[jaws[k][stops[k]], 0.05])] if len(seen) == 1 else []
+        rays = [(np.r_[jaws[k][stops[k]], 0.0], np.r_[jaws[k][stops[k]], 0.05], False)] if len(seen) == 1 else []
         for outline, q in looks[-1]:
             middle = coverage_centre(outline)
             if middle is not None:
                 ends = [external[k][0].point_on_plane(middle, h) if q is None else wrist.cast(q, middle, table + h)
                         for h in (0.0, 0.05)]
                 if all(e is not None for e in ends):
-                    rays.append(tuple(np.r_[e[:2], h] for e, h in zip(ends, (0.0, 0.05))))
-        for low, high in rays:
-            a, b = meet(k, low, high)
+                    rays.append((*(np.r_[e[:2], h] for e, h in zip(ends, (0.0, 0.05))), q is not None))
+        for low, high, wrist_view in rays:
+            a, b = meet(k, low, high, wrist_view)
             left, right = left + a, right + b
     middle = np.linalg.solve(left, right)
-    height = max(float(middle[-1]), 0.001)
+    height, wrist_height = (max(float(v), 0.001) for v in middle[-2:])
     sizes = []
     for k, outline, q in ((k, *look) for k, seen in enumerate(looks) for look in seen):
         g = geometry(outline)
@@ -155,13 +162,13 @@ def _shape(demos, camera, external, wrist, jaws, stops, opened):
             place = fish_on_table(external[k][0], record, height_m=height, middle=True)
         else:
             record["theta_image"] = g["theta"]
-            place = wrist_fish_on_table(camera, q, record, plane_z=table + height, wrist_camera=wrist, middle=True)
+            place = wrist_fish_on_table(camera, q, record, plane_z=table + wrist_height, wrist_camera=wrist, middle=True)
         if place is not None and "width_m" in place:
             sizes.append((place["length_m"], place["width_m"]))
     if not sizes:
         raise ValueError("no look shows the whole thing")
     length, width = 1000.0 * np.median(sizes, axis=0)
-    return 1000.0 * height, float(length), float(width)
+    return 1000.0 * height, 1000.0 * wrist_height, float(length), float(width)
 
 
 def _closing(demo, clearance, opened):
@@ -273,7 +280,7 @@ def measure(demos, camera, external, gate, wrist):
         length, width, wall, low = _container(demos, external, jaws, clearances, stops, 0.5 * gap, opened)
     except ValueError:                          # wide and flat: the height of the gripper above the table at the grasp
         length, width, wall, low = _container(demos, external, jaws, clearances, stops, taken_at, opened)
-    middle, longest, narrowest = _shape(demos, camera, external, wrist, jaws, stops, opened)
+    middle, wrist_middle, longest, narrowest = _shape(demos, camera, external, wrist, jaws, stops, opened)
     down_from, let_go_from = [], []
     for d, stop in zip(demos, stops):
         at_hold = d["states"].copy()
@@ -284,6 +291,7 @@ def measure(demos, camera, external, gate, wrist):
     out = dict(
         approach_jaw_mid_clearance_mm=min(down_from), let_go_jaw_mid_clearance_mm=min(let_go_from),
         object_length_mm=longest, object_width_mm=narrowest, outline_middle_height_mm=middle,
+        wrist_outline_middle_height_mm=wrist_middle,
         grasp_clearance_mm=taken_at,
         closing_band_low_mm=band.min(), closing_band_high_mm=band.max(),
         v4_closing_band_high_mm=max(c[a:b + 1].max() for c, (a, b) in zip(clearances, closes)),

@@ -13,7 +13,7 @@ import contextvars
 import numpy as np
 
 from .v21_alignment_cem import (ARM, IMAGE, NEAR_FISH_MM, OPEN_GRIP, GeometricResponse, WristResponse,
-                                geometric_shift, knows_middle)
+                                geometric_shift, knows_middle, wrist_object_height_m)
 
 MOVED_MM = 20.          # The centre of the visible part of an object is up to about 16 mm from the centre of the whole.
                         # A partial observation further than this from the complete one: the object was displaced
@@ -95,6 +95,10 @@ def exposure_q(adapter, state):
     return as_q(state.q), 'state_q'
 
 
+def _height_m(adapter):
+    return wrist_object_height_m(getattr(adapter, 'task_geometry', None))[0]
+
+
 def table_place(adapter, q):
     """Position on the table [2] (m) of the object in the wrist image just captured at joints q; None without a wrist
     camera model or without a mask."""
@@ -102,7 +106,7 @@ def table_place(adapter, q):
     record = getattr(getattr(getattr(adapter.service, 'owner', None), 'object_relative', None), 'last_record', None) or {}
     if camera is None or column is None or record.get('cog_px') is None:
         return None
-    point = camera.cast(as_q(q), record['cog_px'], float(column.table_z) + adapter._object_height_m()[0])
+    point = camera.cast(as_q(q), record['cog_px'], float(column.table_z) + _height_m(adapter))
     return None if point is None else np.asarray(point, np.float64)[:2]
 
 
@@ -411,7 +415,7 @@ class WristTokenMemory:
         camera, column = getattr(adapter, 'wrist_camera', None), getattr(adapter, 'column_camera', None)
         if camera is None or column is None:
             return None
-        height = float(column.table_z) + adapter._object_height_m()[0]
+        height = float(column.table_z) + _height_m(adapter)
         return lambda q, place: camera.project(q, np.append(place, height)[None])[0]
 
     def finish(self, record, *, latch=None, dispatch=False):

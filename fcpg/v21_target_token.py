@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .v21_alignment_cem import fish_on_table, knows_middle, length_bounds_m, object_grasp_height_m
+from .v21_alignment_cem import (fish_on_table, knows_middle, length_bounds_m, object_grasp_height_m,
+                                with_confirmed)
 from .v21_place_goal import UNIT_M, LivePlaceGoal
 
 LAYOUT = 'v2'
@@ -58,7 +59,7 @@ class TargetToken:
         """The input at the joints q [6]: from the localization results of this exposure (targets) and the planner's
         knowledge (fcpg/v21_alignment_cem.AlignmentCEMAdapter) of the box and the grasp."""
         q = np.asarray(q, np.float64).reshape(6)
-        fish = self._fish(adapter, targets)
+        fish = self._fish(adapter, with_confirmed(targets) if self.fish_xy is None else targets)
         if fish is not None and (fish['whole'] or not self.fish_whole):   # a partial mask never replaces a complete one
             self.fish_xy = np.asarray(fish['point'], np.float64)[:2]
         if fish is not None and fish['whole']:

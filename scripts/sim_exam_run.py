@@ -91,6 +91,9 @@ def options():
     ap.add_argument("--no-world-model", action="store_true",
                     help="ablation: assume perfect tracking of all commands instead of using the prediction of the "
                          "LeWM")
+    ap.add_argument("--stepwise-grasp", action="store_true",
+                    help="the grasp execution of release 2026.12: the object in the middle of the opening, and descent "
+                         "and closing decided anew in every planning step, instead of one motion that is carried through")
     ap.add_argument("--fixed-camera-pose", "--stored-camera", dest="stored_camera", action="store_true",
                     help="assume the external camera at the calibrated pose of our robot's camera instead of using "
                          "the end-effector projection network")
@@ -133,7 +136,8 @@ def main():
     system = System(out / f"service-{os.getpid()}", device=args.device, world_model=not args.no_world_model,
                     dark_from_mm=args.dark_from, kept_still=args.kept_still, cover=cover,
                     camera_moves_every=args.camera_moves_every, stored_camera=args.stored_camera,
-                    one_finder=args.one_finder, random_motion=args.random_motion)
+                    one_finder=args.one_finder, random_motion=args.random_motion,
+                    committed_grasp=not args.stepwise_grasp)
     print(f"system loaded in {time.time() - t0:.1f} s", flush=True)
     version = code_version()
     for c, i in jobs:
@@ -184,7 +188,8 @@ def main():
                         blocks=res["blocks"], seconds=round(seconds, 1), placement=it["placement"], box=it["box"],
                         perturbation=it["perturbation"], task=run["task"], start=run["start"], noise=run["noise"],
                         seed=run["seed"], checks=it["checks"], error=res.get("error"), final=res.get("truth"),
-                        world_model=not args.no_world_model, dark_from_mm=args.dark_from,
+                        world_model=not args.no_world_model, committed_grasp=not args.stepwise_grasp,
+                        dark_from_mm=args.dark_from,
                         kept_still=args.kept_still, cover=cover, shown_instead=args.shown_instead,
                         camera_moves_every=args.camera_moves_every, stored_camera=args.stored_camera,
                         one_finder=args.one_finder, invisible=args.invisible, random_motion=motion,

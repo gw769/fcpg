@@ -282,7 +282,8 @@ class System:
     """Loaded once (models, localization networks); one SimRobot per trial."""
 
     def __init__(self, output, device="cuda:0", *, world_model=True, dark_from_mm=None, kept_still=False,
-                 cover=None, camera_moves_every=None, stored_camera=False, one_finder=False, random_motion=None):
+                 cover=None, camera_moves_every=None, stored_camera=False, one_finder=False, random_motion=None,
+                 committed_grasp=True):
         import numpy as np
         self.np = np
         repeatable()
@@ -302,6 +303,7 @@ class System:
         from sim.wrist_camera import measure_as_encoders
         self.tasks, self.clock, self.task = tasks, Clock(), TASK
         self.dynamics, self.kept_still = "lewm" if world_model else "commands", kept_still
+        self.planner_options = dict(committed_grasp=committed_grasp)
         forbidden = R.forbid_dinov2()
         Owner, Shim = make_owner_class(R), make_shim_class(R)
         robot = self._robot(tasks.fish_scene(tasks.DEMO_PLACEMENT, column=self._column()))
@@ -410,6 +412,7 @@ class System:
             require_task_geometry=True, require_wall_height=True, final_admission=True,
             box_solid_camera=self.arm_and_table, unclipped_jaw=True, wrist_camera=WristCamera(env),
             max_roll_offset=MAX_ROLL_OFFSET, hand_forecast=self.hand_forecast,
+            **self.planner_options,
             encoder_resolution=R.cem.gripper_encoder_resolution(kinematics=owner.kinematics)[0])
         a.attach(self.shim)
         if self.kept_still:

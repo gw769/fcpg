@@ -24,6 +24,7 @@ SIDE = 224
 OUT = 64
 CELL_PX = SIDE / OUT
 FOUND = .5                 # a cell belongs to the object at probability >= FOUND
+AGREE_PX = 8.              # two finders localize the same object: distance of their centres (half a patch of the encoder)
 MIN_CELLS = 2              # and the object is found when at least MIN_CELLS cells do
 ASPECTS = (4 / 3, 16 / 9, 16 / 10, 5 / 4, 3 / 2, 1.)
 SNAP = .02                 # an image whose aspect is this close to a common camera aspect has that aspect
@@ -693,9 +694,12 @@ class LearnedColumnFinder:
     letterbox224 pixels), or a not-visible one."""
 
     def __init__(self, model_path, device='cpu', *, reference=None, loaded=None,
-                 presence_threshold=None, presence_threshold_reason=None):
+                 presence_threshold=None, presence_threshold_reason=None, second=None):
         self.device = torch.device(device)
         self.model, blob = load(model_path, self.device) if loaded is None else loaded
+        # (another finder, its presence threshold): the presence score of the external camera's own finder is rarely low
+        # for an object that it localizes correctly (5 of 200 scenes)
+        self.second = second
         reference = blob.get('column_reference') if reference is None else reference
         if reference is None or not self.model.config['conditional']:
             raise ValueError('the column finder is a conditional finder trained with --column-pairs (section 17.51)')
@@ -734,13 +738,16 @@ class LearnedColumnFinder:
                         presence_threshold_reason=self.presence_threshold_reason, model_s=r['model_s'])
             self.timings.append(info)
             del self.timings[:-256]
-            if not r['found']:
-                return dict(base, visible=False, reason='learned_finder_found_nothing', finder=info)
-            return dict(base, visible=True, cog_px=r['centre'], centroid_px=list(r['centre']),
+            seen = dict(base, visible=True, cog_px=r['centre'], centroid_px=list(r['centre']),
                         axis_px=r['axis_px'], length_px=r['length_px'], width_px=r['width_px'],
                         score=r['presence'], presence_threshold=self.presence_threshold,
                         presence_threshold_reason=self.presence_threshold_reason,
                         theta_image=r['theta'], cells=int(g['cells']), finder=info)
+            if r['found']:
+                return seen
+            agreed = self.second is not None and g['found'] and self._agrees(x, r['centre'])
+            return dict(base, visible=False, reason='learned_finder_found_nothing', finder=info,
+                        **(dict(confirmed=seen) if agreed else {}))
         logits = self.model(x, self.reference)
         g = geometry(torch.sigmoid(logits.float())[0].cpu().numpy(), single_component=True)
         info = dict(cells=g['cells'], peak=g['peak'], model_s=round(time.perf_counter() - started, 4))
@@ -753,6 +760,14 @@ class LearnedColumnFinder:
                     axis_px=[float(np.cos(g['theta'])), float(np.sin(g['theta']))], length_px=float(g['length_px']),
                     width_px=float(g['width_px']), score=float(g['score']), theta_image=float(g['theta']),
                     cells=int(g['cells']), finder=info)
+
+    def _agrees(self, x, centre):
+        """Whether the second finder sees the object at the same place"""
+        model, threshold = self.second
+        out = model.forward_full(x, self.reference)
+        there = out['centre_norm'][0].float().cpu().numpy() * float(SIDE)
+        return bool(float(torch.sigmoid(out['presence_logit'].float())[0].cpu()) >= (threshold or FOUND)
+                    and np.linalg.norm(there - np.asarray(centre)) <= AGREE_PX)
 
     def describe(self):
         return dict(finder='learned_column', model=self.model_path, model_config=dict(self.model.config),

@@ -774,6 +774,7 @@ class V21LiveService:
                         raise ValueError(
                             f'finder references {config["references"]!r} carry presence thresholds measured with '
                             f'finder sha256 {ref_finder_sha}, but {used_as} {str(used_path)!r} is {used_sha}')
+            second = None if ref_thrs is None else ref_thrs.get('column_reference')
             if external_path is not None:
                 ref_thrs, ref_rsns = ({k: v for k, v in (given or {}).items() if not k.startswith('column_')}
                                       for given in (ref_thrs, ref_rsns))
@@ -828,7 +829,8 @@ class V21LiveService:
                         reference=None if ref_vecs is None else ref_vecs['column_reference'],
                         loaded=col_loaded,
                         presence_threshold=None if ref_thrs is None else ref_thrs.get('column_reference'),
-                        presence_threshold_reason=None if ref_rsns is None else ref_rsns.get('column_reference'))
+                        presence_threshold_reason=None if ref_rsns is None else ref_rsns.get('column_reference'),
+                        second=None if external_path is None else (primary[0], second))
                     if ref_bundle is not None and column.encoder != ref_bundle['encoder']:
                         raise ValueError(f"column finder encoder {column.encoder!r} != references {ref_bundle['encoder']!r}")
                 else:

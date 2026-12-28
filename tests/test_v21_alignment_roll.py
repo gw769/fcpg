@@ -280,6 +280,35 @@ def test_the_jaws_are_led_to_the_kept_whole_fish_not_to_a_jump():
     assert axis_s is None and note_s['outline'] == 'position_only' and adapter._column_fish_point() is not None
 
 
+def test_an_outline_that_is_too_long_gives_the_position_until_there_is_a_better_one():
+    adapter = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
+    adapter.planner, adapter.column_camera, adapter.clock = cem(align_roll=True), camera(), iter(range(100)).__next__
+    adapter.service, adapter.fish_axis, adapter.task_geometry = Service(), None, dict(TEST_TASK_GEOM)
+    adapter.service.show(outline(cog=(122., 112.), length=40.))                 # 176 mm > 129.3 mm
+    axis, note = adapter._fish_axis()
+    assert axis is None and note['outline'] == 'position_only'
+    assert adapter._column_fish_point()[0] == pytest.approx(10 * .985 / 224)
+    adapter.service.show(outline())                                             # a whole one replaces it
+    assert adapter._fish_axis()[1]['outline'] == 'whole' and np.allclose(adapter._column_fish_point()[:2], 0., atol=1e-9)
+    adapter.service.show(outline(cog=(122., 112.), length=40.))                 # and is not replaced by a long one
+    assert adapter._fish_axis()[1]['outline'] == 'no_outline' and np.allclose(adapter._column_fish_point()[:2], 0., atol=1e-9)
+    adapter.fish_axis = None
+    adapter.service.show(outline(length=70.))                                   # 308 mm: more than twice the limit
+    assert adapter._fish_axis()[1]['outline'] == 'no_outline' and adapter._column_fish_point() is None
+
+
+def test_a_localization_that_only_the_second_finder_confirms_counts_for_an_object_not_localized_before():
+    adapter = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
+    adapter.planner, adapter.column_camera, adapter.clock = cem(align_roll=True), camera(), iter(range(100)).__next__
+    adapter.service, adapter.fish_axis, adapter.task_geometry = Service(), None, dict(TEST_TASK_GEOM)
+    adapter.service.show(dict(visible=False, confirmed=outline(cog=(122., 112.))))
+    assert adapter._fish_axis()[1]['outline'] == 'whole'
+    assert adapter._column_fish_point()[0] == pytest.approx(10 * .985 / 224)
+    adapter.service.show(dict(visible=False, confirmed=outline(cog=(132., 112.))))      # localized: only a certain one
+    assert adapter._fish_axis()[1]['outline'] == 'no_outline'
+    assert adapter._column_fish_point()[0] == pytest.approx(10 * .985 / 224)
+
+
 MODEL = Path(__file__).resolve().parents[1] / 'third_party/so_arm100/Simulation/SO101/so101_new_calib.xml'
 
 

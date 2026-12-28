@@ -19,6 +19,7 @@ def adapter():
     a = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
     a.planner, a.column_camera, a.clock = cem(), camera(), iter(range(100)).__next__
     a.service, a.fish_axis, a.grasp_s, a.task_geometry = Service(), None, None, dict(TEST_TASK_GEOM)
+    a.nearly_inside = 0
     return a
 
 
@@ -74,3 +75,34 @@ def test_lost_over_the_box_while_no_camera_sees_counts_as_let_go(pictures, over_
     a = adapter()
     a.service.owner = N(last_endpoint=N(observation=N(measurement_available=torch.tensor([pictures]))))
     assert a._lost_into_the_box(over_box) is lost
+
+
+def test_an_object_hardly_smaller_than_the_container_counts_as_inside_after_a_while():
+    from fcpg.v21_alignment_cem import NEARLY_INSIDE_MM, NEARLY_PLANS
+    a = adapter()
+    seen = [a._over_container(False, 40., -.7) for _ in range(NEARLY_PLANS + 1)]
+    assert seen == [False] * NEARLY_PLANS + [True]
+    assert a._over_container(False, 40., -NEARLY_INSIDE_MM - 1.) is False                   # protrudes: starts again
+    assert a._over_container(False, 40., -.7) is False
+    assert a._over_container(None, None, None) is None and a._over_container(True, 40., 3.) is True
+    assert not any(a._over_container(False, -2., -1.) for _ in range(5))                    # the gripper itself is outside
+
+
+def test_an_object_grasped_lower_than_demonstrated_is_let_go_lower():
+    from fcpg.v21_alignment_cem import ABOVE_WALLS_MM
+    a = adapter()
+    a.held_lower_mm, a.planner.committed_grasp = 0., True
+    assert a._let_go_height_mm() is None                                                    # none demonstrated
+    a.task_geometry.update(let_go_jaw_mid_clearance_mm=50., container_wall_height_mm=8., grasp_jaw_mid_clearance_mm=25.)
+    a._jaw_mid_height_mm = lambda q: 7.
+    assert a._let_go_height_mm() == 50.
+    a.held_lower_mm = a._held_lower_mm(np.zeros(6))
+    assert a.held_lower_mm == 18. and a._let_go_height_mm() == 32.
+    a.task_geometry['container_wall_height_mm'] = 30.                                       # not into the container
+    assert a._let_go_height_mm() == 30. + ABOVE_WALLS_MM
+    a.task_geometry['container_wall_height_mm'] = 45.                                       # nor higher than shown
+    assert a._let_go_height_mm() == 50.
+    a._jaw_mid_height_mm = lambda q: 30.
+    assert a._held_lower_mm(np.zeros(6)) == 0.
+    a.planner.committed_grasp = False
+    assert a._held_lower_mm(np.zeros(6)) == 0.

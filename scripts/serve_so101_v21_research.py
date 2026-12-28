@@ -185,6 +185,10 @@ def build_parser():
                         'jaws close across it: the fish\'s axis from the column image and the jaw line by forward '
                         'kinematics, both on the table (fcpg/v21_alignment_cem.py align_roll; needs the geometric '
                         'response and --alignment-box-solid)')
+    p.add_argument('--committed-grasp', action='store_true',
+                   help='descent and closing as one motion that is carried through (release 2026.12.1; '
+                        'fcpg/v21_alignment_cem.py committed_grasp), the default in simulation. It has not been '
+                        'tested on the real arm.')
     p.add_argument('--alignment-box-solid', type=Path, default=None, metavar='COLUMN_CAMERA',
                    help='training overhaul doc section 17.118: measure the box as a solid from the column image with '
                         'this column self-calibration (v21-column-self-calibration-v1) and aim the shut jaws over its '
@@ -333,6 +337,8 @@ def main(argv=None):
         p.error('--alignment-steer-approach is part of --alignment-cem')
     if args.alignment_roll and (args.alignment_cem is None or args.alignment_box_solid is None):
         p.error('--alignment-roll is part of --alignment-cem and reads the column camera (--alignment-box-solid)')
+    if args.committed_grasp and args.alignment_cem is None:
+        p.error('--committed-grasp is part of --alignment-cem')
     if args.alignment_box_solid is not None and (
             args.alignment_cem is None
             or (args.box_finder_model is None and (args.object_finder != 'learned' or args.object_finder_model is None))):
@@ -401,6 +407,7 @@ def main(argv=None):
                                                    **(dict(steer_approach=True) if args.alignment_steer_approach
                                                       else {}),
                                                    **(dict(align_roll=True) if args.alignment_roll else {}),
+                                                   **(dict(committed_grasp=True) if args.committed_grasp else {}),
                                                    **(dict(box_solid_camera=args.alignment_box_solid)
                                                       if args.alignment_box_solid is not None else {})))
                 if args.explore_actor:

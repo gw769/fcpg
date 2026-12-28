@@ -5,6 +5,10 @@ Pre-trained on public robot recordings, it learns a pick-and-place task from two
 camera occlusion: stored images are read out conditioned on the current proprioceptive state, so that observations
 made before an occlusion remain usable during it.
 
+In 100 simulated scenes with objects and containers unseen during training, the system succeeds in 91 trials, and in
+91 with both cameras occluded. On the same scenes π0.5, fine-tuned on 400 demonstrations that include two of every
+object, succeeds in 73 and 21 trials ([comparison with baselines](#comparison-with-baselines)).
+
 **[Project page with videos](https://gw769.github.io/fcpg/)**
 
 ![Two simulated trials: external camera with a changing viewpoint; both cameras occluded](docs/demo.gif)
@@ -24,9 +28,9 @@ The system has four components:
   image memory of the last 30 images per camera, and a candidate action sequence, it predicts the resulting joint
   trajectory of the arm.
 - **CEM planner.** The cross-entropy method samples action sequences around the proposal of the Actor and selects the
-  one whose trajectory, as predicted by the LeWM, aligns the gripper best with the target object. While the wrist
-  camera is occluded, the last observed object position in the wrist image is propagated by proprioception (forward
-  kinematics) and serves as the target.
+  one whose trajectory, as predicted by the LeWM, aligns the gripper best with the target object. It executes a grasp
+  as one committed motion. While the wrist camera is occluded, the last observed object position in the wrist image is
+  propagated by proprioception (forward kinematics) and serves as the target.
 
 The external camera is uncalibrated and may be placed to the left of, to the right of or in front of the arm. An
 end-effector projection network predicts, for every external image, the pixel at which the gripper would appear at a
@@ -40,15 +44,17 @@ evaluation uses held-out data only: closed-loop trials in simulation, two public
 on held-out recordings of the real arm with the images of one or both cameras removed for 0.5 to 16 seconds.
 
 This repository contains one version of the system: the code, a simulator of our workspace, and a checkpoint that runs
-in the simulator (see [Models](#models)). The planner in this version and the networks for the external camera have
-been evaluated in simulation only, not on the real arm. The same four components, trained for the Franka arm of the
-LIBERO benchmarks, are in [`libero/`](libero), with [models of their own](../../releases/tag/2026.12-libero).
+in the simulator (see [Models](#models)). It is version 2026.12.1; the results of the previous version, 2026.12, are
+listed separately and can be reproduced with [its release](../../releases/tag/2026.12). The planner in this version
+and the networks for the external camera have been evaluated in simulation only, not on the real arm. The same four
+components, trained for the Franka arm of the LIBERO benchmarks, are in [`libero/`](libero), with [models of their
+own](../../releases/tag/2026.12-libero).
 
 ## Evaluation protocol
 
-- **Frozen version, single evaluation.** The version was frozen before any of the test scenes was inspected, and every
-  scene was evaluated once with the files of this release. Trials that ended with an execution error (four) count as
-  failures.
+- **Frozen version, single evaluation.** Each version was frozen before any of its test scenes was inspected, and
+  every scene was evaluated once per condition with the files of its release. Trials that ended with an execution
+  error count as failures (version 2026.12: four, and one on the scenes 500 to 599; version 2026.12.1: eight).
 - **Success criterion.** A trial is successful if the gripper has released the object, the arm has retreated upwards,
   and the object rests inside the container without finger contact. A trial ends as a failure after 32 action segments
   of 0.5 s.
@@ -58,8 +64,8 @@ LIBERO benchmarks, are in [`libero/`](libero), with [models of their own](../../
   *early* (after the first action segment) or *late* (when the gripper is within 6 cm of the object), and the
   occlusion lasts to the end of the trial.
 - **Occlusion duration.** From the onset to the release of the object, including the computation time of the planner:
-  15 to 19 s in the median of the successful trials, depending on the condition, and up to 47 s. Longer durations are
-  evaluated under [Prolonged occlusion](#prolonged-occlusion).
+  15 to 19 s in the median of the successful trials of version 2026.12, depending on the condition, and up to 47 s.
+  Longer durations are evaluated under [Prolonged occlusion](#prolonged-occlusion).
 - **Domain randomization.** Table and wall textures, the floor colour, and the positions, orientations and colours of
   the object, the container and a distractor are drawn at random in every scene; the illumination is not varied. The
   demonstrations show a red fish and a brown box on one table.
@@ -67,6 +73,110 @@ LIBERO benchmarks, are in [`libero/`](libero), with [models of their own](../../
   % Wilson interval of 95 successes in 100 trials is 89 to 98 %.
 
 ## Results in simulation
+
+Version 2026.12.1 differs from version 2026.12 in the planner, which executes a grasp as one committed motion. All
+networks are unchanged. A new task still takes two demonstrations. The version was developed on the scenes 0 to 199
+and 400 to 499, frozen, and then evaluated once on new scenes (500 to 599 in each group). The objects, containers,
+tables and rooms of these scenes had not been used before. (An intermediate version had been evaluated once on the
+scenes 400 to 499, with 87 successes in 100 trials with unseen objects against 76 of version 2026.12. The analysis of
+its failures led to the present version, so these scenes count as development scenes.)
+
+| Condition | Fish and box | Unseen object and container |
+|---|---|---|
+| both cameras available | 100 / 100 | 94 / 100 |
+| wrist camera occluded (early onset) | – | 91 / 100 |
+| external camera occluded (early onset) | 97 / 100 | 95 / 100 |
+| both cameras occluded (late onset) | 100 / 100 | 94 / 100 |
+| both cameras occluded (early onset) | 98 / 100 | 94 / 100 |
+| both cameras occluded, task interrupted by 60 s of random motion | 99 / 100 | 85 / 100 |
+| both cameras occluded, task interrupted by 300 s of random motion | 97 / 100 | 88 / 100 |
+| perturbed viewpoint of the external camera, system not notified | 97 / 100 | 98 / 100 |
+| arbitrary viewpoint of the external camera: left, right or front | 98 / 100 | 90 / 100 |
+| arbitrary viewpoint that changes about every 6 s during the trial | 95 / 100 | 95 / 100 |
+| mirrored workspace: container on the right of the arm, external camera on the opposite side | 78 / 78 | 89 / 97 |
+| object and container with colours different from the demonstrations | – | 87 / 100 |
+| control: demonstrations of a different object and container | – | 3 / 100 |
+| control: object invisible to both cameras | – | 0 / 100 |
+
+The conditions are defined under [Evaluation protocol](#evaluation-protocol); the denominator of the mirrored
+workspace is the number of scenes whose mirrored initial pose the arm can reach.
+
+### Contribution of the changes
+
+The same scenes, evaluated with version 2026.12 and with the new grasp execution:
+
+| System | Unseen, both cameras available | Unseen, both cameras occluded | Fish, both cameras available | Fish, both cameras occluded |
+|---|---|---|---|---|
+| version 2026.12 | 76 / 100 | 73 / 100 | 100 / 100 | 94 / 100 |
+| + committed grasp execution (current version) | 94 / 100 | 94 / 100 | 100 / 100 | 98 / 100 |
+| current version w/o LeWM prediction | 97 / 100 | 83 / 100 | 100 / 100 | 99 / 100 |
+
+- **Generalization to unseen objects.** With both cameras available the success rate rises from 76 to 94 of 100 (23
+  scenes succeed only with the new version, 5 only with the old one; *p* < 0.001), with both cameras occluded from 73
+  to 94 (22 against 1; *p* < 0.001). With the fish there is no significant difference (100 and 100; under occlusion 94
+  and 98).
+- **LeWM prediction.** With both cameras occluded, the prediction of the LeWM raises the number of successes with
+  unseen objects from 83 to 94 of 100 (*p* = 0.01). With both cameras available, there is no significant difference
+  (94 with and 97 without the prediction; *p* = 0.51). Without the prediction, the planner assumes perfect tracking of
+  all commands. The ablation was repeated on the 100 scenes with unseen objects of the [comparison with the
+  baselines](#comparison-with-baselines): 91 successes with and 83 without the prediction under occlusion of both
+  cameras (*p* = 0.08), 91 and 92 with both cameras available (*p* = 1.00). Over all 200 scenes the numbers are 185
+  and 166 under occlusion (*p* = 0.001), 185 and 189 with both cameras available (*p* = 0.48).
+- **Object categories.** The scenes contain 13 object categories with 7 or 8 objects each. In the weakest category 6
+  of 8 trials succeed with both cameras available and 6 of 8 with both cameras occluded (version 2026.12: 4 of 8 and 3
+  of 7).
+
+**Committed grasp execution.** In version 2026.12 the planner decided anew in every planning step whether to descend
+and whether to close the gripper. On the development scenes this was the main cause of failures with unseen objects.
+For such objects the gripper command of the Actor often lies between open and closed, and a closing that the planner
+had already admitted was abandoned half-way 2.4 times per failed trial (0.4 times per successful trial). In addition,
+the joint-space interpolation left the gripper 8.6 mm beside its goal (median) when it passed the top of the object,
+so that a finger came down on the object in 23 of 68 descents. The planner now commits to a grasp:
+
+1. *Placement.* The open gripper is placed with its fixed finger 8 mm beside the object, because only the other finger
+   moves and would otherwise push the object over the clearance.
+2. *Approach.* The gripper first moves horizontally and then descends vertically. The commands are corrected for the
+   tracking lag that the LeWM predicts for them. On the same 68 descents this reduces the lateral deviation at the top
+   of the object to 3.0 mm and the contacts to 10. If the object nevertheless stops the descent, the gripper is raised
+   and the fixed finger is led down 12 mm further beside the object.
+3. *Closing.* The gripper closes at most 8 mm above the table, also where the demonstrations closed higher: objects up
+   to 32 mm high were lifted in 361 of 399 closings below 10 mm and in 4 of 29 closings above. An admitted closing is
+   carried through until the object is held or the fingers have closed on nothing. The planner itself closes the
+   gripper if the Actor hesitates above the object for two planning steps, and it opens a half-closed gripper that
+   holds nothing. An object that keeps the fingers wider apart than in the demonstrations also counts as held.
+4. *Release.* An object that was grasped lower than in the demonstrations is also released lower. The gripper then
+   stays open and is withdrawn vertically by 80 mm.
+5. *Search.* While no camera delivers an image, the planner cannot see that the closing fingers have pushed the object
+   aside, and version 2026.12 repeated the grasp at the stored position until the time budget was exhausted. An object
+   that fits between the open fingers in any orientation is now searched for after the second failed grasp: beside the
+   stored position, first on the side of the arm's base and then on the other side.
+
+Two corrections concern the localization of unseen objects. The wrist camera sees a tall object mostly from above, so
+that the center of its mask lies at another height than in the external image; both heights are now taken from the
+demonstrations. An object that has not been localized yet is also accepted at a detection score below the threshold if
+both finders for the external image give the same position (within 8 of 224 pixels).
+
+**Joint training on real and simulated data (not adopted).** The LeWM of this version is that of version 2026.12,
+trained on real recordings only. A second LeWM was trained from random initialization on the same real data together
+with simulated rollouts (16 action sequences from each of 17,309 states near an object). It predicts the outcome of
+simulated grasps better (area under the ROC curve 0.699 against 0.493; held-out object categories 0.699 against
+0.536), but equally well with the images of another state (0.704 and 0.686), so that the prediction does not rest on
+the shape of the object. It is less accurate on real recordings (3.04 against 2.86 mm on 535 action segments of our
+arm; area under the ROC curve 0.893 against 0.968 for closing motions of other arms), and in closed loop 176 of 200
+trials succeed against 183 with the released LeWM (development scenes 400 to 499). Repeating the last training stage
+with a higher learning rate did not help (3.85 mm).
+
+```bash
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/unseen --categories unseen --indices 500 600 --modes full
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/unseen-both --categories unseen --indices 500 600 --modes full \
+    --references out/unseen/references --occlude both
+# grasp execution of version 2026.12: --stepwise-grasp; without LeWM prediction: --no-world-model
+```
+
+## Results of version 2026.12 in simulation
+
+The following results were obtained with version 2026.12 and its models; `--stepwise-grasp` selects its grasp
+execution.
 
 ### Object and container of the demonstrations
 
@@ -295,32 +405,34 @@ MUJOCO_GL=egl python scripts/sim_exam_run.py out/prolonged --categories unseen -
 
 ### Comparison with baselines
 
-Five policies that are commonly used on this arm, evaluated on the same scenes:
+Five policies that are commonly used on this arm, evaluated on the same scenes. These are the test scenes of version
+2026.12. Some of the failures of that version on them had been analysed before the new grasp execution was developed.
+Version 2026.12.1 was developed on other scenes and evaluated on these once, after its freeze.
 
-| Condition | FCPG | π0.5 | SmolVLA | ACT | ACT, occlusion augmentation | Diffusion Policy |
-|---|---|---|---|---|---|---|
-| *fish and box* | | | | | | |
-| table of the demonstrations | 99 / 100 | 91 / 100 | 52 / 100 | 53 / 100 | 46 / 100 | 70 / 100 |
-| domain randomization | 99 / 100 | 80 / 100 | 28 / 100 | 45 / 100 | 34 / 100 | 25 / 100 |
-| wrist camera occluded (late onset) | 99 / 100 | 78 / 100 | 28 / 100 | 26 / 100 | 34 / 100 | 22 / 100 |
-| external camera occluded (early onset) | 96 / 100 | 57 / 100 | 11 / 100 | 0 / 100 | 29 / 100 | 7 / 100 |
-| both cameras occluded (late onset) | 97 / 100 | 26 / 100 | 25 / 100 | 0 / 100 | 29 / 100 | 8 / 100 |
-| both cameras occluded (early onset) | 95 / 100 | 5 / 100 | 7 / 100 | 0 / 100 | 29 / 100 | 3 / 100 |
-| perturbed external viewpoint | 98 / 100 | 63 / 100 | 19 / 100 | 35 / 100 | 29 / 100 | 21 / 100 |
-| arbitrary external viewpoint | 92 / 100 | 28 / 100 | 3 / 100 | 11 / 100 | 4 / 100 | 2 / 100 |
-| external viewpoint changing during the trial | 97 / 100 | 34 / 100 | 4 / 100 | 9 / 100 | 3 / 100 | 2 / 100 |
-| mirrored workspace | 72 / 74 | 25 / 74 | 0 / 74 | 0 / 74 | 0 / 74 | 0 / 74 |
-| *unseen object and container* | | | | | | |
-| both cameras available | 82 / 100 | 73 / 100 | 20 / 100 | 26 / 100 | 21 / 100 | 12 / 100 |
-| wrist camera occluded (early onset) | 77 / 100 | 67 / 100 | 20 / 100 | 4 / 100 | 22 / 100 | 4 / 100 |
-| external camera occluded (early onset) | 78 / 100 | 38 / 100 | 11 / 100 | 0 / 100 | 15 / 100 | 1 / 100 |
-| both cameras occluded (late onset) | 69 / 100 | 30 / 100 | 15 / 100 | 0 / 100 | 20 / 100 | 2 / 100 |
-| both cameras occluded (early onset) | 74 / 100 | 21 / 100 | 8 / 100 | 0 / 100 | 19 / 100 | 2 / 100 |
-| perturbed external viewpoint | 79 / 100 | 55 / 100 | 9 / 100 | 17 / 100 | 14 / 100 | 14 / 100 |
-| arbitrary external viewpoint | 83 / 100 | 27 / 100 | 6 / 100 | 3 / 100 | 2 / 100 | 3 / 100 |
-| external viewpoint changing during the trial | 86 / 100 | 23 / 100 | 4 / 100 | 4 / 100 | 1 / 100 | 1 / 100 |
-| mirrored workspace | 82 / 97 | 13 / 97 | 0 / 97 | 0 / 97 | 0 / 97 | 1 / 97 |
-| colours different from the demonstrations | 74 / 100 | 84 / 100 | 23 / 100 | 21 / 100 | 26 / 100 | 16 / 100 |
+| Condition | FCPG, version 2026.12.1 | FCPG, version 2026.12 | π0.5 | SmolVLA | ACT | ACT, occlusion augmentation | Diffusion Policy |
+|---|---|---|---|---|---|---|---|
+| *fish and box* | | | | | | | |
+| table of the demonstrations | 98 / 100 | 99 / 100 | 91 / 100 | 52 / 100 | 53 / 100 | 46 / 100 | 70 / 100 |
+| domain randomization | 100 / 100 | 99 / 100 | 80 / 100 | 28 / 100 | 45 / 100 | 34 / 100 | 25 / 100 |
+| wrist camera occluded (late onset) | 99 / 100 | 99 / 100 | 78 / 100 | 28 / 100 | 26 / 100 | 34 / 100 | 22 / 100 |
+| external camera occluded (early onset) | 100 / 100 | 96 / 100 | 57 / 100 | 11 / 100 | 0 / 100 | 29 / 100 | 7 / 100 |
+| both cameras occluded (late onset) | 95 / 100 | 97 / 100 | 26 / 100 | 25 / 100 | 0 / 100 | 29 / 100 | 8 / 100 |
+| both cameras occluded (early onset) | 94 / 100 | 95 / 100 | 5 / 100 | 7 / 100 | 0 / 100 | 29 / 100 | 3 / 100 |
+| perturbed external viewpoint | 99 / 100 | 98 / 100 | 63 / 100 | 19 / 100 | 35 / 100 | 29 / 100 | 21 / 100 |
+| arbitrary external viewpoint | 96 / 100 | 92 / 100 | 28 / 100 | 3 / 100 | 11 / 100 | 4 / 100 | 2 / 100 |
+| external viewpoint changing during the trial | 99 / 100 | 97 / 100 | 34 / 100 | 4 / 100 | 9 / 100 | 3 / 100 | 2 / 100 |
+| mirrored workspace | 73 / 74 | 72 / 74 | 25 / 74 | 0 / 74 | 0 / 74 | 0 / 74 | 0 / 74 |
+| *unseen object and container* | | | | | | | |
+| both cameras available | 91 / 100 | 82 / 100 | 73 / 100 | 20 / 100 | 26 / 100 | 21 / 100 | 12 / 100 |
+| wrist camera occluded (early onset) | 90 / 100 | 77 / 100 | 67 / 100 | 20 / 100 | 4 / 100 | 22 / 100 | 4 / 100 |
+| external camera occluded (early onset) | 93 / 100 | 78 / 100 | 38 / 100 | 11 / 100 | 0 / 100 | 15 / 100 | 1 / 100 |
+| both cameras occluded (late onset) | 89 / 100 | 69 / 100 | 30 / 100 | 15 / 100 | 0 / 100 | 20 / 100 | 2 / 100 |
+| both cameras occluded (early onset) | 91 / 100 | 74 / 100 | 21 / 100 | 8 / 100 | 0 / 100 | 19 / 100 | 2 / 100 |
+| perturbed external viewpoint | 96 / 100 | 79 / 100 | 55 / 100 | 9 / 100 | 17 / 100 | 14 / 100 | 14 / 100 |
+| arbitrary external viewpoint | 93 / 100 | 83 / 100 | 27 / 100 | 6 / 100 | 3 / 100 | 2 / 100 | 3 / 100 |
+| external viewpoint changing during the trial | 93 / 100 | 86 / 100 | 23 / 100 | 4 / 100 | 4 / 100 | 1 / 100 | 1 / 100 |
+| mirrored workspace | 90 / 97 | 82 / 97 | 13 / 97 | 0 / 97 | 0 / 97 | 0 / 97 | 1 / 97 |
+| colours different from the demonstrations | 86 / 100 | 74 / 100 | 84 / 100 | 23 / 100 | 21 / 100 | 26 / 100 | 16 / 100 |
 
 The training data differ between FCPG and the baselines:
 
@@ -443,9 +555,11 @@ programs. The models are in [a separate release](../../releases/tag/2026.12-libe
 
 ## Ablation study
 
-The same scenes were evaluated again with components removed. *W/o LeWM prediction*: the planner assumes perfect
-tracking of all commands instead of using the trajectory predicted by the LeWM. *Actor only*: neither LeWM nor CEM
-planner. Ten trials that had been aborted by exhausted GPU memory were repeated.
+All results of this section were obtained with version 2026.12; the ablation of the LeWM in the current version is
+listed under [Contribution of the changes](#contribution-of-the-changes). The scenes of the preceding section were
+evaluated again with components removed. *W/o LeWM prediction*: the planner assumes perfect tracking of all commands
+instead of using the trajectory predicted by the LeWM. *Actor only*: neither LeWM nor CEM planner. Ten trials that had
+been aborted by exhausted GPU memory were repeated.
 
 | Test set | Full system | W/o LeWM prediction | Actor only |
 |---|---|---|---|
@@ -633,7 +747,7 @@ floating-point rounding.
 | `scripts/train_v21_fcpg_actor.py` | trains the FCPG reader and the Actor: Archive stage, then fish stage |
 | `scripts/package_v21_fcpg_actor_candidate.py` | packages a fish-stage checkpoint of the Actor |
 | `scripts/package_v21_robot_lewm.py` | adds a LeWM to an Actor package and verifies it in the way the robot service loads it |
-| `scripts/serve_so101_v21_research.py` | the robot service (HTTP); `scripts/canary_so101_v21_research.py` checks a service without moving the arm |
+| `scripts/serve_so101_v21_research.py` | the robot service (HTTP); `scripts/canary_so101_v21_research.py` checks a service without moving the arm; `--committed-grasp` selects the grasp execution of version 2026.12.1, which has not been tested on the real arm |
 | `scripts/exam_v21_lewm_robot.py` | open-loop evaluation of the LeWM on held-out action segments of the real arm, with the images of one or both cameras removed for 0.5 to 16 s |
 | `scripts/eval_v21_lewm_demo3.py` | open-loop evaluation of the LeWM on the held-out demonstration (demo 3) and the Archive validation rows |
 | `scripts/select_v21_camera_layout_sources.py` | selects which recordings are used with both cameras and which with the external camera only |

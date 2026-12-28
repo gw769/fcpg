@@ -3,7 +3,7 @@ from show nothing that the exam asks for."""
 import numpy as np
 import torch
 
-from fcpg.v21_object_finder import LearnedBoxFinder, ObjectFinder
+from fcpg.v21_object_finder import LearnedBoxFinder, LearnedColumnFinder, ObjectFinder
 from scripts import make_finder_pictures as pictures
 from sim import exam, objects
 
@@ -25,6 +25,20 @@ def test_each_camera_asks_its_own_finder():
     assert [one.record(tokens, view)['visible'] for view in ('wrist', 'column')] == [False, False]
     assert [two.record(tokens, view)['visible'] for view in ('wrist', 'column')] == [False, True]
     assert two.last_prob['column'].min() > .99 and two.last_prob['wrist'].max() < .01
+
+
+def test_the_other_finder_confirms_a_localization_below_the_presence_threshold():
+    tokens, unsure = np.ones((196, 1024), np.float32), finder(9.)
+    with torch.no_grad():
+        unsure[0].pres_mlp[-1].bias.fill_(-9.)                                  # a mask, but no object present
+    alone = LearnedColumnFinder('own', reference=np.ones(1024), loaded=unsure).record(tokens)
+    assert alone['visible'] is False and 'confirmed' not in alone
+    for says in (9., -9.):
+        both = LearnedColumnFinder('own', reference=np.ones(1024), loaded=unsure, second=(finder(says)[0], None))
+        seen = both.record(tokens)
+        assert seen['visible'] is False and ('confirmed' in seen) == (says > 0.)
+        if says > 0.:
+            assert seen['confirmed']['visible'] is True and np.isfinite(seen['confirmed']['cog_px']).all()
 
 
 def test_made_up_things_stay_on_the_table_and_apart():

@@ -161,11 +161,57 @@ SETTLE_PLANS = 3                               # GripLatch: an object that yield
 RELEASE_OPEN = 30.                             # GripLatch: a release opens at least this far (HOME opens to about 31)
 OPEN_BEYOND_HOLD = 20.4                       # for an object held wider than the fish (9.6) in the demonstrations: this
                                                # much above its own reading, the clearance used for the fish (opens_to)
+# committed_grasp: descent and closing as one motion that is carried through, instead of a decision in every planning step
+FIXED_FINGER_MM = 8.                            # clearance between the fixed finger and the object when the gripper
+                                                # closes: only one finger moves, and it pushes the object over the whole
+                                                # clearance of the other one (simulated grasps: 0.77 held up to 12 mm,
+                                                # 0.60 beyond 18 mm; round objects in closed loop: 0.76 lifted below 4
+                                                # mm, 0.94 above)
+CLOSE_BELOW_MM = (2., 8.)                       # clearance of the gripper above the table when it closes, also where the
+                                                # demonstrations closed higher (closed loop, objects up to 32 mm high:
+                                                # 0.90 lifted below 10 mm, 0.14 above; higher ones 0.80 below 15 mm,
+                                                # 0.52 above)
+OVERLAP_MM = 8.                                 # the fixed finger beside the object: a measured overlap up to this one still
+                                                # counts as aligned (simulated grasps: the finger glides off, 0.70 held)
+KEEP_ALIGNED_MM = 10.                           # an alignment once reached is kept within this additional distance: on the
+                                                # way down the gripper deviates by up to 10 mm, and rising again to the
+                                                # approach height costs two planning steps
+CLOSING_STEP = 5.                               # units per command (10 Hz) of a closing that is carried through
+CLOSING_PLANS = 4                               # at most this many planning steps
+CLOSED_AFTER = 2                                # fingers still apart after this many are kept apart by an object,
+                                                # however wide it is
+ACROSS_FIRST = np.asarray((.45, .85, 1., 1., 1.))        # a straight descent: share of the horizontal way and of the
+DOWN_THEN = np.asarray((.1, .3, .55, .8, 1.))            # turn, and of the height, that each of the five commands covers
+STRAIGHT_FROM_MM = 15.                          # for a descent of at least this height
+DESCENT_SHARE = .5                              # a descent that covers less than this share of its planned way has been
+AT_LIMIT_MM = 2.                                # stopped, as has one that is planned no longer than this. The gripper then
+ON_OBJECT_MM = 5.                               # closes where it is, unless it is more than this above the closing band:
+                                                # there a finger stands on the object (closings there: 2 of 37 lifted it,
+                                                # apart from mugs). It is raised again by
+RAISED_MM = 20.                                 # this much, and the next descent leads the fixed finger down
+FURTHER_MM = 12.                                # this much further beside the object, as long as the other finger keeps
+OTHER_FINGER_MM = 2.                            # this clearance
+OVER_OBJECT_MM = 20.                            # within this distance the open gripper is over the object,
+WAITING_PLANS = 2                               # and after this many planning steps there without a closing command of the
+                                                # Actor the planner closes it (30 trials with at most 2 such steps: 27
+                                                # successful; 5 with 7 to 24: none)
+PUSHED_BESIDE_MM = 10.                          # an object that the closing fingers have pushed out lies this far
+                                                # beside them (development scenes with both cameras occluded: 5 to 16)
+SEARCH = (0., 1., -1.)                          # where the next grasp is aimed after 1, 2, 3 (4, ...) failed ones without
+                                                # an image: at the stored position again, beside it on the side of the
+                                                # base of the arm (7 of 9 displaced objects), beside it on the other side
 # No container height is typed in here: without a measured container the release rule is inactive.
 WAY_UNKNOWN_PLANS = 6                          # near the object with unknown orientation: for this many planning steps
                                                # the gripper neither descends nor closes, afterwards the object is
                                                # assumed to lie across it. In 733 simulated trials, 22 waited longer; 3
                                                # of these were successful
+NEARLY_INSIDE_MM = 5.                          # an object that protrudes by at most this much from the opening of the
+NEARLY_PLANS = 2                               # container for more than this many planning steps counts as inside (6
+                                               # trials: 3 to 17 steps above the container)
+ABOVE_WALLS_MM = 10.                           # the gripper lets go no lower than this above the walls of the container
+WITHDRAWN_MM = 80.                             # after a release the open gripper is raised by this much
+LOST_INSIDE_MM = 30.                           # an object lost while the gripper is this far inside the container lies in
+                                               # it (6 of 7 trials with both cameras occluded)
 RELEASE_DEFERRALS = 6                          # GripLatch: maximum number of deferred releases per grasp; then it
                                                # releases
 WRIST_BOX_SIDE_PX = 40.                        # a release is deferred while the container extends less than this to
@@ -298,7 +344,7 @@ def _validate_planner_task_geometry(task_geometry, *, require=False, require_wal
             raise ValueError(f"task_geometry field 'container_wall_height_mm' must be finite > 0, got {wh}")
         out['container_wall_height_mm'] = wh
     for opt_pos in ('grasp_jaw_mid_clearance_mm', 'grasp_hold_squeeze_units', 'approach_jaw_mid_clearance_mm',
-                    'outline_middle_height_mm', 'let_go_jaw_mid_clearance_mm'):
+                    'outline_middle_height_mm', 'wrist_outline_middle_height_mm', 'let_go_jaw_mid_clearance_mm'):
         if opt_pos in task_geometry and task_geometry[opt_pos] is not None:
             v = float(task_geometry[opt_pos])
             if not np.isfinite(v) or v <= 0.:
@@ -359,6 +405,16 @@ def object_grasp_height_m(task_geometry):
         if np.isfinite(val) and val > 0.:
             return val / 1000., 'task_geometry.grasp_jaw_mid_clearance_mm'
     return 0.015, 'legacy_ref_no_v5_grasp_height'
+
+
+def wrist_object_height_m(task_geometry):
+    """Height (m) above the table at which the centre of the object in the wrist image is projected: that camera sees a
+    tall object mostly from above, with its centre above half the height (wrist_outline_middle_height_mm of the
+    demonstrations). References without it: the height used for the external image."""
+    if knows_middle(task_geometry) and task_geometry.get('wrist_outline_middle_height_mm') is not None:
+        return (float(task_geometry['wrist_outline_middle_height_mm']) / 1000.,
+                'task_geometry.wrist_outline_middle_height_mm')
+    return object_grasp_height_m(task_geometry)
 
 
 def gripper_encoder_resolution(camera=None, *, kinematics=None):
@@ -509,6 +565,14 @@ def _own_place(along, across, behind=(0., 0.)):
     values, vectors = np.linalg.eigh(own)
     width, length = np.maximum(values, 0.)
     return vectors[:, 1], float(length), float(width)
+
+
+def with_confirmed(targets):
+    """The targets of an observation in which a localization of the external camera that is below the presence threshold,
+    but confirmed by the second finder (LearnedColumnFinder), counts as well: for an object not localized before."""
+    pickup = ((targets or {}).get('targets') or {}).get('pickup') or {}
+    record = (pickup.get('column') or {}).get('confirmed')
+    return targets if record is None else dict(targets, targets=dict(targets['targets'], pickup=dict(pickup, column=record)))
 
 
 def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, height_m=None, middle=False):
@@ -1428,7 +1492,7 @@ class AlignmentCEM:
                  lower=None, upper=None, clock=time.monotonic, steer_approach=False,
                  column_camera=None, align_roll=False, jaw_term=False,
                  task_geometry=None, require_task_geometry=False, require_wall_height=False,
-                 clearance_gate=None, wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET):
+                 clearance_gate=None, wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET, committed_grasp=False):
         if not isinstance(response, (WristResponse, GeometricResponse)):
             raise TypeError('alignment CEM needs a measured WristResponse or a GeometricResponse')
         if column_camera is not None and not isinstance(column_camera, ColumnCamera):
@@ -1476,12 +1540,24 @@ class AlignmentCEM:
         self.plane_law_fallbacks = 0
         self.grasped = False
         self.way_unknown = 0                    # plans in a row near the object without knowing which way it lies
+        self.committed_grasp = bool(committed_grasp)            # the constants from FIXED_FINGER_MM on
+        self.aligned = False                    # whether the last planning step found the gripper aligned with the object
+        self.descent = None                     # (height, planned height) of the last deferred closing (mm)
+        self.further, self.raise_to = 0., None  # after a descent onto the object: additional distance of the fixed finger,
+                                                # and the height (mm) up to which the gripper is raised first
+        self.shutting, self.shut_plans = None, 0                # last command of an admitted closing, and its number of
+                                                # planning steps
+        self.waiting = 0                        # planning steps over the object without a closing command of the Actor
 
     def reset(self):
         self.plane_law_attempts = 0
         self.plane_law_fallbacks = 0
         self.grasped = False
         self.way_unknown = 0
+        self.aligned, self.descent = False, None
+        self.further, self.raise_to = 0., None
+        self.shutting, self.shut_plans = None, 0
+        self.waiting = 0
         self.box_solid = None
         self._last_plane_context = None
 
@@ -1489,8 +1565,8 @@ class AlignmentCEM:
     def open_grip(self):
         return open_from((self.task_geometry or {}).get('grasp_jaw_reading'))
 
-    def _object_height_m(self):
-        return object_grasp_height_m(self.task_geometry)
+    def _object_height_m(self):                 # in the wrist image
+        return wrist_object_height_m(self.task_geometry)
 
     def _uses_jaw_mid_band(self):
         return bool(isinstance(self.task_geometry, dict)
@@ -1589,12 +1665,38 @@ class AlignmentCEM:
         # the object.
         closing = bool(not aim_box_latch and q[5] >= self.open_grip and (
             proposal[-1, 5] < q[5] - CLOSE_STEP or proposal[-1, 5] < OPEN_GRIP))
+        # An admitted closing is carried through until the latch detects the object or the fingers have closed on
+        # nothing. The Actor alone often stopped half way and opened again: its command lies between open and closed as
+        # long as it is not certain, and the half-closed gripper then no longer counted as aligned and was raised.
+        shut_on_nothing = False
+        if self.shutting is not None and (latch_holding or aim_box_latch or latch_event not in (None, 'free')
+                                          or self.shut_plans >= CLOSING_PLANS or q[5] < CLOSED_GRIP):
+            shut_on_nothing = bool(not latch_holding and not aim_box_latch and latch_event in (None, 'free'))
+            if commit:
+                self.shutting, self.shut_plans = None, 0
+        shutting = bool(self.shutting is not None and not shut_on_nothing and not latch_holding and not aim_box_latch)
+        # Neither open nor closing, with nothing held: the Actor alone could keep the gripper half closed until the end of
+        # the trial, and a new grasp starts from the open gripper.
+        half_closed = bool(self.committed_grasp and not shutting and not shut_on_nothing and not latch_holding
+                           and not aim_box_latch and latch_event in (None, 'free') and q[5] < self.open_grip)
+        reopen = shut_on_nothing or half_closed
+        if commit and (shut_on_nothing or latch_event not in (None, 'free')):
+            self.further, self.raise_to = 0., None
+        # The Actor can also hesitate over an object unlike the fish without closing the gripper at all.
+        waited = bool(self.committed_grasp and self.waiting >= WAITING_PLANS and not latch_holding and not aim_box_latch
+                      and q[5] >= self.open_grip)
+        closing = bool(closing or shutting or waited) and not reopen
+        if reopen:                              # as after an object that was lost
+            proposal = proposal.copy()
+            proposal[:, 5] = q[5] + max(opens_to((self.task_geometry or {}).get('grasp_jaw_reading')) - q[5], 0.) * RAMP
         record = dict(population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX, searched=False,
                       closing=closing, latch_held=latch_holding, latch_settled=latch_settled,
-                      close_deferred=False, selected_is_actor=True,
+                      close_deferred=False, selected_is_actor=True, closing_continued=shutting, closing_waited=waited,
+                      closing_commands=proposal[:, 5].tolist() if reopen else None,
+                      closed_on_nothing=shut_on_nothing, half_closed=half_closed,
                       lewm_calls=0, response_source=self.response.source, target_px=self.target.tolist())
         fish, box = _seen(token), _seen(box_token)
-        opened = bool(q[5] >= self.open_grip)
+        opened = bool(q[5] >= self.open_grip and not latch_holding)
         between = bool(fish is not None and np.linalg.norm(fish[2:4] * IMAGE - self.target) <= BETWEEN_PX)
         if self.grasped and opened and not between and box is not None:
             record.update(released_over_box=True)
@@ -1684,7 +1786,7 @@ class AlignmentCEM:
             selected = np.repeat(q[None], PREFIX, axis=0)
             record.update(reason=reason, selected_is_actor=False)
         else:
-            selected = proposal.copy()
+            selected = (self._shut(q, proposal, record, commit) if shutting and name == 'fish' else proposal).copy()
             record.update(reason=reason)
         selected = self._admit(q, proposal, selected, admissible, record, forecast=forecast)
         record.update(planning_s=self.clock() - started)
@@ -2039,6 +2141,11 @@ class AlignmentCEM:
             tol_close = float(.5 * (gap_mm - w_eff))
             tol_across = float(.5 * (obj_l_mm * ca + obj_w_mm * sa))
             aimed = bool(tol_close > 0. and tol_across > 0. and d_close <= tol_close and d_across <= tol_across)
+            if self.committed_grasp and pose is None and tol_close > 0. and tol_across > 0.:
+                kept = KEEP_ALIGNED_MM if self.aligned else 0.
+                beyond = float(d @ u_close) - tol_close + self.further  # overlap of the object and the fixed finger
+                aimed = bool(beyond <= (kept if self.further else max(OVERLAP_MM, kept))
+                             and -float(d @ u_close) <= tol_close + kept and d_across <= tol_across + kept)
         info = dict(units='mm', pose='measured' if pose is None else 'override', aimed=aimed, size_source=size_source,
                     axis_source=axis_source,
                     open_gap_mm=gap_mm, pad_width_mm=pad_mm,
@@ -2086,8 +2193,109 @@ class AlignmentCEM:
             return None
         return phase, target_source, target_xy, mm_per_px
 
+    def _straight_down(self, q, commands, plane, end_mm=np.zeros(3)):
+        """Commands [5, 6] with the same end (+ end_mm) that first move across and then vertically down. With the joints
+        interpolated linearly, the gripper was still 9 mm (median; up to 17 mm) beside its goal when it passed the top of
+        the object, and in every third descent a finger came down on the object. None: no straight way, or already low."""
+        q, end = np.asarray(q, np.float64), np.asarray(commands[-1], np.float64)
+        states = np.stack((np.r_[q[:ARM], end[ARM]], end))
+        jaws = np.asarray(self.camera.jaw(states), np.float64) * 1000.
+        pitch = np.asarray(self.camera.gripper_pitch(states), np.float64)
+        if not np.isfinite(jaws).all() or not np.isfinite(pitch).all():
+            return None
+        goal = jaws[1] + end_mm
+        if jaws[0, 2] - goal[2] < STRAIGHT_FROM_MM:
+            return None
+        turn = np.arctan2(np.sin(pitch[1] - pitch[0]), np.cos(pitch[1] - pitch[0]))
+        out = np.asarray(commands, np.float64).copy()
+        low = np.full(ARM, -100.) if self.lower is None else np.asarray(self.lower, np.float64)[:ARM]
+        high = np.full(ARM, 100.) if self.upper is None else np.asarray(self.upper, np.float64)[:ARM]
+        for k, (across, down) in enumerate(zip(ACROSS_FIRST, DOWN_THEN)):
+            near = np.r_[q[:ARM] + across * (end - q)[:ARM], end[ARM]]
+            here = np.asarray(self.camera.jaw(near[None]), np.float64)[0] * 1000.
+            point = np.r_[jaws[0, :2] + across * (goal - jaws[0])[:2], jaws[0, 2] + down * (goal - jaws[0])[2]]
+            offset, residual, *_ = self._plane_law_solve(
+                dict(plane, q_hat0=near, jaw0_mm=here, pitch0_rad=float(pitch[0])), (point - here)[None], None,
+                (low - near[:ARM])[:4], (high - near[:ARM])[:4], pitch_target_rad=float(pitch[0] + across * turn))
+            if not np.isfinite(offset).all() or np.linalg.norm(residual[0][:3]) > 3.:
+                return None
+            out[k, :4], out[k, ROLL] = near[:4] + offset[0][:4], near[ROLL]
+        return out
+
+    def withdrawal(self, q):
+        """Commands [5, 6] that raise the open gripper vertically by WITHDRAWN_MM, with its pitch unchanged; None if
+        there is no such way."""
+        q = np.asarray(q, np.float64)
+        low = np.full(ARM, -100.) if self.lower is None else np.asarray(self.lower, np.float64)[:ARM]
+        high = np.full(ARM, 100.) if self.upper is None else np.asarray(self.upper, np.float64)[:ARM]
+        start = np.asarray(self.camera.jaw(q[None]), np.float64)[0] * 1000.
+        pitch = float(np.asarray(self.camera.gripper_pitch(q[None]), np.float64).reshape(-1)[0])
+        plane = dict(jaw_length_mm=float(self.camera.jaw_length_mm()), pitch0_rad=pitch)
+        out, near = np.repeat(q[None], PREFIX, 0), q.copy()
+        for k in range(PREFIX):
+            here = np.asarray(self.camera.jaw(near[None]), np.float64)[0] * 1000.
+            point = start + (0., 0., WITHDRAWN_MM * (k + 1) / PREFIX)
+            offset, residual, *_ = self._plane_law_solve(dict(plane, q_hat0=near, jaw0_mm=here), (point - here)[None], None,
+                                                         (low - near[:ARM])[:4], (high - near[:ARM])[:4],
+                                                         pitch_target_rad=pitch)
+            if not np.isfinite(offset).all() or np.linalg.norm(residual[0][:3]) > 3.:
+                return None
+            near[:4] += offset[0][:4]
+            out[k] = near
+        return out
+
+    def _shut(self, q, proposal, record, commit):
+        """The proposal with the next gripper commands of a closing that is carried through"""
+        start = min(float(q[5]), self.shutting) if record.get('closing_continued') else float(q[5])
+        floor = 0. if self.lower is None else float(self.lower[5])
+        proposal = proposal.copy()
+        proposal[:, 5] = np.maximum(start - CLOSING_STEP * np.arange(1, len(proposal) + 1), floor)
+        record.update(closing_commands=proposal[:, 5].tolist())
+        if commit:
+            self.shutting, self.shut_plans = float(proposal[-1, 5]), self.shut_plans + 1
+        return proposal
+
+    def _stopped(self, height_mm, above_band_mm, clearance_mm, commit):
+        """(whether the last deferred descent was stopped, whether a finger stands on the object) at the present height
+        of the gripper, above_band_mm above the closing band; clearance_mm: of each finger, with the object in the
+        middle. In the second case the gripper is raised, and the next descent leads the fixed finger down further beside
+        the object (DESCENT_SHARE)."""
+        if self.descent is None:
+            return False, False
+        start, planned = self.descent[0], self.descent[0] - self.descent[1]
+        stopped = bool(planned <= AT_LIMIT_MM or start - height_mm < DESCENT_SHARE * planned)
+        on_object = bool(stopped and planned > AT_LIMIT_MM and above_band_mm > ON_OBJECT_MM
+                         and 2. * float(clearance_mm or 0.) - FIXED_FINGER_MM - self.further - FURTHER_MM >= OTHER_FINGER_MM)
+        if commit and on_object:
+            self.further, self.raise_to, self.aligned = self.further + FURTHER_MM, height_mm + RAISED_MM, False
+        return stopped, on_object
+
+    def beside_fixed_finger_mm(self, q, fish_axis, line=None):
+        """From the centre of the object to that of the open gripper on the table (mm [2]), when the fixed finger stands
+        FIXED_FINGER_MM (and what a descent onto the object has added) beside the object: only the other finger moves,
+        and it pushes the object over the whole clearance on the side of the fixed finger. Zero once the gripper is
+        hardly wider than the object. line: the
+        closing line (unit, from the moving to the fixed finger); by default the one across the axis of the object, in
+        the nearer of its two directions at the joint state q [6]."""
+        geometry = self.task_geometry or {}
+        if geometry.get('grasp_jaw_gap_mm') is None:
+            return np.zeros(2)
+        # the whole outline: an L- or T-shaped object is wider beside the place where the demonstrations held it
+        width = max(float(geometry['grasp_jaw_gap_mm']), float(geometry.get('object_width_mm') or 0.))
+        if fish_axis is not None and fish_axis.get('source') == 'any':      # not only as the demonstrations took it
+            width = max(width, 1000. * fish_axis['width_m'])
+        if line is None:
+            line = np.asarray(self.camera.jaw_line(np.asarray(q, np.float64)[None]), np.float64)[0]
+            if fish_axis is not None and np.isfinite(line).all():
+                across = np.array((-fish_axis['direction'][1], fish_axis['direction'][0]), np.float64)
+                line = across if across @ line >= 0. else -across
+        if not np.isfinite(line).all():
+            return np.zeros(2)
+        clearance = .5 * (float(self.camera.jaw_gap_mm(q)) - width)         # of each finger, with the object in the middle
+        return -np.asarray(line, np.float64) * (max(0., clearance - FIXED_FINGER_MM) - self.further)
+
     def _plane_law_setup(self, q, token_px, paths0, target_xy_mm, gate_close, jaw_height, record, response,
-                         *, target_info=None):
+                         *, target_info=None, fish_axis=None):
         """Prepare the table-plane law for box_solid, column_fish, and wrist/fish; returns None for wrist/box."""
         if target_info is None:
             target_info = self._plane_law_target(q, token_px, target_xy_mm, gate_close, jaw_height, record, response)
@@ -2123,6 +2331,8 @@ class AlignmentCEM:
             return dict(active=False, fallback=True, phase=phase, target_source=target_source,
                         target_xy_mm=target_xy.tolist(), mm_per_px=mm_per_px, reason='kinematics_unavailable',
                         attempts=self.plane_law_attempts, fallbacks=self.plane_law_fallbacks)
+        if self.committed_grasp and phase != 'box_solid':
+            target_xy = target_xy + self.beside_fixed_finger_mm(q_hat0, fish_axis)
         return dict(active=True, fallback=False, phase=phase, target_source=target_source,
                     target_xy_mm=target_xy, mm_per_px=mm_per_px, q_hat0=q_hat0,
                     jaw0_mm=jaw0, pitch0_rad=pit0, jaw_length_mm=jaw_len,
@@ -2383,7 +2593,18 @@ class AlignmentCEM:
             close_cost = None
             aimed = True
         near_fish = self._is_near_fish(record, dist_mm=close_cost)
+        shutting = bool(record.get('closing_continued') and record.get('object') == 'fish')
+        aimed = bool(aimed or shutting)         # the closing gripper has no clearance left around the object
+        if self.raise_to is not None and pre_plane_ok and has_height_source and record.get('object') == 'fish':
+            raised = measured_close_height_mm(q) >= self.raise_to
+            aimed = bool(aimed and raised)
+            if commit and raised:
+                self.raise_to = None
         if commit:
+            over = bool(pre_plane_ok and record.get('object') == 'fish' and close_cost <= OVER_OBJECT_MM
+                        and record.get('closing_commands') is None)
+            self.waiting = self.waiting + int(not gate_close) if over else 0
+            self.aligned = bool(pre_plane_ok and aimed and record.get('object') == 'fish')
             self.way_unknown = self.way_unknown + 1 if near_fish and pre_plane_ok and fish_axis is None else 0
         pre_aimed_over_fish = bool(pre_plane_ok and aimed and has_height_source
                                    and not lift and not self.grasped and near_fish)
@@ -2392,17 +2613,31 @@ class AlignmentCEM:
         if pre_use_descend and clearance_high is not None:
             gate_quantity, gate_high = 'table_clearance_present', clearance_high
             gate_height = float(np.asarray(jaw_height(np.asarray(q, np.float64)[None]), np.float64).reshape(-1)[0])
+            if self.committed_grasp:
+                on_table = measured_close_height - gate_height      # height of the grasp point when the gripper touches it
+                gate_high = min(gate_high, CLOSE_BELOW_MM[1])
+                band_low, band_high = (min(v, on_table + limit) for v, limit in zip((band_low, band_high), CLOSE_BELOW_MM))
         else:
             gate_quantity, gate_high, gate_height = 'close_height', band_high, measured_close_height
         high = bool(aimed and gate_height is not None and gate_high is not None and gate_height > gate_high)
+        stalled = on_object = False
+        if self.committed_grasp and high and gate_close and not shutting:
+            stalled, on_object = self._stopped(measured_close_height, gate_height - gate_high,
+                                               (close_gate_info or {}).get('tol_close_mm'), commit)
+        high, aimed = high and not stalled and not shutting, aimed and not on_object
+        if commit:
+            self.descent = None
         deferred = bool(gate_close and (not aimed or high))
+        record.update(descent_onto_object=on_object, fixed_finger_further_mm=self.further)
         if deferred:
             proposal = proposal.copy()
             proposal[:, 5] = float(q[5])
+        elif gate_close and self.committed_grasp and record.get('object') == 'fish':
+            proposal = self._shut(q, proposal, record, commit)
         commands = [proposal[None].copy()]
         paths = [np.asarray(forecast(commands[0]), np.float64)]
         plane = (self._plane_law_setup(q, token_px, paths[0], target_xy_mm, gate_close, jaw_height, record, response,
-                                       target_info=pre_target)
+                                       target_info=pre_target, fish_axis=fish_axis)
                  if is_plane_phase else None)
         plane_active = bool(plane is not None and plane['active'])
         plane_fallback = bool(plane is not None and plane['fallback'])
@@ -2459,6 +2694,8 @@ class AlignmentCEM:
         use_approach_floor = bool(plane_active and not aimed_over_fish and has_height_source and has_closing_band
                                   and not lift and not self.grasped and (near_fish or came_down_from is not None))
         approach_floor_mm = band_low if came_down_from is None else float(came_down_from)
+        if use_approach_floor and self.raise_to is not None:
+            approach_floor_mm = max(approach_floor_mm, self.raise_to)
         grasp_family_rec = None
         gf_pitch_rad = None
         open_fish_aim = bool(plane_active and not lift and not self.grasped
@@ -2713,8 +2950,25 @@ class AlignmentCEM:
                 wanted_shift_from_q_mm=None if not took else sa['wanted_from_q'][b_idx].tolist(),
                 wanted_shift_xyz_mm=None if not took else sa['wanted_xyz'][b_idx].tolist(),
             )
+        straight, straight_calls = None, 0
+        if self.committed_grasp and use_descend and high:
+            straight = self._straight_down(q, commands[chosen], plane)
+            if straight is not None:
+                # the LeWM predicts by how much the arm lags behind these commands: they are corrected for the same end
+                path = np.asarray(forecast(straight[None]), np.float64)
+                ends = np.asarray(self.camera.jaw(np.stack((paths[chosen, PREFIX], path[0, PREFIX]))), np.float64) * 1000.
+                again = self._straight_down(q, commands[chosen], plane, ends[0] - ends[1])
+                straight_calls = 1
+                if again is not None:
+                    straight, path, straight_calls = again, np.asarray(forecast(again[None]), np.float64), 2
+                if self._admit_check(admissible, straight, path[0, 1:]):
+                    commands[chosen], paths[chosen] = straight, path[0]
+                else:
+                    straight = None
         selected = commands[chosen].copy()
         forecast_close_height = None if not use_descend else float(close_heights(paths[chosen:chosen + 1])[0])
+        if commit and use_descend and high and gate_close:
+            self.descent = (measured_close_height, forecast_close_height)
         close_arc = float(close_symmetric_arc(paths[chosen:chosen + 1], PREFIX)[0])
         if not plane_active and not plane_fallback:
             close_px = self.predicted_offset(q, token_px, paths[chosen:chosen + 1], response, state=PREFIX)[0]
@@ -2722,7 +2976,8 @@ class AlignmentCEM:
         record.update(
             searched=True, reason=None if chosen else ('no_gain' if checked == 0 else 'not_admitted'),
             selected_is_actor=chosen == 0, close_deferred=deferred,
-            lewm_calls=1 + (0 if plane_fallback else ITERATIONS) + solid_avoid_lewm, candidates=int(len(costs)), admission_checks=checked,
+            lewm_calls=1 + (0 if plane_fallback else ITERATIONS) + solid_avoid_lewm + straight_calls,
+            straight_descent=straight is not None, candidates=int(len(costs)), admission_checks=checked,
             token_px=token_px.tolist(), proposal_predicted_px=predicted[0].tolist(), proposal_cost_px=float(costs[0]),
             selected_predicted_px=predicted[chosen].tolist(), selected_cost_px=float(costs[chosen]),
             close_check_px=close_px.tolist(), close_check_cost_px=close_cost,
@@ -2746,7 +3001,7 @@ class AlignmentCEM:
                                        closing_band_low_mm=band_low, closing_band_high_mm=band_high,
                                        close_high_mm=gate_high, gate_quantity=gate_quantity,
                                        gate_height_mm=gate_height,
-                                       held_back_high=bool(high and deferred),
+                                       held_back_high=bool(high and deferred), stalled=stalled,
                                        measured_close_height_mm=measured_close_height,
                                        proposal_close_height_mm=float(close_heights(paths[:1])[0]),
                                        selected_close_height_mm=forecast_close_height,
@@ -2941,21 +3196,23 @@ class GripLatch:
         self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
         self.hold_squeeze = None if hold_squeeze is None else float(hold_squeeze)
         self.grasp_jaw_reading = None if grasp_jaw_reading is None else float(grasp_jaw_reading)
-        self.open_grip, self.release_open = open_from(self.grasp_jaw_reading), opens_to(self.grasp_jaw_reading)
+        self.open_grip = open_from(self.grasp_jaw_reading)
         self.reset()
 
     def reset(self):
         self.holding, self.command, self.grasp_reading, self.unseen, self.held_back = False, None, None, 0, 0
         self.settled, self.prev_reading, self.settling = False, None, 0
         self.lowering = False                   # release requested above the container, still too high
+        self.release_open = opens_to(self.grasp_jaw_reading)
         self.last_note = {}
 
     def step(self, reading, actor5, last_sent, box_seen, hold_back=False, *, over_box=None, commanded=None,
-             too_high=False):
+             too_high=False, closed=False):
         """Decision whether an object is held:
         - Not holding: a grasp is detected if the gripper was commanded to close (last_sent < open_grip), the reading is
         in [CLOSED_GRIP, open_grip) and differs from last_sent (the present goal of the servo) by >= KEPT_APART, or from
-        the last command of the previous segment (commanded) by >= STOPPED_SHORT.
+        the last command of the previous segment (commanded) by >= STOPPED_SHORT. After a complete closing (closed) the
+        reading has no upper limit: the object is held at a wider side than in the demonstrations.
         - Settled reading: grasp_reading follows the closing gripper until two consecutive readings agree within the
         resolution of the encoder (encoder_resolution), or for SETTLE_PLANS plans, and is then fixed.
         - Hold command (v5): max(lower, grasp_reading - hold_squeeze) from the frames of the demonstrations in which the
@@ -2997,8 +3254,12 @@ class GripLatch:
                     demo_grasp_jaw_reading=self.grasp_jaw_reading,
                     reading_vs_demo_units=(None if self.grasp_jaw_reading is None else reading - self.grasp_jaw_reading))
         if not was_holding:
-            sent_shut = bool(sent is not None and sent < self.open_grip)
-            if sent_shut and CLOSED_GRIP <= reading < self.open_grip and apart:
+            # the goal of the servo stays near a wide reading (last_sent): there the last command counts
+            wide = bool(closed and reading >= self.open_grip and short is not None and short >= STOPPED_SHORT)
+            sent_shut = bool(sent is not None and sent < self.open_grip or wide)
+            if sent_shut and CLOSED_GRIP <= reading and (reading < self.open_grip or wide) and apart:
+                if wide:
+                    self.release_open = opens_to(reading)
                 self.holding, self.grasp_reading, self.prev_reading = True, reading, reading
                 self.settled = (self.encoder_resolution is None)
                 self.unseen, self.held_back, self.settling = 0, 0, 0
@@ -3038,9 +3299,10 @@ class GripLatch:
         if (over_flag is True or box_seen) and (actor5[-1] >= OPEN_GRIP or (self.lowering and over_flag is True)):
             self.lowering = bool(too_high and over_flag is True)
             if not ((hold_back or self.lowering) and (over_flag is False or self.held_back < RELEASE_DEFERRALS)):
+                opening = max(float(actor5[-1]), self.release_open)
                 self.reset()
                 self.last_note = note
-                return reading + (max(float(actor5[-1]), self.release_open) - reading) * RAMP, 'release'
+                return reading + (opening - reading) * RAMP, 'release'
             self.held_back += 1
             event = 'release_held'
         note.update(release_held_outside=bool(event == 'release_held' and over_flag is False),
@@ -3092,13 +3354,16 @@ class AlignmentCEMAdapter:
                  steer_approach=False, align_roll=False, jaw_term=False,
                  task_geometry=None, require_task_geometry=False, require_wall_height=False,
                  wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET, unclipped_jaw=False, encoder_resolution=None,
-                 final_admission=False, hand_forecast=None):
+                 final_admission=False, hand_forecast=None, committed_grasp=False):
         """wrist_camera, max_roll_offset: those of AlignmentCEM. unclipped_jaw: that of ColumnCamera.
         encoder_resolution: one gripper tick in units, instead of that of the calibration. final_admission: a segment
         that the safety check rejects after all other rules is replaced by holding the measured configuration instead
         of ending the trial. hand_forecast: the end-effector projection network (fcpg/v21_hand_forecast.py), with
         which the planner works in the coordinates of the external image; None: with the camera pose of the
-        box_solid_camera file."""
+        box_solid_camera file. committed_grasp: the gripper is placed with the fixed finger beside the object instead
+        of with the object in the middle of its opening (FIXED_FINGER_MM); it moves across first, then vertically down
+        (ACROSS_FIRST); a closing is no longer deferred for the height once the descent makes no progress
+        (DESCENT_SHARE), and is carried through until the object is held or missed (CLOSING_STEP)."""
         if mode not in MODES:
             raise ValueError('alignment CEM mode must be shadow or control')
         if not isinstance(grip_latch, bool):
@@ -3120,7 +3385,7 @@ class AlignmentCEMAdapter:
         self.final_admission, self._final_hold = bool(final_admission), False
         self.planner_options = dict(target_px=target_px, seed=seed, steer_approach=steer_approach,
                                     align_roll=align_roll, jaw_term=jaw_term, wrist_camera=wrist_camera,
-                                    max_roll_offset=max_roll_offset)
+                                    max_roll_offset=max_roll_offset, committed_grasp=committed_grasp)
         if clock is not None:
             self.planner_options['clock'] = clock
         # section 17.118: the column camera that measures the box solid (a v21-column-self-calibration-v1 file)
@@ -3142,6 +3407,9 @@ class AlignmentCEMAdapter:
         self.planned_at_s = None
         self.input_errors = 0
         self.fish_axis = None              # the stored object on the table from the external image (_fish_axis)
+        self.failed = None                 # the grasps that have failed since the last image (_after_failed_grasp)
+        self.nearly_inside = 0             # planning steps with the held object almost inside the container
+        self.held_lower_mm = 0.            # by how much it was grasped lower than in the demonstrations
         self.wrist_axis = None             # its last orientation from the wrist image (_resolve_fish_axis)
         self.grasp_s = None                # time of the last grasp detected by the latch (_fish_in_box)
         self.column_reference_of = None    # reference of the text-conditioned localization (_choose_wrist_reference)
@@ -3343,7 +3611,7 @@ class AlignmentCEMAdapter:
         def forecast(commands):
             n = len(commands)
             trace = CommandTrace(torch.as_tensor(np.asarray(commands), dtype=dtype, device=device), offsets.expand(n, -1),
-                                 torch.ones(n, 5, dtype=torch.bool, device=device), 'planned', True)
+                                 torch.ones(n, offsets.shape[-1], dtype=torch.bool, device=device), 'planned', True)
             if pictures is not None:     # the last N images per camera in the state, one memory shared by all
                                          # candidates
                 shared = expand_pictures(pictures, n)
@@ -3394,8 +3662,11 @@ class AlignmentCEMAdapter:
         out[2:4] = (out[2:4] * IMAGE + hold - pair.mean(0)) / IMAGE
         return out.astype(np.asarray(value).dtype)
 
-    def _object_height_m(self):
+    def _object_height_m(self):                 # in the external image
         return object_grasp_height_m(getattr(self, 'task_geometry', None))
+
+    def wrist_object_height_m(self):
+        return wrist_object_height_m(getattr(self, 'task_geometry', None))
 
     def _column_axis_bounds(self):
         geom = getattr(self, 'task_geometry', None)
@@ -3424,7 +3695,7 @@ class AlignmentCEMAdapter:
         min_len_m = (None if not isinstance(geom, dict) or 'grasp_jaw_gap_mm' not in geom
                      else float(geom['grasp_jaw_gap_mm']) / 1000.)
         resp = None if self.planner is None else getattr(self.planner, 'response', None)
-        plane_z = float(self.column_camera.table_z) + self._object_height_m()[0]
+        plane_z = float(self.column_camera.table_z) + self.wrist_object_height_m()[0]
         try:
             return wrist_fish_on_table(
                 self.column_camera, q, record,
@@ -3441,18 +3712,28 @@ class AlignmentCEMAdapter:
         observation was used). A mask in the external image is a valid AXIS iff its length on the table agrees with
         object_length_mm of the demonstrations within +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). Its position is used
         for any 0 < length_m <= 1.25*L, but a later partial or occluded mask does not overwrite a stored complete
-        one. (None, None) without an external camera."""
+        one. As long as there is nothing else, the position of a mask of up to twice that length is used as well: at
+        the edge of the image or beside an object of the same colour the mask of a small object is easily too long, and
+        an arm that waits for a shorter one never sees it from nearer. Likewise a localization below the presence
+        threshold that the second network confirms (LearnedColumnFinder). (None, None) without an external camera."""
         if self.column_camera is None:
             return None, None
         targets = getattr(self.service, 'targets', None) or {}
+        if self.fish_axis is None:
+            targets = with_confirmed(targets)
         record = ((targets.get('targets') or {}).get('pickup') or {}).get('column') or {}
         min_len_m, max_len_m = self._column_axis_bounds()
-        try:
-            fish = fish_on_table(self.column_camera, record, max_length_m=max_len_m, height_m=self._object_height_m()[0],
-                                 middle=knows_middle(getattr(self, 'task_geometry', None)))
-        except Exception:
-            fish = None
-        whole = bool(fish is not None and (min_len_m is None or fish['length_m'] >= min_len_m))
+        limits = [max_len_m] if max_len_m is None or self.fish_axis is not None else [max_len_m, 2. * max_len_m]
+        fish = None
+        for limit in limits:
+            try:
+                fish = fish_on_table(self.column_camera, record, max_length_m=limit, height_m=self._object_height_m()[0],
+                                     middle=knows_middle(getattr(self, 'task_geometry', None)))
+            except Exception:
+                fish = None
+            if fish is not None:
+                break
+        whole = bool(fish is not None and (min_len_m is None or min_len_m <= fish['length_m'] <= max_len_m))
         kept_whole = self.fish_axis is not None and bool(self.fish_axis.get('whole', True))
         if fish is None:
             seen = 'no_outline'
@@ -3709,7 +3990,8 @@ class AlignmentCEMAdapter:
             self.planner.reset()
             self.let_go = False
             self._last_sent_grip = None
-            self.fish_axis, self.wrist_axis, self.grasp_s = None, None, None
+            self.fish_axis, self.wrist_axis, self.grasp_s, self.failed = None, None, None, None
+            self.nearly_inside, self.held_lower_mm = 0, 0.
             if self.latch is not None:
                 self.latch.reset()
             if self.column_camera is not None:
@@ -3752,19 +4034,22 @@ class AlignmentCEMAdapter:
         self._last_over_box_info = (None, None)
         over_box = self._over_box_solid(q)
         held_obj_margin_mm, over_box_source = getattr(self, '_last_over_box_info', (None, None))
+        over_box = self._over_container(over_box, margin, held_obj_margin_mm)
         hold_back = (not over_box) if over_box is not None else bool(beside)
-        let_go_mm = (self.task_geometry or {}).get('let_go_jaw_mid_clearance_mm')
+        let_go_mm = self._let_go_height_mm()
         too_high = bool(over_box and let_go_mm is not None and self._jaw_mid_height_mm(q) > let_go_mm + LET_GO_SLACK_MM)
         # One held decision: step GripLatch BEFORE planner.plan so target, solid gate,
         # wrist axis, and wrist reference all follow the latch only.
         jaw, event = (None, None) if self.latch is None else self.latch.step(
             q[5], actor5[0, :, 5].detach().float().cpu().numpy(), last_sent, box_seen,
-            hold_back=hold_back, over_box=over_box, commanded=self._last_sent_grip, too_high=too_high)
-        if event == 'empty' and self._lost_into_the_box(over_box):
+            hold_back=hold_back, over_box=over_box, commanded=self._last_sent_grip, too_high=too_high,
+            closed=self.planner.shut_plans >= CLOSED_AFTER)
+        if event == 'empty' and self._lost_into_the_box(over_box or margin is not None and margin > LOST_INSIDE_MM):
             event = 'release'
             record.update(lost_over_the_box_unseen=True)
         if event == 'grasp':
             self.grasp_s = float(self.clock())
+            self.held_lower_mm = self._held_lower_mm(q)
         if self._forget_grasp(event, clearance):
             record.update(fish_forgotten='dropped above the table (11/04)')
         self._sync_clearance_solid(holding=bool(self.latch is not None and self.latch.holding and event != 'release'))
@@ -3776,16 +4061,23 @@ class AlignmentCEMAdapter:
             plan_proposal = plan_proposal.copy()
             plan_proposal[:, 5] = jaw
         token = self._token(state)
+        fish_point = self._column_fish_point()
         lower_to_mm = let_go_mm if event == 'release_held' and self.latch.lowering else None
         selected, plan = self.planner.plan(
             q, plan_proposal, self._jaw_layout(token, q),
             forecast_fn, admissible, commit=self.mode == 'control', box_token=box_token,
-            fish_point=self._column_fish_point(), jaw_height=self._jaw_heights(),
+            fish_point=fish_point, jaw_height=self._jaw_heights(),
             box_from_wrist=bool(beside and over_box is not False and margin is not None and margin > -NEAR_BOX_MM
                                 and lower_to_mm is None),       # the wrist image contains no height information
             fish_axis=fish_axis, last_sent=last_sent, latch_event=event, lower_to_mm=lower_to_mm,
             wrist_pixel=None if self.wrist_camera is None else self._observed_wrist_pixel(token, q))
         record.update(plan, available=True, box_token=None if box_token is None else box_token.tolist())
+        if jaw is None and plan.get('closing_commands') is not None:
+            jaw = np.asarray(plan['closing_commands'], np.float64)          # of the planner (committed_grasp)
+        searched = self._after_failed_grasp(
+            q, plan.get('closed_on_nothing') or event == 'empty' and not record.get('fish_forgotten'))
+        if searched is not None:
+            record.update(search_beside_stored_position=searched)
         if self.dynamics == 'commands':
             record['lewm_calls'] = self._lewm_calls
         if outline is not None:
@@ -3860,9 +4152,18 @@ class AlignmentCEMAdapter:
             # visible, it descended to grasp it again
             still = np.asarray(selected).copy()
             still[:, :ARM] = q[:ARM]
+            if self.planner.committed_grasp:        # nor does the gripper close again on the object in the container
+                still[:, ARM] = np.maximum(still[:, ARM], q[ARM])
+                up = self.planner.withdrawal(q) if record.get('released_over_box') else None
+                if up is not None:                  # once open, it is withdrawn from the object it still touches
+                    up[:, ARM] = still[:, ARM]
+                    if admissible(up):
+                        still, record['withdrawn_mm'] = up, WITHDRAWN_MM
             if admissible(still):
                 selected = still
                 record['stays_where_it_lets_go'] = True
+                if self.planner.committed_grasp:
+                    self.grip_override = still[:, ARM].copy()
         chosen5 = torch.as_tensor(selected, dtype=actor5.dtype, device=actor5.device)[None]
         arm_only = torch.tensor([1.] * ARM + [0.], dtype=actor5.dtype, device=actor5.device)
         self.offset5 = (chosen5 - actor5) * arm_only          # the gripper is the Actor's, held (below) or the rule's
@@ -3965,6 +4266,15 @@ class AlignmentCEMAdapter:
         self._last_over_box_info = (margin, 'legacy_jaw_point_no_held_solid')
         return bool(margin >= 0.)
 
+    def _over_container(self, over_box, margin_mm, held_margin_mm):
+        """over_box (_over_box_solid), and once per planning step: an object hardly smaller than the container never lies
+        completely inside its opening; with the gripper inside it (margin_mm) and the object protruding by a few
+        millimetres (held_margin_mm), it counts as inside after NEARLY_PLANS planning steps."""
+        nearly = bool(over_box is False and margin_mm is not None and margin_mm > 0. and held_margin_mm is not None
+                      and held_margin_mm >= -NEARLY_INSIDE_MM)
+        self.nearly_inside = self.nearly_inside + 1 if nearly else 0
+        return True if self.nearly_inside > NEARLY_PLANS else over_box
+
     def _box_solid_margin_mm(self, q):
         """Distance (mm) of the gripper centre inside the footprint of the measured container to the nearer of its two
         sides, negative outside; None if no container was measured or the gripper position is not available."""
@@ -3999,6 +4309,43 @@ class AlignmentCEMAdapter:
             return True
         return False
 
+    def _after_failed_grasp(self, q, failed):
+        """Moves the stored position of an object after a grasp that failed while no camera delivers an image. The object
+        is then either still there, or the closing fingers have pushed it out sideways, and no image tells which: after
+        the second failure, repeated grasps at the stored position succeeded in 1 of 14 development trials. The
+        positions of SEARCH are tried in turn, until a camera delivers an image and the object is measured again. Only
+        for an object that fits between the open fingers in any orientation: an elongated one is not pushed out at its
+        middle. -> note for the record, None if nothing was changed."""
+        from .blank_pictures import any_picture
+        if not self.planner.committed_grasp or any_picture(self):
+            self.failed = None
+            return None
+        stored, length_mm = self._column_fish_point(), (self.task_geometry or {}).get('object_length_mm')
+        if not failed or stored is None or length_mm is None:
+            return None
+        if self.failed is None:
+            opened = np.r_[np.asarray(q, np.float64)[:ARM], opens_to(self.task_geometry.get('grasp_jaw_reading'))]
+            jaw = np.asarray(self.column_camera.jaw(opened[None]), np.float64)[0, :2]
+            line = np.asarray(self.column_camera.jaw_line(opened[None]), np.float64)[0]
+            if not (np.isfinite(line).all() and np.isfinite(jaw).all()
+                    and float(length_mm) < float(self.column_camera.jaw_gap_mm(opened))):
+                return None
+            beside = np.array((-line[1], line[0]))                              # across the closing line, unit
+            beside = beside if beside @ jaw < 0. else -beside                   # towards the base of the arm
+            shift = .5 * float(length_mm) + .5 * float(self.column_camera.jaw_pad_width_mm()) + PUSHED_BESIDE_MM
+            self.failed = dict(count=0, stored=stored[:2].copy(), beside=beside * shift / 1000.)
+        self.failed['count'] += 1
+        place = SEARCH[(self.failed['count'] - 1) % len(SEARCH)]
+        position = self.failed['stored'] + place * self.failed['beside']
+        moved = position - stored[:2]
+        self.fish_axis = dict(self.fish_axis, **{
+            k: np.r_[np.asarray(self.fish_axis[k], np.float64)[:2] + moved, np.asarray(self.fish_axis[k], np.float64)[2:]]
+            for k in ('point', 'centre') if self.fish_axis.get(k) is not None})
+        memory = getattr(self.wrist_memory, '_memory', None)
+        if memory is not None and memory.get('place') is not None:
+            memory['place'] = position.copy()
+        return dict(failed_grasps=self.failed['count'], place=place, position_mm=(position * 1000.).round(1).tolist())
+
     def _fish_in_box(self):
         """Distance (mm) of the complete object, observed after the last grasp of the trial, inside the footprint of the
         measured container (negative outside); None without a measured container, before a grasp or without such an
@@ -4016,6 +4363,23 @@ class AlignmentCEMAdapter:
                 or law.get('target_xy_mm') is None):
             return None
         return footprint_margin_mm(solid, np.asarray(law['target_xy_mm'], np.float64) / 1000.)
+
+    def _held_lower_mm(self, q):
+        """By how much the object has been grasped lower than in the demonstrations (CLOSE_BELOW_MM)"""
+        shown = (self.task_geometry or {}).get('grasp_jaw_mid_clearance_mm')
+        if not self.planner.committed_grasp or shown is None:
+            return 0.
+        return max(0., float(shown) - self._jaw_mid_height_mm(q))
+
+    def _let_go_height_mm(self):
+        """Height of the gripper above the table (mm) at which it lets go: that of the demonstrations, lowered by as much
+        as the object is held lower, as far as the walls of the container permit; None without a demonstrated one."""
+        geometry = self.task_geometry or {}
+        shown = geometry.get('let_go_jaw_mid_clearance_mm')
+        if shown is None:
+            return None
+        above_walls = float(geometry.get('container_wall_height_mm') or 0.) + ABOVE_WALLS_MM
+        return max(float(shown) - self.held_lower_mm, min(float(shown), above_walls))
 
     def _jaw_mid_height_mm(self, q):
         """Height of the fingertip midpoint above the table (mm), as measured by the planner."""
