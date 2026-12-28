@@ -1,30 +1,31 @@
-"""When the Actor gets blank pictures: once the wrist camera shows the thing or has shown it, and while no camera sees
-anything.
+"""Masking of the Actor's image input: as soon as the wrist camera has detected the object, and while no camera delivers
+an image.
 
-In three of ten of the Actor's training rows in which the wrist camera shows the fish, both pictures had arrived and were
-blank: features zero, exposures valid (scripts/train_v21_fcpg_actor.py, --cue-only-share). There it learned to go by the
-fish's outline alone (where it lies beside the jaws, how large and how turned it is), the joints and the target. It gets
-the same here as soon as the wrist picture shows the thing. With the pictures themselves, of a thing, a table or a room
-it had not been trained with, it sometimes stood ready over the thing with open jaws and never closed them.
+In 30 % of the Actor's training rows in which the wrist camera shows the fish, both images were present but masked:
+features zero, exposures valid (scripts/train_v21_fcpg_actor.py, --cue-only-share). In these rows it learned to act on
+the object mask features alone (position relative to the gripper, size, orientation), proprioception and the target. It
+receives the same input here as soon as the object is detected in the wrist image. With unmasked images of an object, a
+table or a room outside its training distribution, it sometimes stopped above the object with an open gripper and never
+closed it.
 
-The same for the outline that the planner remembers while the wrist camera gives no picture (wrist_token_memory.py). In
-training an outline never came with the pictures of the external camera alone, and with these two the Actor did not close
-the jaws either.
+The same applies to the mask features that the planner remembers while the wrist camera delivers no image
+(wrist_token_memory.py): in training, mask features never occurred together with images of the external camera alone,
+and with this combination the Actor did not close the gripper either.
 
-While no camera sees anything it gets the same, without an outline of this moment. A covered lens gives no picture at all,
-and the last pictures from before the cover stay in the memory: a mixture that was in no training row. With it the Actor
-carried a fish to the box and never let go.
+While no camera delivers an image, the input is masked as well, without mask features of the current moment. An occluded
+camera delivers no valid image, and the last images from before the occlusion remain in the memory: a combination that
+occurs in no training row. With it, the Actor transported a fish to the box and never released it.
 
-The same while the jaws hold a thing that was only shown in two demonstrations (knows_middle): the Actor learned from the
-fish and its box when to let go, and over a tray it had never seen it held on to the end. Without pictures it goes by where
-the thing and the container are.
+The same applies while the gripper holds an object that was specified only by two demonstrations (knows_middle): the
+Actor learned the release from the fish and its box, and above an unseen container it could hold the object until the
+end of the trial. Without images it acts on the positions of object and container.
 
-The Actor alone gets blank pictures: all those in its memory, and one per block and camera while none arrive, at the joints
-and the time of the block. The world model and the planner always go by the memory of the real ones, and so does the Actor
-again when it gets pictures.
+Only the image input of the Actor is masked: all images in its memory, and one masked image per action segment and
+camera while none is delivered, with the joint positions and the time of the segment. The world model and the planner
+always use the memory of the actual images, and so does the Actor when its input is unmasked again.
 
-With the container on the arm's right the Actor's state is kept here as well: all of it left to right
-(fcpg/mirrored_actor.py), with the real pictures or the blank ones.
+If the container is to the right of the arm, the mirrored state of the Actor is also kept here (fcpg/mirrored_actor.py),
+with actual or masked images.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ FIELDS = ('visual_error', 'measurement_available', 'measurement_pending', 'visua
 
 
 def any_picture(adapter):
-    """Whether a camera delivered a picture at the owner's last capture; True without an owner's capture."""
+    """Whether a camera delivered an image at the last capture of the owner; True without a capture."""
     endpoint = getattr(getattr(adapter.service, 'owner', None), 'last_endpoint', None)
     available = getattr(getattr(endpoint, 'observation', None), 'measurement_available', None)
     return True if available is None else bool(torch.as_tensor(available).any())
@@ -50,15 +51,15 @@ class BlankPictures:
     """Per trial, owned by AlignmentCEMAdapter."""
 
     def __init__(self):
-        self.blind = None                       # the Actor's state at the last plan, where it is not the runtime's
+        self.blind = None                # the Actor's state at the last planning step, if it differs from the runtime's
         self.mirror, self.picture = None, True
 
     def state(self, core, state, *, picture, cue=False, dispatch=False, mirror=None):
-        """The state the Actor reads. picture: the real pictures, else blank ones; cue: with the thing's outline of this
-        moment. dispatch: the same pictures as at the plan, with newer joints. mirror: everything left to right
-        (fcpg/mirrored_actor.py)."""
+        """The state read by the Actor. image: the actual images, otherwise masked ones; cue: with the object mask
+        features of this moment. dispatch: the same images as at the planning step, with newer joint positions.
+        mirror: the mirrored state (fcpg/mirrored_actor.py)."""
         if not dispatch and (mirror is not self.mirror or picture != self.picture or not state.history.valid.any()):
-            self.blind, self.mirror, self.picture = None, mirror, picture           # another way, or a new trial
+            self.blind, self.mirror, self.picture = None, mirror, picture           # another mode, or a new trial
         if self.mirror is not None:
             state = self.mirror.state(state)
         elif picture:
@@ -71,7 +72,7 @@ class BlankPictures:
                            **(dict(place_relative=state.place_relative) if picture or cue else {}))
         before, look = self._before_the_newest(state) if self.blind is None else self._continue(state), self._newest(state)
         if not picture:
-            came = state.measurement_available          # where none came, a blank one at the joints and the time of now
+            came = state.measurement_available        # without a new image: a masked one at the current joints and time
             before = replace(before, memory=replace(before.memory, features=torch.zeros_like(before.memory.features)))
             look = replace(
                 look, features=torch.zeros_like(look.features), measurement_available=torch.ones_like(came),
@@ -82,13 +83,14 @@ class BlankPictures:
         return self.blind
 
     def _continue(self, state):
-        """The runtime's state now, with the blank pictures of the last plan in place of its own pictures."""
+        """The current state of the runtime, with the masked images of the last planning step in place of its own
+        images."""
         memory = replace(self.blind.memory, current_readback_index=state.memory.current_readback_index)
         return replace(state, memory=memory, pictures=None, **{name: getattr(self.blind, name) for name in FIELDS})
 
     @staticmethod
     def _newest(state):
-        """The pictures the runtime has just written into its memory, as they came."""
+        """The images that the runtime has just written into its memory, unchanged."""
         memory = state.memory
         return VisualObservation(
             features=memory.features[:, :, -1], q_at_image=memory.q_at_image[:, :, -1],
@@ -98,8 +100,8 @@ class BlankPictures:
 
     @staticmethod
     def _before_the_newest(state):
-        """The state without them. If the memory was full, the one that fell out of it for them is gone. (The picture
-        memory of the LeWM is none of the Actor's business.)"""
+        """The state without them. If the memory was full, the image they displaced is lost. (The image memory of the
+        LeWM is not used by the Actor.)"""
         def back(values):
             new = state.measurement_available.reshape(len(values), 2, *([1] * (values.ndim - 2)))
             return torch.where(new, torch.cat((torch.zeros_like(values[:, :, :1]), values[:, :, :-1]), 2), values)

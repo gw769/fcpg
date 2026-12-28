@@ -1,15 +1,14 @@
-"""LIBERO, LIBERO-plus and LIBERO-Occ.
+"""Closed-loop evaluation on LIBERO, LIBERO-plus and LIBERO-Occ.
 
-Every task is asked from the official start states. The arm first waits for ten steps, until the things lie still.
-Then, every half second, both pictures and the arm's readings go to serve.py, the planner may change the first five of
-the Actor's forty commands, and these five are carried out (two controller steps of 0.05 s each), until the simulator
-says that the task is done or the time is over: 220 steps for Spatial, 280 for Object, 300 for Goal, 520 for
+Every task is evaluated from the official initial states. The arm first waits for ten controller steps until all objects
+are at rest. Then, every 0.5 s, both images and the proprioceptive readings are sent to serve.py, the planner may modify
+the first five of the Actor's forty commands, and these five are executed (two controller steps of 0.05 s each), until
+the simulator reports success or the step limit is reached: 220 steps for Spatial, 280 for Object, 300 for Goal, 520 for
 LIBERO-10.
 
 usage: python exam.py {libero,plus,occ} --server SOCKET --models FOLDER --out FOLDER [--workers 20]
 
-A second call with the same --out goes on where the first one stopped; episodes that broke with an error are asked
-again.
+A second call with the same --out resumes the evaluation; episodes that ended with an execution error are repeated.
 """
 import argparse
 import json
@@ -25,7 +24,7 @@ SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
 CAMERAS = ("robot0_eye_in_hand", "agentview")
 LIMIT = dict(libero_spatial=220, libero_object=280, libero_goal=300, libero_10=520)
 WAIT = 10
-FIVE = 5                                   # commands that are carried out before the arm looks again
+FIVE = 5                                   # commands executed between two observations
 
 
 def plain(suite):
@@ -33,14 +32,14 @@ def plain(suite):
 
 
 def suites(benchmark_name):
-    """{name: the tasks and start states of LIBERO's benchmark class}"""
+    """{name: tasks and initial states of LIBERO's benchmark class}"""
     from libero.libero import benchmark
     classes = benchmark.get_benchmark_dict()
     if benchmark_name != "occ":
         return {n: classes[n]() for n in SUITES}
 
     def occluded(name):
-        """The same tasks and words; scene files and start states come from LIBERO-Occ's folders."""
+        """The same tasks and instructions; the scene files and initial states are those of LIBERO-Occ."""
         class Occluded(benchmark.Benchmark):
             def __init__(self):
                 super().__init__(task_order_index=0)
@@ -59,9 +58,9 @@ def start_states(suite, t):
 
 
 def draw_only_when_looked_at(env):
-    """The simulator draws both cameras in every step, which takes nearly all of its time, but the arm looks only
-    after every tenth. The cameras are switched on for that step alone; their clocks are put back to where they stand
-    when a step begins, so that the pictures are the same ones."""
+    """The simulator renders both cameras in every controller step, which takes most of its time, although only every
+    tenth step is observed. The cameras are enabled for this step alone; their timers are set to the value they have
+    at the beginning of a step, so that the images are identical."""
     inner, step, set_state, reset = env.env, env.step, env.set_init_state, env.env.reset
     count, cameras, clocks = [0], [], []
 
@@ -96,7 +95,7 @@ def draw_only_when_looked_at(env):
 
 
 def reset(env, tries=50):
-    """LIBERO's own env.reset() hides every error and would try for ever."""
+    """LIBERO's own env.reset() suppresses every exception and would retry indefinitely."""
     from robosuite.utils.errors import RandomizationError
     for _ in range(tries):
         try:
@@ -107,8 +106,8 @@ def reset(env, tries=50):
 
 
 def episode(env, mapper, line, planner, reader, said, state, limit, noise=0, tape=None):
-    """-> (done, controller steps, the sentence the arm was given). tape: a dict that gets what the training programs
-    need, see fcpg_libero/data.py"""
+    """-> (success, controller steps, the instruction given to the policy). tape: a dict that receives the data needed
+    by the training programs, see fcpg_libero/data.py"""
     from fcpg_libero import vision
     from fcpg_libero.control import OPEN
     reset(env)
@@ -117,7 +116,7 @@ def episode(env, mapper, line, planner, reader, said, state, limit, noise=0, tap
         obs = env.step([0.0] * 6 + [-1.0])[0]
 
     def joints():
-        """seven joints (rad) and the opening of the jaw (m)"""
+        """seven joint positions (rad) and the gripper opening (m)"""
         jaw = obs["robot0_gripper_qpos"]
         return np.append(obs["robot0_joint_pos"], jaw[0] - jaw[1]).astype(np.float32)
 
@@ -162,7 +161,7 @@ def episode(env, mapper, line, planner, reader, said, state, limit, noise=0, tap
         ask = dict(first=False, task=task, pictures=seen, q=path[-1], commands=commands, path=np.stack(path))
 
 
-HERE = {}                                  # what one worker process keeps from job to job
+HERE = {}                                  # state of a worker process, kept between jobs
 
 
 def begin(args):
@@ -175,9 +174,9 @@ def begin(args):
 
 
 def keep(folder, tape, meta, names):
-    """one episode in the format of the training programs: a picture before every fifth command"""
+    """one episode in the format of the training programs: an image pair before every fifth command"""
     n = len(tape["pictures"])
-    # when the task was done with the last of five commands, there is no picture after it: this command is left out
+    # if the task succeeds with the last of five commands, no image follows: this command is omitted
     t = min(len(tape["cmd"]), FIVE * n - 1)
     q, cmd, states = np.stack(tape["q"]), np.stack(tape["cmd"]).astype(np.float32), np.stack(tape["state"])
     truth = dict(names=names, places=np.stack(tape["places"]).round(4).tolist())
@@ -188,7 +187,7 @@ def keep(folder, tape, meta, names):
 
 
 def work(job):
-    """job: (suite, task, start states) -> one row for each start state"""
+    """job: (suite, task, initial states) -> one row per initial state"""
     from fcpg_libero.control import JointTargetToOSC
     from libero.libero import get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
@@ -200,7 +199,7 @@ def work(job):
         env = OffScreenRenderEnv(bddl_file_name=scene, camera_heights=480, camera_widths=640,
             camera_names=list(CAMERAS))
         env.seed(0)
-        # LIBERO-plus: added to the small picture instead (plus_noise.py)
+        # LIBERO-plus: applied to the downsampled image instead (plus_noise.py)
         noise, env.noise = getattr(env, "noise", 0), 0
         env, everything = draw_only_when_looked_at(env), start_states(suite, t)
         mapper = JointTargetToOSC(env)
@@ -226,7 +225,7 @@ def work(job):
 
 
 def table(rows, kinds=None):
-    """prints the successes for every suite and, for LIBERO-plus, for every kind of change"""
+    """prints the success rate of every suite and, for LIBERO-plus, of every perturbation category"""
     groups = {}
     for r in rows:
         for g in (r["suite"] if kinds is None else kinds[r["suite"], r["name"]], "all"):
@@ -239,21 +238,21 @@ def table(rows, kinds=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("benchmark", choices=("libero", "plus", "occ"))
-    ap.add_argument("--server", required=True, help="the socket that serve.py opened")
+    ap.add_argument("--server", required=True, help="socket of serve.py")
     ap.add_argument("--models", required=True, help="folder of the released models")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=20,
-        help="simulated arms at the same time; each needs about 1 GB of memory")
+        help="number of parallel simulations; each needs about 1 GB of memory")
     ap.add_argument("--episodes", type=int, default=None,
-        help="start states of every task (LIBERO, LIBERO-Occ: 50; LIBERO-plus: 1)")
+        help="initial states per task (LIBERO, LIBERO-Occ: 50; LIBERO-plus: 1)")
     ap.add_argument("--suites", nargs="+", default=None)
     ap.add_argument("--tasks", type=int, nargs="+", default=None)
     ap.add_argument("--part", default=None, metavar="K/N", help="only every N-th task, beginning with K")
     ap.add_argument("--record", type=Path, default=None,
-        help="folder for the episodes that succeeded, in the format of the training programs (then extract.py)")
-    ap.add_argument("--actor-only", action="store_true", help="without the planner")
+        help="folder for the successful episodes, in the format of the training programs (then extract.py)")
+    ap.add_argument("--actor-only", action="store_true", help="ablation: without the planner")
     ap.add_argument("--no-lewm", action="store_true",
-        help="the planner takes every command for reached instead of asking LeWM")
+        help="ablation: the planner assumes perfect tracking of all commands instead of using the LeWM prediction")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     many, file = args.episodes or (1 if args.benchmark == "plus" else 50), args.out / "episodes.jsonl"

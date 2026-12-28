@@ -570,7 +570,7 @@ class VisualTargetTracker:
         """The live description of ``role``, bootstrapped from registration.
 
         The operator's crop is the starting point because it is the only thing
-        they were ever asked for. It is a small picture from one camera at one
+        they were ever asked for. It is a small image from one camera at one
         distance, so it is a weak description of how the object looks from the
         wrist at grasp range -- measured, 7.2 px in the view it came from and
         37.8 px in the other one. :meth:`refresh_frozen_prototype` replaces it

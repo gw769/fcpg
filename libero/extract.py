@@ -1,10 +1,11 @@
-"""Pictures of recorded episodes -> what the picture coder says about them (NAME.npy and NAME.scale.npy, 0.65 MB for a
-moment), which the training programs read.
+"""Image features of recorded episodes (NAME.npy and NAME.scale.npy, 0.65 MB per image pair), as read by the training
+programs.
 
-usage: DINOV3=FOLDER_OF_THE_PICTURE_CODER python extract.py FOLDER [FOLDER ...]
+usage: DINOV3=FOLDER_OF_THE_IMAGE_ENCODER python extract.py FOLDER [FOLDER ...]
 
-Looks for pictures.npy, uint8 [N, 2, 240, 320, 3], in every ep_* and ov_* folder; a second call does only what is
-missing."""
+Processes pictures.npy, uint8 [N, 2, 240, 320, 3], in every ep_* and ov_* folder; a second call processes only what is
+missing.
+"""
 import argparse
 from pathlib import Path
 

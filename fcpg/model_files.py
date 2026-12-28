@@ -1,5 +1,6 @@
-"""Where the weights and calibration files are: one folder, models/ of this repository unless FCPG_MODELS names another
-(README, section "Models")."""
+"""Location of the weights and calibration files: one folder, models/ of this repository unless FCPG_MODELS names
+another (README, section "Models").
+"""
 from __future__ import annotations
 
 import os
@@ -9,14 +10,14 @@ REPO = Path(__file__).resolve().parents[1]
 MODELS = Path(os.environ.get('FCPG_MODELS') or REPO / 'models').expanduser()
 
 CHECKPOINT = MODELS / 'checkpoint'                              # config.json, fish/final.pt: reader, Actor, world model
-DINOV3 = MODELS / 'dinov3-vitl16.safetensors'                   # the picture features (from Meta, not in the download)
-FINDER = MODELS / 'object-finder.pt'                            # finds the fish and the box in both pictures
-EXTERNAL_FINDER = MODELS / 'external-finder.pt'                 # the same for the external camera, from any side
-FINDER_REFERENCES = MODELS / 'object-finder-references.npz'     # what the simulated fish and box look like, and their sizes
-HOLD_REFERENCE = MODELS / 'hold-reference.npz'                  # where the fish sits between the jaws once held
-ARM_AND_TABLE = MODELS / 'arm-and-table.json'                   # the arm's joint conversion and the height of the table
-HAND_FORECAST = MODELS / 'hand-forecast.pt'                     # where the jaws would be seen in that camera's picture
-WRIST_CALIBRATION = MODELS / 'wrist-calibration.json'           # where the fingertips are in the wrist picture
+DINOV3 = MODELS / 'dinov3-vitl16.safetensors'                   # the image features (from Meta, not in the download)
+FINDER = MODELS / 'object-finder.pt'                            # object localization in both images
+EXTERNAL_FINDER = MODELS / 'external-finder.pt'                 # the same for the external camera at any viewpoint
+FINDER_REFERENCES = MODELS / 'object-finder-references.npz'    # appearance and dimensions of the simulated fish and box
+HOLD_REFERENCE = MODELS / 'hold-reference.npz'                  # position of the grasped fish in the wrist image
+ARM_AND_TABLE = MODELS / 'arm-and-table.json'                   # joint calibration of the arm and table height
+HAND_FORECAST = MODELS / 'hand-forecast.pt'                     # end-effector projection for the external image
+WRIST_CALIBRATION = MODELS / 'wrist-calibration.json'           # position of the fingertips in the wrist image
 # only for the robot service with older models
 WRIST_METRIC_CALIBRATION = MODELS / 'wrist-metric-calibration.json'
 DINOV3_TEXT = MODELS / 'dinov3-text'

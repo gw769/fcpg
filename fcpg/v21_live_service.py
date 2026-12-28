@@ -731,7 +731,7 @@ class V21LiveService:
             if (column_model_path is None and primary_model.config.get('conditional')
                     and (ref_vecs is not None or primary_blob.get('column_reference') is not None)):
                 column_model_path = config['model']
-            # external_model: the external camera's own finder, for the thing and for the box
+            # external_model: the localization network of the external camera, for the object and the container
             # (scripts/train_v21_external_finder.py); its thresholds stay at FOUND
             external_path = config.get('external_model')
             if external_path is not None:
@@ -747,7 +747,7 @@ class V21LiveService:
             if getattr(model, 'place_goal', False) and column_model_path is None:
                 raise ValueError('a model that reads the place goal needs the learned column finder (column_model, '
                                  'section 17.51)')
-            # the task text may name the thing: DINOv3's text alignment then makes the finders' reference from every
+            # the task text may name the object: DINOv3's text alignment then makes the finders' reference from every
             # exposure (fcpg/v21_text_finder.py); without it the references of the two demonstrations run
             scorer, text = None, config.get('text')
             if text is not None:
@@ -784,7 +784,7 @@ class V21LiveService:
                                        column_loaded=None if external_path is None else load_once(external_path))
                 if ref_bundle is not None and box.encoder != ref_bundle['encoder']:
                     raise ValueError(f"box finder encoder {box.encoder!r} != references {ref_bundle['encoder']!r}")
-            # 11/03: the wrist finder's reference from the column picture of the same exposure (TextWristEncoder)
+            # 11/03: the wrist finder's reference from the column image of the same exposure (TextWristEncoder)
             if scorer is None:
                 extra = {} if ref_vecs is None else dict(
                     reference=ref_vecs['fish_reference'],
@@ -870,7 +870,7 @@ class V21LiveService:
         return dict(client=client, encoder=encoder, word=word, record=record, kind=kind, column=column, box=box)
 
     def _holding_now(self):
-        """Section 17.117: the gripper holds the thing, so the Actor gets the place cue (the Archive taught it during
+        """Section 17.117: the gripper holds the object, so the Actor gets the place cue (the Archive taught it during
         the carry only): the alignment CEM's grip latch when it runs one, else its planner's grasped flag."""
         c4 = getattr(self, 'c4', None)
         latch = getattr(c4, 'latch', None)
@@ -5416,7 +5416,7 @@ class SimpleTargetRenderer:
                 arr = np.asarray(pair, dtype=np.float64)
                 if arr.shape == (2, 2) and np.isfinite(arr).all():
                     def shown(point):
-                        # Ink stays on the picture when the tip itself is outside.
+                        # Ink stays on the image when the tip itself is outside.
                         return (int(np.clip(np.rint(point[0]), 2, bgr.shape[1] - 3)),
                                 int(np.clip(np.rint(point[1]), 2, bgr.shape[0] - 3)))
                     f, g = shown(arr[0]), shown(arr[1])

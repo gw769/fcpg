@@ -1,16 +1,17 @@
-"""Scripted teacher: knows where the objects really are (privileged), used only to make demonstrations.
+"""Scripted expert with access to the ground-truth object poses (privileged information), used only to generate
+demonstrations.
 
-Closed loop: every phase starts from where the object is now; when the lift shows that nothing is held, it opens,
-goes back up and tries again (at most twice), so the data has misses and corrections. Each episode draws a style
-(speed, approach height, tilt, aim noise, pauses, opening, release height, return home), so the same move is done in
-different ways.
+Closed loop: every phase starts from the current object pose; when the lift reveals a failed grasp, the expert opens the
+gripper, retreats upwards and tries again (at most twice), so that the data contain failures and corrections. Every
+episode draws a style (speed, approach height, tilt, aiming noise, pauses, gripper opening, release height, return to
+HOME), so that the same motion is executed in different ways.
 
-run() is a generator of (command [6, LeRobot units], phase) at 30 Hz; the caller steps the physics in between, so
-the teacher always sees the newest state.
+run() is a generator of (command [6, LeRobot units], phase) at 30 Hz; the caller advances the physics in between, so
+that the expert always acts on the newest state.
 
-The SO-101 has one fixed jaw. The gripperframe site lies on the fixed jaw's inner face (its z axis points to the
-moving jaw), so the teacher puts the fixed jaw beside the object (half the object's width plus a few millimetres from
-its centre) and closes the moving jaw onto it, as a person does with this gripper.
+The gripper of the SO-101 has one fixed jaw. The gripperframe site lies on the inner face of the fixed jaw (its z axis
+points to the moving jaw), so the expert places the fixed jaw beside the object (half the width of the object plus a few
+millimetres from its centre) and closes the moving jaw onto it.
 """
 from __future__ import annotations
 
@@ -81,8 +82,9 @@ class Teacher:
             yield from self._hold(float(self.rng.uniform(0.1, 0.5)), phase)
 
     def _line(self, pos_from, pos_to, closing_yaw, tilt, grip, phase, seconds=None):
-        """Straight tool path with IK at every frame: the jaw-closing direction stays, the tilt may drift by up to
-        0.05 rad per frame where the arm cannot keep it (higher up and farther out the gripper leans more)."""
+        """Straight tool path with inverse kinematics at every frame: the closing direction is maintained, the tilt may
+        change by up to 0.05 rad per frame where the arm cannot maintain it (at larger heights and distances the
+        gripper is inclined further)."""
         dist = float(np.linalg.norm(np.asarray(pos_to) - np.asarray(pos_from)))
         if seconds is None:
             seconds = max(0.4, dist / self.p["speed"])
@@ -104,7 +106,8 @@ class Teacher:
         return self.env.pose(self.target)
 
     def _grasp_target(self):
-        """Grasp centre (world, at the tip height), jaw-closing yaw and the object's height, with aim noise."""
+        """Grasp centre (world frame, at the fingertip height), closing direction (yaw) and height of the object, with
+        aiming noise."""
         pos, R = self._object()
         yaw_obj = math.atan2(R[1, 0], R[0, 0])
         off = self.spec.get("grasp_offset", (0.0, 0.0))
@@ -159,7 +162,7 @@ class Teacher:
             yield from self._line(above, target, yaw, tilt, self.p["open"], "descend")
             if self.failure:
                 return
-            # close: command the jaws shut; the object stops them
+            # close: command the gripper closed; the object stops it
             n = max(2, int(round(self.p["close_s"] * FPS)))
             g0 = self.cmd[5]
             for s in min_jerk(n):
@@ -183,7 +186,7 @@ class Teacher:
             self.failure = "not_held"
             yield from self._move_joints(self.env.to_radians(self.home)[:5], self.home[5], "home")
             return
-        if self.container is None:          # lift task: hold it up, put it back down where it was, let go
+        if self.container is None:          # lift task: hold the object, place it back at its initial position, release
             yield from self._hold(float(self.rng.uniform(0.5, 1.2)), "hold")
             pos_now = self.env.tcp()[0]
             down = np.array([pos_now[0], pos_now[1], target[2] + 0.006])
@@ -195,7 +198,7 @@ class Teacher:
                 [c["inner"][0], c["inner"][1], 0.0]))
             rim = cpos[2] + c["height"]
             # the held object hangs about a centimetre below the fingertips: carry it 2-5 cm over the rim, then lower
-            # to 1.5-4.5 cm over the rim (or over the floor for low containers) and let go
+            # to 1.5-4.5 cm over the rim (or over the floor for low containers) and release
             carry_tip = rim + 0.02 + float(self.rng.uniform(0.0, 0.03))
             release_tip = max(cpos[2] + 0.004 + h * 0.5, rim) + self.p["release"]
             carry = np.array([drop[0], drop[1], max(carry_tip, release_tip + 0.01)])

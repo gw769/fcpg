@@ -1,13 +1,15 @@
-"""What the networks for picking up and putting down learn from, drawn by the simulator from recorded episodes
-(exam.py --record).
+"""Training labels of the object localization network and of the goal offset network, rendered by the simulator from
+recorded episodes (exam.py --record).
 
 usage: python labels.py FOLDER [FOLDER ...] --models models [--drawn 24]
 
-For the finder, finder.npz in every ep_* folder: which patches of the wrist picture a thing covers that is still to be
-picked up, where in the patch its middle is, and how deep. For the network that sees how far a held thing is from its
-place, a folder ov_* beside every ep_*: the moment before the thing was put down is drawn again, with hand and thing
-moved together to somewhere around it. Demonstrations alone would teach it "low above the table is in the middle".
-Then extract.py turns these pictures into patches."""
+For the object localization network, finder.npz in every ep_* folder: for every patch of the wrist image, the fraction
+covered by an object that still has to be grasped, the position of the object centre within the patch, and its depth.
+For the network that estimates the offset of a grasped object from its goal position, a folder ov_* beside every ep_*:
+the moment before the release is rendered again with gripper and object displaced together to positions around the goal.
+From the demonstrations alone, the network would learn that an object close to the table is at its goal. Afterwards
+extract.py computes the features of these images.
+"""
 import argparse
 import json
 import os
@@ -26,7 +28,7 @@ EYE = "robot0_eye_in_hand"
 
 
 class Scene:
-    """One task's scene; states of recorded episodes are put into it, nothing is simulated."""
+    """The scene of one task; states of recorded episodes are loaded into it, nothing is simulated."""
 
     def __init__(self, suite, t):
         from exam import suites
@@ -54,7 +56,7 @@ class Scene:
         return bool(self.inner._check_grasp(self.inner.robots[0].gripper, self.inner.objects_dict[thing]))
 
     def body(self, name):
-        """the parts of a thing"""
+        """the bodies of an object"""
         parts = {self.inner.obj_body_id[name]}
         for b in range(self.model.nbody):
             if self.model.body_parentid[b] in parts:
@@ -62,15 +64,15 @@ class Scene:
         return np.flatnonzero(np.isin(self.model.geom_bodyid, list(parts)))
 
     def where(self, region):
-        """a thing, or a region of one"""
+        """the position of an object, or of a region of one"""
         if region in self.inner.obj_body_id and region not in self.inner.object_sites_dict:
             return self.data.xpos[self.inner.obj_body_id[region]].copy()
         return self.data.site_xpos[self.model.site(region).id].copy()
 
 
 def to_pick_up(scene, states, shut, kinds):
-    """the labels of one episode, see train_finder.py. Nothing while the jaw is shut, and nothing before the stove is
-    on or the drawer is open, if the task asks for that first."""
+    """the labels of one episode, see train_finder.py. None while the gripper is closed, and none before the stove is on
+    or the drawer is open, if the task requires this first."""
     place, rows, xy = {}, [], np.stack(np.meshgrid(np.arange(WIDTH), np.arange(HEIGHT)), -1).astype(float)
     for g in scene.goals if "push" not in scene.words else ():
         if len(g) == 3 and g[0] in ("on", "in"):
@@ -92,7 +94,7 @@ def to_pick_up(scene, states, shut, kinds):
         for o in left:
             mask = ((seen[..., 0] == mujoco.mjtObj.mjOBJ_GEOM) & np.isin(seen[..., 1], scene.body(o))).astype(float)
             k, n, eye = kinds.index(o.rsplit("_", 1)[0]), cells(mask)[:, 0], scene.model.camera(EYE).id
-            # two of a kind in one patch: the one that covers more
+            # two objects of one type in a patch: the larger area
             mine = n > most[k]
             share[k] += n
             most[k][mine] = n[mine]
@@ -105,8 +107,8 @@ def to_pick_up(scene, states, shut, kinds):
 
 
 def reach(scene, joints, p, R, rounds=30):
-    """moves the seven joints until the point between the fingers is at p with orientation R -> whether that is
-    possible"""
+    """solves for the seven joint positions that bring the fingertip midpoint to p with orientation R -> whether a
+    solution was found"""
     m, d, site = scene.model, scene.data, scene.model.site(TIP).id
     low, high = m.jnt_range[[m.joint(f"robot0_joint{i}").id for i in range(1, 8)]].T
     dofs = [m.joint(f"robot0_joint{i}").dofadr[0] for i in range(1, 8)]
@@ -125,8 +127,8 @@ def reach(scene, joints, p, R, rounds=30):
 
 
 def around_the_place(scene, states, many, rng):
-    """-> pictures, rows (see train_place.drawn), {goal: where the thing was let go, seen from the middle of the place
-    (m, on the table)}"""
+    """-> images, rows (see train_place.drawn), {goal: release position relative to the centre of the goal region (m, on
+    the table)}"""
     last, out, rows, put = {}, [], [], {}
     goals = [g for g in scene.goals if len(g) == 3 and g[0] in ("on", "in") and g[1] in scene.inner.objects_dict
         and "microwave" not in g[2]]
@@ -177,7 +179,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--models", type=Path, required=True)
-    ap.add_argument("--drawn", type=int, default=24, help="pictures around every place")
+    ap.add_argument("--drawn", type=int, default=24, help="rendered images per goal position")
     args = ap.parse_args()
     take, tasks = json.loads((args.models / "planner.json").read_text())["take"], {}
     for p in (p for f in args.folders for p in sorted(f.glob("ep_*")) if not (p / "finder.npz").exists()):
@@ -191,7 +193,7 @@ def main():
             shut = [k > 0 and commands[5 * k - 1, 7] < OPEN / 2 for k in range(len(states))]
             pictures, rows, put = around_the_place(scene, states, args.drawn, np.random.default_rng(meta["job"]))
             n = len(pictures) // 2 * 2
-            # two pictures share one row of the file, like the two cameras of an episode
+            # two images share one row of the file, as the two cameras of an episode
             if n:
                 out = folder.with_name(folder.name.replace("ep_", "ov_", 1))
                 out.mkdir(exist_ok=True)

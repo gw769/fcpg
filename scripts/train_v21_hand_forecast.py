@@ -1,15 +1,16 @@
-"""Train the hand forecast (fcpg/v21_hand_forecast.py) on pictures of scripts/make_camera_pictures.py.
+"""Training of the end-effector projection network (fcpg/v21_hand_forecast.py) on the images of
+scripts/make_camera_pictures.py.
 
 python scripts/train_v21_hand_forecast.py models/hand-forecast.pt --pictures TRAIN ROOMS --held-out HELD_OUT --work WORK
 
-The pictures go through the frozen DINOv3-L once, exactly as in the live system (fcpg/v21_live_encoder.py), and its tokens
-(int8, 200 KB a picture) are kept in WORK. For every picture the network is asked, anew in every round, for 64 places the
-jaws could go to: most of them low over the table within the arm's reach, some close to where the jaws are, the rest
-anywhere the planner may ask for; and for the places where the parts of the arm are, which the picture itself shows. The
-simulator says at which pixel each place is seen. The error counts in millimetres:
-how far beside the place the jaws would go to be seen at the pixel the network gave. Up to 30% of a picture's patches are
-left out while training. It is judged by the same millimetres, on average over the part of the table within the arm's
-reach that the picture shows.
+The images are encoded once by the frozen DINOv3-L, exactly as in the live system (fcpg/v21_live_encoder.py), and the
+tokens (int8, 200 KB per image) are stored in WORK. For every image, 64 query positions of the gripper are sampled anew
+in every epoch: most of them low above the table within the reach of the arm, some close to the current gripper
+position, the others anywhere in the range the planner may query; in addition the positions of the arm's links, which
+are visible in the image itself. The simulator provides the pixel of each position. The error is measured in
+millimetres: the distance between the queried position and the one that appears at the predicted pixel. Up to 30% of the
+patches of an image are masked during training. The evaluation uses the same error, averaged over the part of the table
+that is within reach and visible in the image.
 """
 from __future__ import annotations
 
@@ -33,14 +34,14 @@ from fcpg.v21_alignment_cem import IMAGE, load_column_camera
 from fcpg.v21_hand_forecast import PATCHES, PLACES, SCHEMA, HandForecast, arm_points
 
 BATCH, RATE, WARM_UP = 256, 5e-4, 600
-ASKED = 64                                      # places of each picture in each round
-RAW = IMAGE / 640.                              # letterbox224 pixels to one of the 640 x 480 picture
-WITHIN = 0.35                                   # m: places further from the arm's base count less
-BESIDE = 1.5 * IMAGE                            # px from the middle of the picture: further out nothing is asked
+ASKED = 64                                      # query positions per image and epoch
+RAW = IMAGE / 640.                              # letterbox224 pixels per pixel of the 640 x 480 image
+WITHIN = 0.35                                   # m: positions further from the arm's base have a lower weight
+BESIDE = 1.5 * IMAGE                            # px from the image centre: no queries beyond
 
 
 def encode(folder, work, device):
-    """The tokens of a folder's pictures, one file per file; those already there stay. -> the files"""
+    """The tokens of a folder's images, one file per file; existing ones are kept. -> the files"""
     from fcpg.v21_live_encoder import ModelTokens, dinov3_int8_with_prefix
     encoder, out = None, []
     work.mkdir(parents=True, exist_ok=True)
@@ -60,12 +61,13 @@ def encode(folder, work, device):
 
 
 class Pictures:
-    """The encoded pictures on the graphics card, where the arm was in each, and the simulator's cameras to mark them by."""
+    """The encoded images in GPU memory, the arm configuration of each, and the camera parameters of the simulator for
+    the labels."""
 
     def __init__(self, paths, arm, device):
         self.device, self.table_z = device, arm.table_z
         labels = {k: [] for k in ("cameras", "joints", "ids", "scales")}
-        for path in paths:                                    # one after another: they may be thousands
+        for path in paths:                                    # sequentially: there may be thousands of files
             with np.load(path) as z:
                 for k, parts in labels.items():
                     parts.append(z[k])
@@ -90,8 +92,8 @@ class Pictures:
 
 
 def seen_at(cameras, places):
-    """The pixels [B, n, 2] at which the cameras [B, 13] see places [B, n, 3], how these move with the place along x and
-    y [B, n, 2, 2] (px a metre), and whether the place is ahead (HandForecast) [B, n]."""
+    """The pixels [B, n, 2] at which the cameras [B, 13] see the positions [B, n, 3], their derivatives with respect to
+    x and y [B, n, 2, 2] (px per metre), and whether the position is ahead (HandForecast) [B, n]."""
     axes = cameras[:, :9].reshape(-1, 3, 3)
     local = (places - cameras[:, None, 9:12]) @ axes.mT
     depth = local[..., 2].clamp(min=1e-3)
@@ -102,13 +104,13 @@ def seen_at(cameras, places):
 
 
 def beside(slope, error):
-    """[...] m: how far a pixel error [..., 2] puts the jaws beside the place they should go to."""
+    """[...] m: position error of the gripper that corresponds to a pixel error [..., 2]."""
     square = slope.mT @ slope + 2500. * torch.eye(2, device=slope.device)
     return torch.linalg.solve_ex(square, (slope.mT @ error[..., None]))[0][..., 0]
 
 
 def asked_places(points, table_z, n):
-    """n places for each picture, and those of the arm's parts [B, n + 8, 3]."""
+    """n query positions per image, and those of the arm's links [B, n + 8, 3]."""
     B, device = len(points), points.device
     low, high = (torch.tensor([axis[k] for axis in PLACES], device=device).float() for k in (0, -1))
     anywhere = low + (high - low) * torch.rand(B, n, 3, device=device)
@@ -129,7 +131,7 @@ def loss_of(model, tokens, points, cameras, places):
         answer, front = model(tokens, points, places)
     error = torch.where(ahead[..., None], answer - pixels, 0.)
     metres = beside(slope, error).norm(dim=-1)
-    absolute = torch.where(metres < .02, metres * metres / .04, metres - .01).clamp(max=.5)      # smooth within 2 cm
+    absolute = torch.where(metres < .02, metres * metres / .04, metres - .01).clamp(max=.5)      # quadratic within 2 cm
     weight = ahead / (1. + (places[..., :2].norm(dim=-1) / WITHIN) ** 2)
     absolute = (absolute * weight).sum() / weight.sum()
     in_picture = (error.abs().sum(-1) / IMAGE * ahead).sum() / ahead.sum()
@@ -138,8 +140,8 @@ def loss_of(model, tokens, points, cameras, places):
 
 @torch.no_grad()
 def judge(model, data, rows, close=False):
-    """Millimetres beside the true place, over the places on the table within reach that each picture shows (close: only
-    those within 8 cm of where the jaws are)."""
+    """Position error (mm) over the positions on the table within reach that each image shows (close: only those within
+    8 cm of the current gripper position)."""
     grid = torch.tensor([(x, y, data.table_z) for x in np.arange(.08, .41, .04) for y in np.arange(-.30, .31, .05)
                          if .14 < math.hypot(x, y) < .40], device=data.device).float()
     out = []
@@ -162,8 +164,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
     ap.add_argument("--pictures", type=Path, nargs="+", required=True)
-    ap.add_argument("--held-out", type=Path, nargs="*", default=[], help="folders to measure with, never trained on")
-    ap.add_argument("--work", type=Path, required=True, help="where the tokens are kept")
+    ap.add_argument("--held-out", type=Path, nargs="*", default=[], help="folders for evaluation, never used for "
+                                                                         "training")
+    ap.add_argument("--work", type=Path, required=True, help="folder in which the tokens are stored")
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
@@ -174,7 +177,7 @@ def main():
     data = Pictures([p for f in args.pictures for p in folders[str(f)]], arm, device)
     tests = {f.name: Pictures(folders[str(f)], arm, device) for f in args.held_out}
     scenes = np.unique(data.ids[:, 0])
-    aside = np.isin(data.ids[:, 0], scenes[::50])                               # every 50th scene is not trained on
+    aside = np.isin(data.ids[:, 0], scenes[::50])                               # every 50th scene is held out
     train, other = (torch.from_numpy(np.flatnonzero(m)).to(device) for m in (~aside, aside))
     print(f"{len(train)} pictures to learn from, {len(other)} of other scenes, {({k: len(t) for k, t in tests.items()})} "
           f"held out", flush=True)

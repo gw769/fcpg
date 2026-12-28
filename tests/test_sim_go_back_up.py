@@ -1,4 +1,4 @@
-"""sim/driver.py: after it let go, the arm goes back up the way it came down before the judge looks."""
+"""sim/driver.py: after the release, the arm retreats along its path of descent before the success is evaluated."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,7 +8,7 @@ from sim.driver import System
 
 
 def ended_at(heights_mm):
-    """The height (mm) at which the arm ends; joint 1 stands for the height, joint 6 (the jaws) stays as it is."""
+    """The final height (mm) of the arm; joint 1 represents the height, joint 6 (the gripper) is unchanged."""
     goals, camera = [], SimpleNamespace(jaw=lambda q: np.stack([0 * q[:, 0], 0 * q[:, 0], q[:, 0] / 1000.0], 1))
     blocks = [dict(truth=dict(q=[h, 0, 0, 0, 0, 40.0])) for h in heights_mm]
     robot = SimpleNamespace(goal=np.array([heights_mm[-1], 0, 0, 0, 0, 55.0]), set_goal=lambda q: goals.append(np.array(q)))

@@ -4,7 +4,7 @@ On the A100 about seven tenths of an Actor update's GPU time went to small steps
 compute units: casts between bfloat16 and float32, LayerNorm and its backward pass, element-wise steps (section 17.83).
 torch.compile (Inductor) merges such steps into a few larger GPU programs. As PyTorch's regional compilation recipe and
 Hugging Face Accelerate's ``compile_regions`` do, only self-contained pieces are compiled (the FCPG read, the Actor's
-layers, the memory shift, the picture checks' reductions), not the whole update with its Python bookkeeping.
+layers, the memory shift, the image checks' reductions), not the whole update with its Python bookkeeping.
 
 ``region(fn)`` runs ``fn`` itself unless the calling thread is inside ``regions()``; there it runs ``fn`` compiled.
 The Actor trainer turns the regions on only around a training update's forward and backward passes. Evaluations,

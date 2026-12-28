@@ -1,9 +1,10 @@
-"""How far is the held thing from where it belongs?
+"""Offset of the grasped object from its goal position.
 
-Every patch of the wrist picture says how deep it is and where from it the held thing's middle and the middle of its
-place are. Both middles are weighted means of these votes, and the answer is their difference; so what was learned
-from one arrangement holds for a place anywhere in the picture. Trained on pictures of the moment before a thing is
-put down, drawn again with hand and thing moved together (labels.py)."""
+Every patch of the wrist image predicts its depth and votes for the position of the object centre and of the goal
+centre. Both centres are weighted means of these votes, and the output is their difference; what is learned for one
+arrangement therefore transfers to goals anywhere in the image. Trained on images of the moment before a release,
+rendered again with gripper and object displaced together (labels.py).
+"""
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -24,14 +25,13 @@ class PlaceVotes(nn.Module):
         half_w, half_h = vision.GRID_W * 16, vision.GRID_H * 16
         x, y = np.meshgrid((np.arange(vision.GRID_W) + 0.5) * 32 - half_w,
             half_h - (np.arange(vision.GRID_H) + 0.5) * 32)
-        # the wrist camera sees 75 degrees
+        # field of view of the wrist camera: 75 degrees
         ray = np.stack((x, y), -1).reshape(-1, 2) / (half_h / np.tan(np.radians(75.0) / 2))
         self.register_buffer("ray", torch.tensor(ray, dtype=torch.float32), persistent=False)
 
     def forward(self, patches, task, drop=0.0):
-        """-> [B, 5]: is a thing in the hand (logit); how far it is from its place, to the right and up in the
-        picture, and how high above it (dm); log of the expected error (dm). drop: share of the patches that are
-        hidden (training)"""
+        """-> [B, 5]: object grasped (logit); offset from the goal to the right and up in the image, and height above it
+        (dm); log of the expected error (dm). drop: fraction of masked patches (training)"""
         x, ray = self.inp(patches.float()) + self.pos + self.task(task)[:, None], self.ray
         if drop > 0:
             keep = torch.randperm(x.shape[1], device=x.device)[:int(round((1 - drop) * x.shape[1]))]

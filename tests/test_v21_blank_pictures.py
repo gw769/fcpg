@@ -1,4 +1,4 @@
-"""fcpg/blank_pictures.py: while no camera sees anything, the Actor reads the blank pictures of its training rows."""
+"""fcpg/blank_pictures.py: while no camera delivers an image, the Actor receives masked images as in its training rows."""
 from dataclasses import fields, replace
 from types import SimpleNamespace
 
@@ -14,7 +14,7 @@ GOAL = torch.tensor([[1., .1, .2, 0., .7, 0., 0., 0.]])
 
 
 def exposure(core, q, stamp, *, seen, marker=0.):
-    """Pictures of both cameras (marker 0: blank ones that arrived), or, seen=False, none."""
+    """Images of both cameras (marker 0: masked ones), or, with seen=False, none."""
     shape = core.initial_state(q, clock(stamp), feature_dtype=q.dtype).memory.features[:, :, -1].shape
     return VisualObservation(torch.full(shape, float(marker)), q[:, None].repeat(1, 2, 1), clock(stamp)[:, None].repeat(1, 2),
                              torch.full((1, 2), seen), place_goal=GOAL.clone())
@@ -26,7 +26,7 @@ def clock(stamp):
 
 @pytest.fixture
 def seeing():
-    """A core, and its state after a first look, with a completed block behind it (not a new trial)."""
+    """A core and its state after a first observation and one completed action segment (not a new trial)."""
     threads = torch.get_num_threads()
     torch.set_num_threads(2)
     with torch.random.fork_rng(devices=[]), torch.inference_mode():
@@ -50,7 +50,7 @@ def same(a, b):
 
 
 def blank_row(core, state):
-    """The state as a training row without pictures had it: blank from the first exposure on."""
+    """The state of a training row without images: masked from the first exposure on."""
     q = state.memory.q_at_image[:, 0, -1]
     first = core.observe(None, exposure(core, q, 10., seen=True), q, clock(10.))
     return replace(first, history=state.history)
@@ -65,9 +65,9 @@ def test_the_actor_reads_what_it_read_in_its_training_rows_without_pictures(seei
         state = core.observe(state, exposure(core, q, 10. + k, seen=False), q, clock(10. + k))
         trained = core.observe(trained, exposure(core, q, 10. + k, seen=True), q, clock(10. + k))
         same(blank.state(core, state, picture=False), trained)
-        assert state.memory.features.any()                      # the runtime's own memory keeps the real picture
+        assert state.memory.features.any()                      # the memory of the runtime contains the actual image
     assert not trained.memory.features.any()
-    q = torch.full((1, 6), .45)                                 # at the dispatch: newer joints, no newer picture
+    q = torch.full((1, 6), .45)                                 # at dispatch: newer joints, no newer image
     now = blank.state(core, replace(state, q=q, time=clock(14.2)), picture=False, dispatch=True)
     expected = core.observe(trained, None, q, clock(14.2))
     torch.testing.assert_close(now.grounding, expected.grounding)
@@ -87,7 +87,7 @@ def test_with_a_picture_nothing_changes(seeing):
 
 
 def test_once_the_wrist_shows_the_thing_the_actor_goes_by_its_outline(seeing):
-    """The pictures are blank, the outline is there: a training row of --cue-only-share."""
+    """Masked images with object mask features: a training row of --cue-only-share."""
     core, state = seeing
     trained, own = blank_row(core, state), BlankPictures()
     for k in range(1, 5):
@@ -102,7 +102,7 @@ def test_once_the_wrist_shows_the_thing_the_actor_goes_by_its_outline(seeing):
         torch.testing.assert_close(now.grounding, core.observe(trained, None, q + .05, clock(10.2 + k)).grounding)
         for name in ('object_relative', 'place_relative', 'place_goal'):
             torch.testing.assert_close(getattr(now, name), getattr(state, name))
-    assert own.state(core, state, picture=True) is state        # it does not show it any more: the real memory
+    assert own.state(core, state, picture=True) is state        # not detected any more: the actual memory
 
 
 def test_any_picture():
@@ -115,7 +115,7 @@ def test_any_picture():
 
 
 def test_which_pictures_the_actor_gets():
-    """Seen from the adapter: which pictures the plan gets, and the send gets those of its plan."""
+    """From the adapter: the images used at planning, and the same ones at dispatch."""
     from types import SimpleNamespace as N
 
     import torch
@@ -133,15 +133,15 @@ def test_which_pictures_the_actor_gets():
         AlignmentCEMAdapter._act_with_wrist_memory(a, "state", None)
         return got[-1][0]
     a.task_geometry = dict(outline_middle_height_mm=20.0)
-    assert act(False, False) and act(True, True)          # it took hold during this plan: the send still sees
-    assert not act(False, True) and not act(True, False)  # it lets go during this plan: the send still does not
+    assert act(False, False) and act(True, True)          # grasped during this plan: images still used at dispatch
+    assert not act(False, True) and not act(True, False)  # released during this plan: still masked at dispatch
     a.task_geometry = {}
-    assert act(False, True)                               # the fish it learned with
-    shown[0] = True                                       # its outline is in the wrist picture
+    assert act(False, True)                               # the fish of its training
+    shown[0] = True                                       # detected in the wrist image
     assert act(False, True) and not got[-1][1]
     assert not act(False, False) and got[-1] == (False, True, False)
     assert not act(True, True) and got[-1] == (False, True, True)
-    shown[0], remembered[0] = False, [1.0, 1.0, 0.1, 0.2, 0.14, 0.06, 1.0, 0.0]     # it was there, and the camera is dark now
+    shown[0], remembered[0] = False, [1.0, 1.0, 0.1, 0.2, 0.14, 0.06, 1.0, 0.0]     # remembered, and the camera is occluded now
     owner.last_endpoint.observation.measurement_available = torch.tensor([[False, True]])
     assert not act(False, False) and got[-1] == (False, False, False)
     remembered[0] = None

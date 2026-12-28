@@ -1,20 +1,20 @@
-"""SAM 3.1 labels of the Archive pictures for the LeWM (11/01, section 17.163).
+"""SAM 3.1 labels of the Archive images for the LeWM (11/01, section 17.163).
 
 The table (scripts/build_v21_sam_label_table.py) is laid out like the DINOv3-L cache it labels: per Archive partition
 (temporal-train, temporal-dev), in the cache's row order and its view order, coverage [rows, 2 views, 2 kinds (object,
 robot), PATCHES] uint8 (0-255: how much of each 16 x 16 patch of the 224 letterbox the grasped object / the robot covers)
 and labelled [rows, 2]. It is opened against the trainer's own caches: each partition's endpoint_index must be the
-cache's bit for bit, and a label only where the cache has a valid picture. So a label follows exactly the cache row the
-trainer reads the picture's tokens and capture q from (fcpg/v21_clock_cache.py), and the camera layout moves it like
+cache's bit for bit, and a label only where the cache has a valid image. So a label follows exactly the cache row the
+trainer reads the image's tokens and capture q from (fcpg/v21_clock_cache.py), and the camera layout moves it like
 them (fcpg/v21_archive_camera_layout.py remap).
-The LeWM's picture bank is the memory's last three exposures per camera (fcpg/v21_memory.py); bank_labels() finds each
-bank picture's chain picture by its capture time (the memory copies it from the chain, so equality is exact) and refuses
-a bank picture that matches none. attention_weights() gives the supervised heads their targets per key: the first half
+The LeWM's image bank is the memory's last three exposures per camera (fcpg/v21_memory.py); bank_labels() finds each
+bank image's chain image by its capture time (the memory copies it from the chain, so equality is exact) and refuses
+a bank image that matches none. attention_weights() gives the supervised heads their targets per key: the first half
 of them the object's coverage, the other half the robot's (one kind for every head would let them all settle on the
 arm, by far the larger area); attention_penalty() asks each such head for at least TARGET of its attention there: the
 mean over layers, heads with a target and queries of max(0, log TARGET - log(EPS + mass)), so a head that already
 looks there is left alone and the joints' forecast keeps the rest; future_label_loss() asks the label head for the
-coverage of the chain's later pictures at the read-back nearest to their time.
+coverage of the chain's later images at the read-back nearest to their time.
 """
 import json
 from pathlib import Path
@@ -78,10 +78,10 @@ class SamLabelTable:
 def chain_targets(source, table, rows, chain, memory, h, heads):
     """The SAM 3.1 labels of prepared Archive chain rows at context h (the trainer's chain and the LeWM's memory, on
     one device): the chain's endpoints are source.archive.row_endpoint_index[rows], checked by their recorded capture
-    times (they must be the chain's wherever it has a valid picture), their labels moved by the camera layout like
-    the tokens and capture q, never on a picture the trainer has no valid picture for; then the bank's labels by
+    times (they must be the chain's wherever it has a valid image), their labels moved by the camera layout like
+    the tokens and capture q, never on an image the trainer has no valid image for; then the bank's labels by
     capture time. -> dict(weights [B, heads, keys], rows [B, heads] (attention_weights), coverage [B, J, 2, 2, PATCHES]
-    and labelled [B, J, 2] of every chain picture, endpoint_times [B, J], h, bank_pictures, labelled_bank_pictures)."""
+    and labelled [B, J, 2] of every chain image, endpoint_times [B, J], h, bank_pictures, labelled_bank_pictures)."""
     ids = np.asarray(source.archive.row_endpoint_index[rows], np.int64)
     _, times, _ = source.recorded_clock.observations(ids, 'archive')
     valid = chain.view_valid.cpu().numpy()
@@ -103,10 +103,10 @@ def chain_targets(source, table, rows, chain, memory, h, heads):
 
 
 def bank_labels(image_times, bank_valid, capture_times, view_valid, coverage, labelled):
-    """The labels of the LeWM's picture bank. image_times [B,2,3] float64 and bank_valid [B,2,3] (the memory's);
+    """The labels of the LeWM's image bank. image_times [B,2,3] float64 and bank_valid [B,2,3] (the memory's);
     capture_times [B,J,2], view_valid [B,J,2], coverage [B,J,2,2,PATCHES], labelled [B,J,2]: the chain's first J
-    pictures in the trainer's camera order. -> coverage [B,2,3,2,PATCHES] and labelled [B,2,3]: slot (view v, s) holds
-    the chain picture of view v whose capture time is the slot's."""
+    images in the trainer's camera order. -> coverage [B,2,3,2,PATCHES] and labelled [B,2,3]: slot (view v, s) holds
+    the chain image of view v whose capture time is the slot's."""
     same = ((capture_times.transpose(1, 2)[:, :, None, :] == image_times[..., None])
             & view_valid.transpose(1, 2)[:, :, None, :])                                  # [B, 2, 3, J]
     found = same.any(-1)
@@ -141,10 +141,10 @@ def attention_penalty(mass, rows, target=TARGET):
 
 
 def future_label_loss(label_head, hidden, readback_offsets, endpoint_times, h, coverage, labelled, tolerance=.05):
-    """The label head's logits at the read-back nearest to each later chain picture j > h (within `tolerance` s of
-    its endpoint time) against that picture's coverage / 255 (binary cross-entropy), on the cameras with a label.
+    """The label head's logits at the read-back nearest to each later chain image j > h (within `tolerance` s of
+    its endpoint time) against that image's coverage / 255 (binary cross-entropy), on the cameras with a label.
     hidden [B, Q, width] (ARMOutput.hidden), readback_offsets [B, Q] s after now, endpoint_times [B, J] float64,
-    coverage [B, J, 2, 2, PATCHES] uint8, labelled [B, J, 2] -> (mean loss, labelled pictures used)."""
+    coverage [B, J, 2, 2, PATCHES] uint8, labelled [B, J, 2] -> (mean loss, labelled images used)."""
     b = len(hidden)
     total, count, pictures = hidden.new_zeros((), dtype=torch.float32), 0, 0
     for j in range(h + 1, coverage.shape[1]):

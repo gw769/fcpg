@@ -1,14 +1,16 @@
-"""Trains the network that sees how far the held thing is from where it belongs (fcpg_libero/place.py).
+"""Training of the goal offset network, which estimates the offset of the grasped object from its goal position
+(fcpg_libero/place.py).
 
 usage: python train_place.py --data FOLDER [FOLDER ...] --places places.json --out place.pt
 
-Two kinds of pictures. ov_* folders (labels.py draws them): the moment before a thing was put down, drawn again with
-hand and thing moved together, so that it is known in which direction and how far the place is. ep_* folders with
-truth: the wrist pictures of the episode itself while the jaw is shut; there it is only learned whether something is
-in the hand and how far away the place is, not where. places.json says for each of the forty tasks what belongs where
-and how large the place is. The released one learned from 51,320 pictures, 37,426 of them drawn, in ten minutes. In
-which tasks the planner helps to put things down, and how far from the aim they may be there, stands in planner.json
-("put") and is not changed here."""
+Two types of images are used. ov_* folders (rendered by labels.py): the moment before a release, rendered again with
+gripper and object displaced together, so that direction and magnitude of the offset are known. ep_* folders with ground
+truth: the wrist images of the episode itself while the gripper is closed; they supervise only whether an object is
+grasped and its distance from the goal, not the direction. places.json defines for each of the forty tasks the object,
+its goal, and the extent of the goal region. The released network was trained on 51,320 images, 37,426 of them rendered
+by labels.py, in ten minutes. The tasks in which the planner supports the placement, and the tolerances, are defined in
+planner.json ("put") and are not changed here.
+"""
 import argparse
 import json
 import time
@@ -29,8 +31,8 @@ def packed(folder):
 
 
 def aims(folders, goals):
-    """{(task, goal): where, seen from the middle of the place, demonstrations put the thing}. On a plate, or on a
-    bowl, LIBERO asks for the middle itself."""
+    """{(task, goal): mean release position of the demonstrations relative to the centre of the goal region}. On a plate
+    or a bowl, LIBERO requires the centre itself."""
     put = {}
     for f in folders:
         m = json.loads((f / "meta.json").read_text())
@@ -38,7 +40,7 @@ def aims(folders, goals):
             if goals[m["task"]][int(i)]["half"] is not None:
                 put.setdefault((m["task"], int(i)), []).append(xy)
     out = {k: np.median(np.array(v), 0) for k, v in put.items() if len(v) >= 5}
-    # not close to the edge, unless something else has to be put there too
+    # not close to the edge, unless a second object has to be placed there
     for (task, i), a in out.items():
         g = goals[task][i]
         if sum((h["body"], h.get("region")) == (g["body"], g.get("region")) for h in goals[task]) == 1:
@@ -48,9 +50,9 @@ def aims(folders, goals):
 
 
 def drawn(folder, goals, index, aim, most=1000):
-    """ov_*: meta["over"] has for every picture: thing from the middle of its place to the right, up, above (m),
-    number of the goal, opening of the jaw, turn of the hand, direction of the picture's right on the table. Two
-    pictures share one row of the stored patches (the two cameras of an ordinary episode)."""
+    """ov_*: meta["over"] contains for every image: offset of the object from the centre of its goal to the right, up,
+    above (m), index of the goal, gripper opening, rotation of the gripper, direction of the image's right axis on the
+    table. Two images share one row of the stored features (the two cameras of an ordinary episode)."""
     m = json.loads((folder / "meta.json").read_text())
     o = np.array(m["over"], np.float32)
     a, c, s = np.array([aim.get((m["task"], int(g)), (0, 0)) for g in o[:, 3]]), np.cos(o[:, 6]), np.sin(o[:, 6])
@@ -64,7 +66,7 @@ def drawn(folder, goals, index, aim, most=1000):
 
 
 def ordinary(folder, goals, index, aim):
-    """ep_*: is something in the hand, and how far is it from its place (-1: not known)?"""
+    """ep_*: is an object grasped, and what is its distance from the goal (-1: unknown)?"""
     m = json.loads((folder / "meta.json").read_text())
     truth, rows = m.get("truth"), []
     if not truth or m["task"] not in goals:
@@ -86,7 +88,7 @@ def ordinary(folder, goals, index, aim):
                     middle = x[k, truth["names"].index(g["body"])][:2] + (c * a - s * b, s * a + c * b)
                     far = float(np.hypot(*(at[k][:2] - middle - aim.get((m["task"], i), (0, 0)))))
             elif gone > 0.003:
-                held = max(held, 0.5)                              # not clear
+                held = max(held, 0.5)                              # ambiguous
         if held != 0.5:
             rows.append((k, held, 0, 0, 0, 10 * far))
     if not rows:
@@ -97,7 +99,7 @@ def ordinary(folder, goals, index, aim):
 
 
 def collect(read, folders, most, rng):
-    """pictures of episode after episode in random order, until there are enough"""
+    """images of randomly ordered episodes, until the requested number is reached"""
     folders, got, n = [folders[i] for i in rng.permutation(len(folders))], [], 0
     with ThreadPoolExecutor(12) as pool:
         for a in range(0, len(folders), 240):
@@ -111,8 +113,8 @@ def collect(read, folders, most, rng):
 
 
 def loss_of(p, y, exact):
-    """y: in the hand, right, up, above (dm), distance (dm, -1: not known). exact: the direction is known. The error
-    is weighed with how large the network expects it to be."""
+    """y: grasped, right, up, above (dm), distance (dm, -1: unknown). exact: the direction is known. The error is
+    weighted by the uncertainty that the network predicts."""
     held, spread = F.binary_cross_entropy_with_logits(p[:, 0], y[:, 0]), p[:, 4].clamp(-4.5, 1.5)
     distance = lambda v: (v + 1e-6).norm(dim=1)
     off = torch.where(exact, distance(p[:, 1:3] - y[:, 1:3]), (distance(p[:, 1:3]) - y[:, 4]).abs())
@@ -128,12 +130,12 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=6000)
     ap.add_argument("--pictures", type=int, default=37_500,
-        help="drawn ones; a third of that comes from ordinary episodes")
+        help="number of rendered images; one third as many are added from ordinary episodes")
     ap.add_argument("--lr", type=float, default=4e-4)
     args = ap.parse_args()
     torch.manual_seed(0)
     rng, table = np.random.default_rng(0), json.loads(args.places.read_text())
-    # into a microwave things go from the side: nothing to see from above
+    # objects enter the microwave from the side: the goal is not visible from above
     goals = {r["language"]: [g for g in r["places"] if "microwave" not in str(g.get("body"))] for r in table}
     index = {r["language"]: r["index"] for r in table}
     every = sorted(p.parent for f in args.data for p in f.glob(f"*/{vision.NAME}.npy"))
@@ -150,7 +152,7 @@ def main():
 
     @torch.no_grad()
     def errors():
-        """[picture]: error of right and up together (cm), and whether the network is sure of itself"""
+        """[image]: planar error (right and up combined, cm), and whether the network is confident"""
         net.eval()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             p = torch.cat([net(*batch(i)).float().cpu() for i in dev.split(256)])

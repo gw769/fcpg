@@ -2,11 +2,11 @@
 """The robot exam of a LeWM: its forecasts on robot blocks never trained on (the 535 blocks of 10/31), with the
 view-loss exam the system is about: how the forecast holds up when a camera has not seen for the last T seconds.
 
-Every LeWM reads its memory from the per-session picture streams of the exam pack (fcpg/v21_picture_memory.py
-robot_memory_index): a picture-memory LeWM its last N pictures per camera, a three-picture LeWM its last three (with
+Every LeWM reads its memory from the per-session image streams of the exam pack (fcpg/v21_picture_memory.py
+robot_memory_index): an image-memory LeWM its last N images per camera, a three-picture LeWM its last three (with
 nothing lost these are exactly the snapshot's own three: checked against the pack). View lost for T seconds on a
-camera: that camera's pictures younger than T at the block's time are left out, and the memory holds the ones before
-(as the robot service's memory would). Variants: own; none (no pictures); lost_wrist_T, lost_external_T, lost_both_T
+camera: that camera's images younger than T at the block's time are left out, and the memory holds the ones before
+(as the robot service's memory would). Variants: own; none (no images); lost_wrist_T, lost_external_T, lost_both_T
 for T = 0.5, 1, 2, 4, 8, 16 s. A LeWM with the control-setting input gets each block's own setting. Reported: the
 joints' MAE (robot units) and the jaw position error (gripper frame, mm, official SO-101 MuJoCo model) on all / carried /
 fast / mid / slow blocks, by arm P, by task, and on the blocks whose memory holds both cameras apart from those that
@@ -57,7 +57,7 @@ def variants():
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--exam', type=Path, required=True, help='the robot exam pack (exam.pt)')
-    p.add_argument('--memory', type=Path, required=True, help="the exam pack's picture streams (exam-memory50.pt)")
+    p.add_argument('--memory', type=Path, required=True, help="the exam pack's image streams (exam-memory50.pt)")
     p.add_argument('--arm-p', type=Path, required=True, help='the arm P table of the robot sessions')
     p.add_argument('--lewm', nargs='+', required=True, help='NAME=CHECKPOINT')
     p.add_argument('--output', type=Path, required=True)

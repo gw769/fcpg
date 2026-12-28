@@ -13,8 +13,8 @@ controller_input=True (10/31, 17.153): the arm's control setting as two inputs, 
 planner (five per block) instead of a LeRobot recording's command every frame]. Each adds a
 learned vector (controller_weight, from 0) to every query; such a LeWM must be given them.
 balanced_inputs=True (11/01, 17.160 after the 17.159 audit): every input on the scale of the others where it meets them.
-The picture bank passes a LayerNorm in every layer before the picture keys and values (norm_m; prod_v20's decoder had
-one, memory_norm: the v21 bank met LayerNorm'd queries of ~1 per element at ~0.28 and the picture attention stayed close
+The image bank passes a LayerNorm in every layer before the image keys and values (norm_m; prod_v20's decoder had
+one, memory_norm: the v21 bank met LayerNorm'd queries of ~1 per element at ~0.28 and the image attention stayed close
 to an average); the query input also reads (active command - joints) / increment, computed in FP32 before any
 autocast (the -1..1 positions alone left the difference to the model, and BF16 rounded them to up to a third of a
 small command); the read-back times are read as t / TIME_SCALE and their steps as dt / STEP_SCALE (in raw seconds the
@@ -24,7 +24,7 @@ passes DreamerV3's symlog, sign(x) log(1 + |x|) (Hafner et al. 2023): small dist
 shrink (20 increments -> 3.0), because on the 4-second demonstration queries the plain distance reached L2 35 (p95 80),
 ten times the joints'. Weights of the same shapes: the LeWM keeps a buffer command_symlog that the loaders find.
 Attention supervision (11/01, 17.163): forward(...,
-attention_supervision=(heads, weights)) also returns, per layer, how much picture attention the first `heads` heads give
+attention_supervision=(heads, weights)) also returns, per layer, how much image attention the first `heads` heads give
 the labelled patches, sum over keys of p(key) x weight (weights [B, keys] for every head or [B, heads, keys] one per
 head, 0-1: the SAM 3.1 coverage of the object or the robot), with the scores _attend's scaled_dot_product_attention
 uses (the same projections and the padding),
@@ -32,21 +32,21 @@ in FP32 and without the attention dropout; the trainer turns it into a penalty (
 changes and inference never passes it. label_head=True (17.163): one more linear readout of the final hidden state,
 2 cameras x (object, robot) x 196 patch logits, for the trainer's future-label prediction; made after every other
 weight from zeros (no RNG draw); unused at inference, and the loaders find it (architecture_from_state).
-patch_encoder_layers=N (11/01, 17.164): the LeWM's own picture
-encoder. With DINO frozen, the only trainable picture path was a linear map and FiLM per patch; patches never read each
-other, nor the other camera, nor the other two pictures. N pre-LN self-attention layers (_PatchEncoderLayer) now run over
-every readable token of the bank (both cameras, all three pictures, after FiLM) before the query layers read it, trained
+patch_encoder_layers=N (11/01, 17.164): the LeWM's own image
+encoder. With DINO frozen, the only trainable image path was a linear map and FiLM per patch; patches never read each
+other, nor the other camera, nor the other two images. N pre-LN self-attention layers (_PatchEncoderLayer) now run over
+every readable token of the bank (both cameras, all three images, after FiLM) before the query layers read it, trained
 by the same loss. Their residual outputs start at zero (a new encoder passes the bank unchanged), they are built last on
-a copy of the RNG state (every other weight and every later draw are the LeWM's without them), a row without a picture
+a copy of the RNG state (every other weight and every later draw are the LeWM's without them), a row without an image
 keeps its one zero token, and the loaders find them (architecture_from_state).
 memory_pictures=N, memory_tokens=K (11/01, 17.166):
-the last N pictures each camera took instead of three (fcpg/v21_picture_memory.py PictureMemory: right-aligned per
-camera, oldest -> newest, slots before a camera's first picture empty). As the established long-memory designs do
+the last N images each camera took instead of three (fcpg/v21_picture_memory.py PictureMemory: right-aligned per
+camera, oldest -> newest, slots before a camera's first image empty). As the established long-memory designs do
 (RT-1: TokenLearner, 8 tokens per image; NativeMEM / PAM: learned queries pool each frame into one or two cached
-tokens; SlowFast: the latest frames in detail, the many others compact): every picture is pooled by K learned queries
+tokens; SlowFast: the latest frames in detail, the many others compact): every image is pooled by K learned queries
 into K tokens from what was known when it was taken (its patches, their positions, its camera, the joints at the
-exposure), so a picture's tokens are made once; at each forecast they are moved by how long ago it was taken and how
-far the joints went since (memory_film, the same 19 inputs as the per-frame FiLM); each camera's newest picture also
+exposure), so an image's tokens are made once; at each forecast they are moved by how long ago it was taken and how
+far the joints went since (memory_film, the same 19 inputs as the per-frame FiLM); each camera's newest image also
 keeps all its patches (the per-frame path, its FiLM). The queries read both (a learned kind vector tells them apart).
 The loss is unchanged; the frame-slot vectors are unused (time is
 read from the capture times only, whatever the cadence). When every row of a call is one memory expanded (the
@@ -78,23 +78,23 @@ TIME_SCALE = 4.     # 17.160: s, the 40-step forecast (one fixed scale: the robo
                     # keep their real lengths)
 STEP_SCALE = .1     # 17.160: s, one read-back step
 POSITION_CODE = 32  # concat_inputs: the width of a patch's learned position code and of a camera's code
-NUMBERS = 19        # concat_inputs: a picture's numbers, read with each of its patches (joints as taken, joints now, their
+NUMBERS = 19      # concat_inputs: an image's numbers, read with each of its patches (joints as taken, joints now, their
                     # change, log age)
 ALIGN_ZEROS = 5     # concat_inputs: zeros after the numbers, so the bank's width is a multiple of 8 and the GPU's
                     # tensor cores project it (1107 wide took 1.8 times as long on the A100)
 BANK_INPUTS = FEATURE_DIM + 2 * POSITION_CODE + NUMBERS + ALIGN_ZEROS  # concat_inputs: a patch as the query layers
                     # read it: its DINO features (normalized once, no weights), its position and camera codes, its
-                    # picture's numbers and the zeros
+                    # image's numbers and the zeros
 POSE_POSITION = 72  # pose_position (11/03): each patch's position basis (x, y, sin and cos of pi x and
-                    # pi y: 6) times its picture's joints as taken and their change since (12), joined to the bank: the
-                    # numbers alone add the same amount to every patch of a picture in a key (one linear layer), so the
-                    # joints as taken could weigh whole pictures, never which patch of one; 1112 + 72 = 1184, still a
+                    # pi y: 6) times its image's joints as taken and their change since (12), joined to the bank: the
+                    # numbers alone add the same amount to every patch of an image in a key (one linear layer), so the
+                    # joints as taken could weigh whole images, never which patch of one; 1112 + 72 = 1184, still a
                     # multiple of 8
 
 
 @dataclass(frozen=True)
 class SupervisedARMOutput(ARMOutput):
-    """17.163: the forecast of a call with attention supervision and the supervised heads' picture-attention mass on
+    """17.163: the forecast of a call with attention supervision and the supervised heads' image-attention mass on
     the labelled patches, [layers, B, heads, queries] (a subclass: ARMOutput and its subclasses keep their fields)."""
     attention_mass: torch.Tensor | None = None
 
@@ -117,9 +117,9 @@ def architecture_from_state(state, prefix=''):
         found['label_head'] = True
     encoder = {key[len(prefix) + len('patch_encoder.'):].split('.', 1)[0] for key in state
                if key.startswith(f'{prefix}patch_encoder.')}
-    if encoder:                                         # 17.164: the LeWM's own picture encoder
+    if encoder:                                         # 17.164: the LeWM's own image encoder
         found['patch_encoder_layers'] = 1 + max(int(mark) for mark in encoder)
-    if f'{prefix}memory_pictures' in state:             # 17.166: the memory of the last N pictures per camera
+    if f'{prefix}memory_pictures' in state:             # 17.166: the memory of the last N images per camera
         found['memory_pictures'] = int(state[f'{prefix}memory_pictures'])
         if f'{prefix}memory_queries' in state:          # its pool (a concatenating LeWM has none)
             found['memory_tokens'] = int(state[f'{prefix}memory_queries'].shape[0])
@@ -140,7 +140,7 @@ def _autocast_dtype():
 
 def _attend(attention, query, memory, *, causal=False, readable=None, training=False):
     """17.106: an nn.MultiheadAttention's function on its own weights, without the copies its batch-first path makes of
-    the projected picture keys (four or more of [B, 1176, width] per layer and per pass): q, k and v are projected
+    the projected image keys (four or more of [B, 1176, width] per layer and per pass): q, k and v are projected
     separately and read as [B, heads, tokens, width / heads] views by scaled_dot_product_attention, the self-attention
     is causal by is_causal, readable (bool, True = may be read) replaces the key padding mask, and the attention weights
     get the module's dropout. The same values as the module up to rounding (tests/test_v21_full_patch_lewm_size.py);
@@ -198,7 +198,7 @@ def _flash_read(q, k, v, readable, dropout_p, scale):
 
 
 def _attention_mass(attention, query, memory, readable, heads, weights):
-    """17.163: the picture attention the first `heads` heads of a cross-attention give weights (0-1 per key; [B, keys]
+    """17.163: the image attention the first `heads` heads of a cross-attention give weights (0-1 per key; [B, keys]
     for every head or [B, heads, keys] one per head): sum over keys of p(key) x weight -> [B, heads, queries]. p is
     _attend's: the same q / k projections (only these heads' rows of in_proj), / sqrt(head width), the unreadable keys
     shut; in FP32, no dropout."""
@@ -239,7 +239,7 @@ class _QueryLayer(nn.Module):
         self.norm_f = nn.LayerNorm(dim)
         self.ff = nn.Sequential(nn.Linear(dim, dim * 4), nn.GELU(), nn.Linear(dim * 4, dim))
         self.direct = direct        # 17.106: _attend() on the same weights instead of the modules' own forward
-        if memory_norm:             # 17.160: the picture bank on the queries' scale before its keys and values
+        if memory_norm:             # 17.160: the image bank on the queries' scale before its keys and values
             self.norm_m = nn.LayerNorm(dim if memory_dim is None else memory_dim)
 
     def forward(self, query, memory, causal, memory_pad, supervise=None):
@@ -270,8 +270,8 @@ class _QueryLayer(nn.Module):
 
 
 class _PatchEncoderLayer(nn.Module):
-    """17.164: one pre-LN self-attention layer of the picture bank: every token reads every readable token (both
-    cameras, all three pictures), then a feed-forward layer, the dropout of _QueryLayer. The attention's and the
+    """17.164: one pre-LN self-attention layer of the image bank: every token reads every readable token (both
+    cameras, all three images), then a feed-forward layer, the dropout of _QueryLayer. The attention's and the
     feed-forward's outputs start at zero, so a new layer passes the bank unchanged."""
 
     def __init__(self, dim=DIM, heads=HEADS):
@@ -285,7 +285,7 @@ class _PatchEncoderLayer(nn.Module):
                 weight.zero_()
 
     def forward(self, bank, readable):
-        """bank [B, keys, dim]; readable [B, keys], True = a token of a picture that was taken."""
+        """bank [B, keys, dim]; readable [B, keys], True = a token of an image that was taken."""
         normed = self.norm_a(bank)
         bank = bank + _attend(self.attn, normed, normed, readable=readable[:, None, None], training=self.training)
         hidden = F.dropout(self.ff[1](self.ff[0](self.norm_f(bank))), 0.1, self.training)
@@ -293,8 +293,8 @@ class _PatchEncoderLayer(nn.Module):
 
 
 class _PicturePool(nn.Module):
-    """17.166: K learned queries read one picture's patch tokens (pre-LN cross-attention, then a feed-forward layer, both
-    residual on the queries; the query layers' dropout): its K memory tokens. Pictures are independent of each other."""
+    """17.166: K learned queries read one image's patch tokens (pre-LN cross-attention, then a feed-forward layer, both
+    residual on the queries; the query layers' dropout): its K memory tokens. Images are independent of each other."""
 
     def __init__(self, dim=DIM, heads=HEADS, tokens=8):
         super().__init__()
@@ -305,7 +305,7 @@ class _PicturePool(nn.Module):
         self.ff = nn.Sequential(nn.Linear(dim, dim * 4), nn.GELU(), nn.Linear(dim * 4, dim))
 
     def forward(self, queries, patches):
-        """queries [K, dim] (learned); patches [M, PATCHES, dim], one picture per row -> [M, K, dim]."""
+        """queries [K, dim] (learned); patches [M, PATCHES, dim], one image per row -> [M, K, dim]."""
         query = queries[None].expand(len(patches), -1, -1)
         query = query + _attend(self.attn, self.norm_q(query), self.norm_p(patches), training=self.training)
         hidden = F.dropout(self.ff[1](self.ff[0](self.norm_f(query))), 0.1, self.training)
@@ -327,11 +327,11 @@ class V21FullPatchLeWM(_PositionModule):
         if (isinstance(width, bool) or not isinstance(width, int) or width < HEADS or width % HEADS
                 or isinstance(layers, bool) or not isinstance(layers, int) or layers < 1):
             raise ValueError(f'full-patch LeWM width must be a positive multiple of {HEADS}, layers at least 1')
-        # concat_inputs (a picture-memory LeWM with the balanced and the control-setting inputs only; Fig. 1 c):
+        # concat_inputs (an image-memory LeWM with the balanced and the control-setting inputs only; Fig. 1 c):
         # inputs are concatenated and go as they are into the network that reads them, in place of the added position,
         # camera and kind vectors, the scale-and-shift (FiLM), the pool and the added step query, history and control
-        # setting: the query layers read every patch of every picture of the memory as [DINO features, position code,
-        # camera code, its picture's 19 numbers] (no pooling) and start each step from [learned step query, step inputs,
+        # setting: the query layers read every patch of every image of the memory as [DINO features, position code,
+        # camera code, its image's 19 numbers] (no pooling) and start each step from [learned step query, step inputs,
         # recent motion, control setting] (their input layer, query_in). See _concat_memory_bank and forward. The
         # default builds every earlier LeWM unchanged.
         if type(concat_inputs) is not bool or (concat_inputs and not (memory_pictures and controller_input
@@ -408,7 +408,7 @@ class V21FullPatchLeWM(_PositionModule):
                                                    for _ in range(patch_encoder_layers))
             self.patch_encoder.to(self.query_in.weight)
         if memory_pictures and concat_inputs:
-            # every patch of every picture: [DINO features, position code, camera code, its picture's numbers]
+            # every patch of every image: [DINO features, position code, camera code, its image's numbers]
             # (_concat_memory_bank); no pool, so memory_tokens plays no part
             self.register_buffer('memory_pictures', torch.tensor(memory_pictures))
             self.register_buffer('concat_inputs', torch.ones(()))
@@ -505,7 +505,7 @@ class V21FullPatchLeWM(_PositionModule):
             patch_valid = torch.ones(b, 2, 3, dtype=torch.bool, device=patches.device)
         elif patch_valid.shape != (b, 2, 3) or patch_valid.dtype != torch.bool:
             raise ValueError('patch valid mask must be bool [B,2,3]')
-        # 17.173: under autocast the linear feature_in reads its input in the autocast type, so the pictures go to it in
+        # 17.173: under autocast the linear feature_in reads its input in the autocast type, so the images go to it in
         # that type at once (float16 -> bfloat16 rounds as float16 -> float32 -> bfloat16 does), without a float32 copy
         to = (_autocast_dtype() if _autocasting() and isinstance(self.feature_in, nn.Linear)
               else self.query_in.weight.dtype)
@@ -538,9 +538,9 @@ class V21FullPatchLeWM(_PositionModule):
         return _one_readable_token(bank, padding)
 
     def _memory_bank(self, patches, patch_valid, q_now, memory, now_time):
-        """17.166: the bank of a picture-memory LeWM, [B, 2 x PATCHES + 2 x N x K, width], and its padding: each
-        camera's newest picture in all its patches (moved by the per-frame FiLM), then the K pooled tokens of every
-        picture (pooled from its patches, positions and camera only; moved by memory_film to this forecast)."""
+        """17.166: the bank of an image-memory LeWM, [B, 2 x PATCHES + 2 x N x K, width], and its padding: each
+        camera's newest image in all its patches (moved by the per-frame FiLM), then the K pooled tokens of every
+        image (pooled from its patches, positions and camera only; moved by memory_film to this forecast)."""
         b, n = patches.shape[0], int(self.memory_pictures)
         if patches.shape != (b, 2, n, PATCHES, FEATURE_DIM):
             raise ValueError(f'picture memory must be DINO patches [B,2,{n},{PATCHES},{FEATURE_DIM}]')
@@ -568,7 +568,7 @@ class V21FullPatchLeWM(_PositionModule):
                              torch.log1p(age).to(weight.dtype)[..., None]), -1)                      # [B, 2, N, 19]
         if hasattr(self, 'concat_inputs'):
             return self._concat_memory_bank(patches, valid, film_in, b, n)
-        # every picture taken: K tokens, pooled from what was known when it was taken
+        # every image taken: K tokens, pooled from what was known when it was taken
         k = int(self.memory_queries.shape[0])
         taken = valid.reshape(-1).nonzero().squeeze(1)
         picked = patches.reshape(-1, PATCHES, FEATURE_DIM).index_select(0, taken.to(patches.device))
@@ -584,7 +584,7 @@ class V21FullPatchLeWM(_PositionModule):
         tokens_k = tokens_k.reshape(b, 2, n, k, -1)
         gamma, beta = self.memory_film(film_in).chunk(2, dim=-1)
         tokens_k = (1 + gamma)[..., None, :] * tokens_k + beta[..., None, :] + self.memory_kind[1]
-        # each camera's newest picture in all its patches, as the per-frame path reads a picture
+        # each camera's newest image in all its patches, as the per-frame path reads an image
         newest = self.feature_in(patches[:, :, -1].to(device=weight.device, dtype=weight.dtype))
         newest = newest + self.patch_xy[:, 0] + self.camera[:, :, 0]
         gamma, beta = self.film(film_in[:, :, -1]).chunk(2, dim=-1)
@@ -595,12 +595,12 @@ class V21FullPatchLeWM(_PositionModule):
         return _one_readable_token(bank, padding)      # as _visual_bank
 
     def _concat_memory_bank(self, patches, valid, condition, b, n):
-        """concat_inputs: every patch of every picture of the memory, as the query layers read it (no pooling, no
+        """concat_inputs: every patch of every image of the memory, as the query layers read it (no pooling, no
         projection of its own): [its DINO features normalized (no weights, as FCPG's reader), its position code, its
-        camera code, the 19 numbers of `condition` for its picture (joints as taken, joints now, their change, log
+        camera code, the 19 numbers of `condition` for its image (joints as taken, joints now, their change, log
         age), ALIGN_ZEROS zeros] -> [B, 2 x N x PATCHES, BANK_INPUTS], made in autocast's dtype when autocasting
         (2 x 30 x 196 patches: one copy, which every layer's keys and values read), and its padding (the patches of a
-        slot without a picture); a row without any picture keeps one zero token."""
+        slot without an image); a row without any image keeps one zero token."""
         weight = self.query_in.weight
         dtype = _autocast_dtype() if weight.is_cuda and _autocasting() else weight.dtype
         features = F.layer_norm(patches.to(device=weight.device, dtype=torch.float32), (FEATURE_DIM,)).to(dtype)
@@ -610,7 +610,7 @@ class V21FullPatchLeWM(_PositionModule):
         bank = torch.cat((features, codes[None].expand(b, -1, -1, -1, -1).to(dtype),
                           numbers[..., None, :].expand(-1, -1, -1, PATCHES, -1).to(dtype)), -1)
         if hasattr(self, 'pose_position'):
-            # 11/03: each patch's position basis x its picture's joints as taken and their change since
+            # 11/03: each patch's position basis x its image's joints as taken and their change since
             basis = pose_position_basis().to(device=weight.device, dtype=torch.float32)          # [PATCHES, 6]
             pose = torch.cat((condition[..., :6], condition[..., 12:18]), -1).to(basis)          # [B, 2, N, 12]
             products = (basis[:, :, None] * pose[..., None, None, :]).flatten(-2)               # [B, 2, N, P, 72]
@@ -623,11 +623,11 @@ class V21FullPatchLeWM(_PositionModule):
         return BANK_INPUTS + (POSE_POSITION if hasattr(self, 'pose_position') else 0)
 
     def _encode_patches(self, bank, padding):
-        """17.164: the bank through the LeWM's own picture encoder; a row without a picture keeps its one zero token."""
+        """17.164: the bank through the LeWM's own image encoder; a row without an image keeps its one zero token."""
         readable = ~padding
         for layer in self.patch_encoder:
             bank = layer(bank, readable)
-        empty = readable.sum(1) == 1        # _visual_bank's row without a picture: token 0 alone (a picture has PATCHES)
+        empty = readable.sum(1) == 1        # _visual_bank's row without an image: token 0 alone (an image has PATCHES)
         return torch.where(empty[:, None, None], 0., bank) if empty.any() else bank
 
     def forward(self, q_position, trace, history, query_offsets, *, patches=None, patch_valid=None,

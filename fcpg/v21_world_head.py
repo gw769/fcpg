@@ -3,12 +3,12 @@ doc section 17.113).
 
 From the FCPG reader's tokens of the wrist view now (the very tokens the Actor reads), the pose now and one block of
 five commands, the head predicts what the block will do, and the five joint read-backs (the system LeWM's job). It
-reads no picture of its own: whatever it needs about the scene has to come through the reader, so its loss reaches the
+reads no image of its own: whatever it needs about the scene has to come through the reader, so its loss reaches the
 reader the Actor shares. Two targets (V21Config.world_target):
   'tokens' (second version, the one trained): the reader's own wrist tokens of the next state (frame h + 1, read
       without gradient) -- the LeWM / JEPA objective in the Actor's own representation. The reader's wrist tokens
       carry SIGReg, as a LeWM's embeddings do, so predictability cannot come from collapsing them.
-  'patches' (first version): the change of the wrist picture per patch in fixed principal components of the frozen
+  'patches' (first version): the change of the wrist image per patch in fixed principal components of the frozen
       DINOv3-L patches (17.112 step 1). Its smoke showed the flaw: eight summary tokens do not say what each patch
       holds, so per-patch changes cannot be predicted from them (1% explained after 300 updates against 22% for the
       step-1 head that read the patches).
@@ -80,7 +80,7 @@ class WorldHead(nn.Module):
         self.joint_scale.copy_(joint_moves.float().abs().flatten(0, 1).mean(0).clamp_min(1e-2))
 
     def project(self, patches):
-        """[..., PATCHES, DIM] frozen picture patches -> [..., PATCHES, components] ('patches' target)."""
+        """[..., PATCHES, DIM] frozen image patches -> [..., PATCHES, components] ('patches' target)."""
         return (patches.float() - self.basis_mean) @ self.basis
 
     @staticmethod

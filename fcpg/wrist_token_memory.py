@@ -1,9 +1,9 @@
-"""Remember the last seen wrist object token and update its (dx, dy) by the joints while the wrist frame is missing, or
-while it shows only a part of a thing that was seen whole before.
+"""Memory of the last observed wrist object token: its (dx, dy) is propagated by proprioception while the wrist image is
+missing, or while it shows only a part of an object that was completely visible before.
 
-Uses only the planner's own wrist response (fcpg.v21_alignment_cem.GeometricResponse / WristResponse and
-geometric_shift). No new learned model, no calibration files, and no simulator camera or truth. Default OFF on
-AlignmentCEMAdapter (wrist_token_memory=False).
+Uses only the wrist response of the planner (fcpg.v21_alignment_cem.GeometricResponse / WristResponse and
+geometric_shift). No additional learned model, no calibration files, and no camera parameters or ground truth of the
+simulator. Default OFF on AlignmentCEMAdapter (wrist_token_memory=False).
 """
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ import numpy as np
 from .v21_alignment_cem import (ARM, IMAGE, NEAR_FISH_MM, OPEN_GRIP, GeometricResponse, WristResponse,
                                 geometric_shift, knows_middle)
 
-MOVED_MM = 20.          # The middle of the visible part of a thing lies up to about 16 mm beside the middle of the whole. A look
-                        # of a part further than this from where the whole was seen: the thing was moved
-LOOK_NEAR_MM = 60.      # With the jaws further than this from the fish the wrist camera is 17 to 24 mm wrong about its place in
-                        # the median and the external camera 8; from nearer they are equally good (1,700 looks in simulated
-                        # trials)
+MOVED_MM = 20.          # The centre of the visible part of an object is up to about 16 mm from the centre of the whole.
+                        # A partial observation further than this from the complete one: the object was displaced
+LOOK_NEAR_MM = 60.  # With the gripper further than this from the fish, the median position error of the wrist camera is
+                        # 17 to 24 mm, that of the external camera 8 mm; at smaller distances both are equally accurate
+                        # (1,700 observations in simulated trials)
 
 _ACTIVE = contextvars.ContextVar('v21_wrist_token_memory_active', default=None)
 
@@ -96,8 +96,8 @@ def exposure_q(adapter, state):
 
 
 def table_place(adapter, q):
-    """Where the thing in the wrist picture just taken at joints q lies on the table [2] (m); None without a wrist camera
-    model or without an outline."""
+    """Position on the table [2] (m) of the object in the wrist image just captured at joints q; None without a wrist
+    camera model or without a mask."""
     camera, column = getattr(adapter, 'wrist_camera', None), getattr(adapter, 'column_camera', None)
     record = getattr(getattr(getattr(adapter.service, 'owner', None), 'object_relative', None), 'last_record', None) or {}
     if camera is None or column is None or record.get('cog_px') is None:
@@ -107,14 +107,13 @@ def table_place(adapter, q):
 
 
 def move_token(response, token, q0, q1, *, hold_px=None, jaw_midpoint=None):
-    """Move a seen wrist token's (dx, dy) from joints q0 to q1 using the planner's own response.
+    """Propagate the (dx, dy) of an observed wrist token from joints q0 to q1 with the wrist response of the planner.
 
-    Calls GeometricResponse's `geometric_shift` (via `response.kinematics.forward_gripper_poses`) or
-    WristResponse's `.shift`. All other token fields are copied unchanged.
+    Calls `geometric_shift` of GeometricResponse (via `response.kinematics.forward_gripper_poses`) or `.shift` of
+    WristResponse. All other token fields are copied unchanged.
 
-    Returns `(moved_token [8] float64, delta_px [2] float64, None)` on success, or
-    `(None, None, reason_str)` when the geometric mapping cannot be evaluated.
-    """
+    Returns `(moved_token [8] float64, delta_px [2] float64, None)` on success, or `(None, None, reason_str)` when the
+    geometric mapping cannot be evaluated."""
     tok = as_token(token)
     if not seen(tok):
         raise ValueError('move_token requires a finite seen 8-number token')
@@ -248,17 +247,17 @@ class WristTokenMemory:
              latch_holding=False, source_q=None, source_q_from=None, now_s=None,
              hold_px=None, jaw_midpoint=None, open_grip=OPEN_GRIP, place=None, column_place=None,
              cut_off=False, middle_known=True, far=False, project=None):
-        """Decide whether to remember or impute for one planning/dispatch step. place: where on the table raw_token lies
-        (table_place); column_place: where the external camera saw the thing. A remembered look that lies further than
-        NEAR_FISH_MM from that was at something else, and no later look of the wrist camera can correct it. cut_off: the
-        picture shows only a part of the thing (close to the lens, a high one is never seen whole); where the whole of it
-        was seen counts more, by this camera before, for a thing whose middle is known (middle_known) and that was not
-        moved (MOVED_MM). far: the jaws were further than LOOK_NEAR_MM from the thing. Once the pictures stop, a look at a
-        part or from far counts less than the external camera's. project(q, place): the pixel in which a place shows at
-        joints q, with a wrist camera model; without one the planner's response moves the token.
+        """Decide whether to remember or impute for one planning/dispatch step. place: position of raw_token on the
+        table (table_place); column_place: position of the object measured by the external camera. A remembered
+        observation further than NEAR_FISH_MM from it belonged to something else, and no later wrist image can
+        correct it. cut_off: the image shows only a part of the object (close to the camera, a tall one is never
+        completely visible); an earlier complete observation by this camera has priority, for an object whose centre
+        is known (middle_known) and that was not displaced (MOVED_MM). far: the gripper was further than LOOK_NEAR_MM
+        from the object. Once the images stop, a partial or distant observation has lower priority than that of the
+        external camera. project(q, place): the pixel at which a position appears at joints q, with a wrist camera
+        model; without one, the wrist response of the planner propagates the token.
 
-        Never mutates external state. Returns `(imputed_token [8] float64 or None, note dict)`.
-        """
+        Never mutates external state. Returns `(imputed_token [8] float64 or None, note dict)`."""
         if fresh and not dispatch:
             self.reset()
         if not dispatch:
@@ -342,13 +341,14 @@ class WristTokenMemory:
         return out, note
 
     def _seen_whole_at(self, place):
-        """Whether the whole thing was seen before, about where the part in the picture lies now."""
+        """Whether the complete object was observed before, close to the current position of the visible part in the
+        image."""
         m = self._memory
         return bool(not self._off and m is not None and m['whole'] and m['place'] is not None and place is not None
                     and 1000. * np.linalg.norm(np.asarray(place) - m['place']) <= MOVED_MM)
 
     def _shown_at(self, pixel, reference):
-        """As move_token, for a centre that shows at `pixel` (letterbox224), counted from the reference pixel."""
+        """As move_token, for a centre that appears at `pixel` (letterbox224), relative to the reference pixel."""
         out = self._memory['token'].copy()
         out[2:4] = (np.asarray(pixel, np.float64) - np.asarray(reference, np.float64)) / IMAGE
         if not np.isfinite(out).all():
@@ -406,7 +406,8 @@ class WristTokenMemory:
 
     @staticmethod
     def _project(adapter):
-        """(q, place [2]) -> the pixel in which the middle of the thing lying there shows; None without a wrist camera model."""
+        """(q, place [2]) -> the pixel at which the centre of the object at this position appears; None without a wrist
+        camera model."""
         camera, column = getattr(adapter, 'wrist_camera', None), getattr(adapter, 'column_camera', None)
         if camera is None or column is None:
             return None

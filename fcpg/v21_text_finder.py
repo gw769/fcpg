@@ -2,7 +2,7 @@
 
 DINOv3's own text alignment (dino.txt: Meta's dinov3_vitl16_dinotxt_tet1280d20h24l, a text tower and a two-block vision
 head trained on the frozen DINOv3-L/16 this system already runs; DINOv3 paper, arXiv 2508.10104) decides, for every 16-px
-patch of the live letterbox224 picture, how much it is the task's object phrase. No SAM, no colour rule, nothing
+patch of the live letterbox224 image, how much it is the task's object phrase. No SAM, no colour rule, nothing
 trained by us:
 - object_phrase(): the task text's first run of words that are neither function nor action words, colour words kept
   ("Pick up the blue tube and place it in the cardboard box" -> "blue tube"); SAM 3 was never given colours
@@ -14,11 +14,11 @@ trained by us:
 - a patch's score is the phrase's share of a softmax over the phrase and the 150 ADE20K names (fcpg/v21_text_vocab.py)
   on that patch, as the notebook decides each pixel: the phrase only has to beat the other names there. The raw cosine
   to the phrase alone (the 10/28 scorer) ranked table and background patches first: training overhaul doc 17.149,
-  "blue tube" 0 of 15 pictures, then 12 of 15 with this recipe on the same pictures (exploratory; a fresh check gates
+  "blue tube" 0 of 15 images, then 12 of 15 with this recipe on the same images (exploratory; a fresh check gates
   the robot). The names' embeddings are made once and cached in DEFAULT_ROOT under the text tower's fingerprint;
 - TextScorer.reference(): the mean served token of the TOP best-scoring patches is the reference vector the learned
   conditional finders (training overhaul doc sections 17.34 and 17.51) take in place of the fish reference their model
-  files carry, so they outline the named thing with their own masks (TextWristEncoder, TextColumnFinder); the scores
+  files carry, so they outline the named object with their own masks (TextWristEncoder, TextColumnFinder); the scores
   and the phrase's cosines are recorded with every find for the offline check (analysis/v21/text_finder_robot_check.py).
 The weights come from Meta's DINOv3 release (the public Hugging Face copy PIA-SPACE-LAB/
 dinov3_vitl16_dinotxt_vision_head_and_text_encoder, SHA-256 equal to Meta's file names; the backbone file equals the
@@ -199,7 +199,7 @@ def text_reference(served, scores, top=TOP):
 
 class TextScorer:
     """The phrase's and the contrast names' embeddings (made once; the names' cached) and the vision head on the device;
-    reference(prefix, served) per picture."""
+    reference(prefix, served) per image."""
 
     def __init__(self, phrase, *, weights=DEFAULT_WEIGHTS, bpe=DEFAULT_BPE, repo=DEFAULT_REPO, device='cpu',
                  top=TOP, parts=None, contrast=ADE20K, cache=DEFAULT_ROOT):
@@ -258,12 +258,12 @@ class TextScorer:
 class TextWristEncoder(LearnedObjectRelativeEncoder):
     """The learned wrist encoder (fcpg/v21_object_finder.py) with the task phrase's reference from each exposure in
     place of the fish reference in its model file; projection, conventions and place cue are the learned encoder's.
-    reference_of (11/03): () -> (prefix, tokens) of the picture the reference is made from, the column picture of the
+    reference_of (11/03): () -> (prefix, tokens) of the image the reference is made from, the column image of the
     same exposure: it shows the whole table, so the phrase's best match there is the object named, and the wrist finder
-    looks for that object. Made from the wrist picture itself, the reference was the best match of whatever the wrist
-    saw, and a fish was found in nearly every picture without one (the table, a monitor, a red bottle cap; with the
+    looks for that object. Made from the wrist image itself, the reference was the best match of whatever the wrist
+    saw, and a fish was found in nearly every image without one (the table, a monitor, a red bottle cap; with the
     column's reference almost none, and the fish where it was: robot-20261103/cross-view-reference-rollc-20261103.txt).
-    Without reference_of, or while the column picture has no tokens, the wrist picture's own."""
+    Without reference_of, or while the column image has no tokens, the wrist image's own."""
 
     def __init__(self, *args, scorer, prefix_of, reference_of=None, **kwargs):
         self.scorer, self.prefix_of, self.reference_of = scorer, prefix_of, reference_of
@@ -298,7 +298,7 @@ class TextWristEncoder(LearnedObjectRelativeEncoder):
 
 
 class TextColumnFinder(LearnedColumnFinder):
-    """The learned column finder with the task phrase's reference from each column picture (above)."""
+    """The learned column finder with the task phrase's reference from each column image (above)."""
 
     def __init__(self, model_path, *, scorer, prefix_of, device='cpu', loaded=None):
         super().__init__(model_path, device=device, loaded=loaded)
@@ -312,7 +312,7 @@ class TextColumnFinder(LearnedColumnFinder):
             reference, text = self.scorer.reference(np.asarray(self.prefix_of(), np.float32), served)
             self.reference = torch.as_tensor(reference, device=self.device)[None]
         self.last_text = text
-        if self.reference is None:             # no column picture yet: nothing to outline
+        if self.reference is None:             # no column image yet: nothing to outline
             return super().record(np.zeros_like(served), image_time_s)
         out = super().record(served, image_time_s)
         return dict(out, text=text) if text is not None else out

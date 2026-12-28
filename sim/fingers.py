@@ -1,15 +1,16 @@
-"""Our robot's fingers in place of the official SO-101 jaws: light grey triangular fingers, a straight inner face and a curved outer wall (the robot's have ribs
-between them; only the outline is modelled), extruded 2-3 cm across the closing plane.
+"""The fingers of our robot in place of the official SO-101 jaws: light grey triangular fingers, a straight inner face
+and a curved outer wall (those of the robot have ribs in between; only the outline is modelled), extruded 2-3 cm
+across the closing plane.
 
-One outline serves both fingers (u along the finger towards the apex at u = 0, v outward from the inner face):
-outer wall v = W (1 - (1 - s)^k), s = -u / L from 0 at the apex to 1 at the base. The apex lies at the released code's
-fingertip point of each jaw (fcpg/so101_kinematics.py fixed_tip_local, moving_tip_local), so the robot's wrist
-calibration, which maps those points to the robot's fingertips in its pictures, points at the simulated apexes; the
-inner face runs through the apex parallel to the printed jaw's. L, W, k, T and the wrist camera were fitted together
-to the robot's wrist pictures.
+One outline serves both fingers (u along the finger towards the apex at u = 0, v outward from the inner face): outer
+wall v = W (1 - (1 - s)^k), s = -u / L from 0 at the apex to 1 at the base. The apex lies at the fingertip point of each
+jaw in the released code (fcpg/so101_kinematics.py fixed_tip_local, moving_tip_local), so that the wrist calibration of
+the robot, which maps those points to the fingertips in its images, points at the simulated apexes; the inner face runs
+through the apex parallel to that of the printed jaw. L, W, k, T and the wrist camera were fitted jointly to the wrist
+images of the robot.
 
-The official jaw meshes are cut at the fingers' base plane (the part beyond it is the official finger; what stays is
-the white mount, as on our robot), written once into sim/assets/fingers/ (deterministic).
+The official jaw meshes are cut at the base plane of the fingers (the part beyond it is the official finger; what
+remains is the white mount, as on our robot), written once into sim/assets/fingers/ (deterministic).
 """
 from __future__ import annotations
 
@@ -20,11 +21,11 @@ import numpy as np
 
 OUT_DIR = Path(__file__).resolve().parent / "assets/fingers"
 
-# fitted to the wrist pictures of a robot session: length along the finger, width at the base, outer wall exponent, height
+# fitted to the wrist images of a robot session: length along the finger, width at the base, outer wall exponent, height
 FINGER = dict(L=0.0850, W=0.0287, k=1.143, T=0.0202)
 FINGER_RGBA = (0.50, 0.60, 0.65, 1.0)            # the robot's light grey prints as its cameras show them (blue-grey:
                                                  # lit 128 157 165, in shade 51 77 92)
-MOUNT_RGBA = (0.93, 0.93, 0.91, 1.0)             # what stays of the official jaw parts: white, as the robot's mounts
+MOUNT_RGBA = (0.93, 0.93, 0.91, 1.0)         # what remains of the official jaw parts: white, as the mounts of the robot
 
 # the released code's fingertip points (SO101MuJoCoKinematics, official meshes): fixed in the gripper body frame,
 # moving in the moving jaw's body frame

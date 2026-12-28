@@ -1,10 +1,11 @@
-"""The frozen picture coder: DINOv3 ViT-L/16.
+"""The frozen image encoder: DINOv3 ViT-L/16.
 
-A picture of 640 x 480 is made half as large (cv2.INTER_AREA) and becomes 20 x 15 = 300 patches of 1024 numbers (last
-layer, after its norm, without the class and register tokens). They are kept as 8-bit numbers with one 16-bit scale
-for every 32 of them; the networks always read the numbers that come back out of that. Weights:
-facebook/dinov3-vitl16-pretrain-lvd1689m (DINOv3 License), not part of this repository; DINOV3 says in which folder
-they are."""
+An image of 640 x 480 pixels is downsampled by a factor of two (cv2.INTER_AREA), which gives 20 x 15 = 300 patches with
+1024-dimensional features (last layer after its normalization, without class and register tokens). The features are
+stored as 8-bit integers with one 16-bit scale per 32 channels; the networks always receive the dequantized values.
+Weights: facebook/dinov3-vitl16-pretrain-lvd1689m (DINOv3 License), not part of this repository; the environment
+variable DINOV3 gives their folder.
+"""
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ INPUT_W, INPUT_H, PATCH = 320, 240, 16
 GRID_W, GRID_H = INPUT_W // PATCH, INPUT_H // PATCH
 PATCHES, FEATURE_DIM, GROUP = GRID_W * GRID_H, 1024, 32
 SCALES = FEATURE_DIM // GROUP
-STRIDE = 5                                 # the networks look every half second: every fifth reading
+STRIDE = 5                                 # one observation every 0.5 s: every fifth reading
 NAME = "dinov3_vitl16_320x240_int8_render_s5"  # files of an episode: NAME.npy and NAME.scale.npy
 
 
@@ -26,7 +27,7 @@ def resize(rgb):
 
 
 def patch_xy():
-    """where every patch lies in the picture, x and y in [-1, 1], [300, 2]"""
+    """centre of every patch in the image, x and y in [-1, 1], [300, 2]"""
     y, x = torch.meshgrid(torch.linspace(-1, 1, GRID_H), torch.linspace(-1, 1, GRID_W), indexing="ij")
     return torch.stack((x.flatten(), y.flatten()), -1)
 
@@ -40,7 +41,7 @@ def pack(features):
 
 
 def unpack(values, scales, dtype=torch.float16, chunk=1 << 14):
-    """pack backwards, piece by piece to save memory"""
+    """inverse of pack, in chunks to save memory"""
     out = torch.empty(values.shape, dtype=dtype, device=values.device)
     v, s, o = values.reshape(-1, SCALES, GROUP), scales.reshape(-1, SCALES), out.view(-1, SCALES, GROUP)
     for i in range(0, len(v), chunk):

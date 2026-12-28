@@ -1,19 +1,19 @@
-"""What the system is shown of a new thing and a new container: two demonstrations by the scripted arm
-(sim/teacher.py), and the reference file measured from them (the one of the fish and the box is
+"""Specification of an unseen object and container by two demonstrations: two episodes of the scripted expert
+(sim/teacher.py) and the reference file measured from them (the one of the fish and the box is
 models/object-finder-references.npz).
 
-From the pictures, the joint readings and the outlines of the two things in the pictures, a reference file keeps
+From the images, the joint readings and the masks of object and container, a reference file stores
 
-  what they look like  the mean DINOv3 feature under the outline: the thing in the wrist picture while the jaws hold it
-                       and in the column picture before that, the container in both; and the object finder's score from
-                       which each counts as seen
-  how big they are     the thing's length and width, and how high over the table its middle lies, from all the looks of
-                       both cameras before the jaws took it; the container's length, width and wall height
-  how it was held      the jaws' reading, gap, height and pitch once they stopped on the thing, from how high they had
-                       come down on it, how far the command lay under the reading during the hold, how low the jaws
-                       were over the container and from how high they let go; where the held thing is in the wrist picture
+  appearance   the mean DINOv3 feature within the mask: the object in the wrist image while it is grasped and in the
+               external image before that, the container in both; and the score of the object localization network
+               above which each counts as detected
+  dimensions   length, width and centre height of the object above the table, from all views of both cameras before
+               the grasp; length, width and wall height of the container
+  grasp        gripper reading, opening, height and pitch when the fingers have stopped at the object, the height from
+               which the gripper descended, the difference between command and reading during the grasp, the lowest
+               height above the container and the release height; the position of the grasped object in the wrist image
 
-Nothing is trained. The outlines are the simulator's; where the things are and what they measure is not used.
+No network is trained. The masks are rendered by the simulator; ground-truth positions and dimensions are not used.
 """
 from __future__ import annotations
 
@@ -32,16 +32,17 @@ from .env import SimEnv
 from .teacher import PHASES
 from .wrist_camera import WristCamera
 
-FRAMES = 60                                     # pictures of a demonstration, shared evenly between its four parts
+FRAMES = 60                                     # images of a demonstration, distributed evenly over its four phases
 PARTS = (("idle", "reach", "descend", "retry"), ("close", "lift"), ("carry", "lower"),
          ("release", "retreat", "home", "hold"))
 ROLES = (("fish_reference", "wrist", "fish"), ("column_reference", "column", "fish"),
          ("wrist_box_reference", "wrist", "box"), ("column_box_reference", "column", "box"))
-STOPPED = 0.5                                   # the jaws count as stopped when the next frame's reading is no further away
+STOPPED = 0.5                                   # the gripper counts as stopped if the reading changes by less per frame
 
 
 class NoDemonstration(RuntimeError):
-    """The scripted arm did not manage two clean demonstrations with these things, or none that can be measured."""
+    """The scripted expert did not produce two successful demonstrations with these objects, or none that can be
+    measured."""
 
 
 def _frames(phases):
@@ -66,8 +67,8 @@ def _as_camera(rgb):
 
 
 def demonstrate(scene, seed):
-    """One episode of the scripted arm -> its pictures, readings and outlines; None unless it took hold at once and
-    put the thing into the container."""
+    """One episode of the scripted expert -> its images, readings and masks; None unless the first grasp succeeded and
+    the object was placed in the container."""
     from fcpg.letterbox_geometry import letterbox_rgb_image
     from fcpg.v21_encoder import GRID
     from fcpg.v21_object_finder import letterbox_coverage, targets
@@ -103,18 +104,18 @@ def demonstrate(scene, seed):
                 cells={k: np.stack(c) for k, c in cells.items()}, patches={k: np.stack(c) for k, c in patches.items()})
 
 
-# --- how big, how held -------------------------------------------------------------------------------------------
+# --- dimensions and grasp ----------------------------------------------------------------------------------------
 
 def _shape(demos, camera, external, wrist, jaws, stops, opened):
-    """(height of the thing's middle over the table, its length, its width) in mm, from every look of both cameras before
-    the jaws took it. The middle: where the rays through the middles of its outlines meet, one height for all
-    demonstrations (without a whole look of the wrist camera, where the jaws closed on it says where it was, though they
-    push it while they close). Length and width: what the system itself will measure from such outlines at that height
-    (fish_on_table, wrist_fish_on_table), the median of the looks."""
+    """(height of the object centre above the table, length, width) in mm, from all views of both cameras before the
+    grasp. The centre: the intersection of the rays through the mask centroids, with one height for all
+    demonstrations (without a complete view of the wrist camera, the closing position of the gripper indicates where
+    the object was, although the fingers displace it while closing). Length and width: what the system itself will
+    measure from such masks at that height (fish_on_table, wrist_fish_on_table), the median over the views."""
     from fcpg.v21_alignment_cem import fish_on_table, wrist_fish_on_table
     from fcpg.v21_object_finder import coverage_centre, cut_off, geometry
     table = float(camera.table_z)
-    n = 2 * len(demos) + 1                       # x and y of the middle in each demonstration, and the height
+    n = 2 * len(demos) + 1                       # x and y of the centre in each demonstration, and the height
     left, right, looks = np.zeros((n, n)), np.zeros(n), []
 
     def meet(k, low, high):
@@ -164,10 +165,10 @@ def _shape(demos, camera, external, wrist, jaws, stops, opened):
 
 
 def _closing(demo, clearance, opened):
-    """First and last frame of the close: from the open jaws until they stop on the thing."""
+    """First and last frame of the closing motion: from the open gripper until the fingers stop at the object."""
     grip = demo["states"][:, 5]
     stop = first = int(np.argmax(demo["held"]))
-    was_open = np.flatnonzero(grip[:first] >= opened)            # at HOME the jaws are not open enough for a very wide thing
+    was_open = np.flatnonzero(grip[:first] >= opened)    # at HOME the gripper is not open enough for a very wide object
     if len(was_open):
         first = int(was_open[-1]) + 1
     lowest = clearance[first:first + 10].min()
@@ -184,8 +185,8 @@ def _closing(demo, clearance, opened):
 
 
 def _came_down_from(height, jaws, stop):
-    """The top (mm) of the last descent before the close that stopped at frame `stop`, from the last frame with the jaws
-    still at their widest: while they close they may pause, and lift the arm."""
+    """The upper end (mm) of the last descent before the closing motion that ended at frame `stop`, from the last frame
+    with the gripper at its maximum opening: during the closing motion the expert may pause and raise the arm."""
     top = -np.inf
     for h in height[np.flatnonzero(jaws[:stop + 1] >= jaws[:stop + 1].max() - 1.0)[-1]::-1]:
         if h < top - 10.0:
@@ -195,7 +196,7 @@ def _came_down_from(height, jaws, stop):
 
 
 def _lowest_over(solid, demo, jaws, clearance, stop, opened):
-    """How low the jaws came over the container before they let go (mm)."""
+    """The lowest height of the gripper above the container before the release (mm)."""
     from fcpg.v21_alignment_cem import footprint_margin_mm
     if solid is None:
         raise ValueError("the container is not in the column picture")
@@ -208,8 +209,9 @@ def _lowest_over(solid, demo, jaws, clearance, stop, opened):
 
 
 def _container(demos, external, jaws, clearances, stops, under_mm, opened):
-    """Length, width and wall height (mm), and the lowest pass over it. The held thing hangs under_mm under the jaws and
-    cleared the wall: that gives the height; with it the outline in the column picture gives length and width."""
+    """Length, width and wall height (mm), and the lowest pass above it. The grasped object extends under_mm below the
+    fingertips and cleared the wall: this gives the height; with it, the mask in the external image gives length and
+    width."""
     from fcpg.v21_alignment_cem import fit_box_solid
     whole = []
     for demo, seen, wide in zip(demos, external, opened):
@@ -242,20 +244,21 @@ def _container(demos, external, jaws, clearances, stops, under_mm, opened):
         solids = [fit(*look, height_m=height / 1000.0) for w in whole for look in w]
         length, width = (float(np.median([pick(s.length, s.width) for s in solids])) * 1000.0 for pick in (max, min))
         again = lowest(length_m=length / 1000.0, width_m=width / 1000.0, height_m=height / 1000.0)
-        if abs(again - low) <= 0.005:           # the pass over the container as now measured is the one it came from
+        if abs(again - low) <= 0.005:       # converged: the pass above the container as now measured is the one assumed
             return length, width, height, low
         low = again
     raise ValueError("the container's size does not settle")
 
 
 def measure(demos, camera, external, gate, wrist):
-    """The sizes and the hold for the planner (task_geometry of fcpg/v21_alignment_cem.py). camera: the arm and the table;
-    external: for each demonstration and each of its external pictures, the planner's picture functions."""
+    """The dimensions and grasp parameters for the planner (task_geometry of fcpg/v21_alignment_cem.py). camera: the arm
+    and the table; external: for each demonstration and each of its external images, the image functions of the
+    planner."""
     from fcpg.v21_alignment_cem import open_from
     holds = [(np.median(d["states"][d["held"], 5]), np.median(camera.jaw_gap_mm(d["states"][d["held"]])),
               np.median((d["states"] - d["commands"])[d["held"], 5])) for d in demos]
     reading, gap, squeeze = (float(np.mean(v)) for v in zip(*holds))
-    opened = [open_from(r) for r, *_ in holds]              # each may hold another part of it, thick or thin
+    opened = [open_from(r) for r, *_ in holds]              # each may grasp a different part of it, thick or thin
     clearances = [np.array([float(gate.clearance_mm(q)) for q in d["states"]]) for d in demos]
     anchors = [np.asarray(gate.kinematics.forward_anchors(d["states"]), np.float64) for d in demos]
     heights = [1000.0 * a[:, 0, 2] - float(gate.table_z_mm) for a in anchors]       # of the point between the fingertips
@@ -266,15 +269,15 @@ def measure(demos, camera, external, gate, wrist):
     band = np.concatenate([h[i] for h, i in zip(heights, shut)])
     mean = lambda values: float(np.mean(values))  # noqa: E731
     taken_at = mean([c[s] for c, s in zip(clearances, stops)])
-    try:                                        # half its thickness
+    try:                                        # half of its thickness
         length, width, wall, low = _container(demos, external, jaws, clearances, stops, 0.5 * gap, opened)
-    except ValueError:                          # wide and flat: as far as the jaws were above the table when they took it
+    except ValueError:                          # wide and flat: the height of the gripper above the table at the grasp
         length, width, wall, low = _container(demos, external, jaws, clearances, stops, taken_at, opened)
     middle, longest, narrowest = _shape(demos, camera, external, wrist, jaws, stops, opened)
     down_from, let_go_from = [], []
     for d, stop in zip(demos, stops):
         at_hold = d["states"].copy()
-        at_hold[:, 5] = reading                 # as the planner measures the height: the jaws as wide as when they hold it
+        at_hold[:, 5] = reading              # as the planner measures the height: with the gripper opening of the grasp
         height = 1000.0 * (camera.jaw(at_hold)[:, 2] - float(camera.table_z))
         down_from.append(_came_down_from(height, d["states"][:, 5], stop))
         let_go_from.append(height[np.flatnonzero(d["held"])[-1]])
@@ -294,11 +297,11 @@ def measure(demos, camera, external, gate, wrist):
     return out
 
 
-# --- what they look like -----------------------------------------------------------------------------------------
+# --- appearance --------------------------------------------------------------------------------------------------
 
 def hold(demos):
-    """Where the held thing is in the wrist picture, as fcpg/v21_sam3_finder.demo_hold_reference reads it: per demonstration
-    its mean centre, in the camera's own picture (168 x 224; the letterbox has a bar of 28 above it)."""
+    """The position of the grasped object in the wrist image, as read by fcpg/v21_sam3_finder.demo_hold_reference: per
+    demonstration its mean centre, in the original camera image (168 x 224; the letterbox adds a bar of 28 above it)."""
     from fcpg.v21_object_finder import geometry
     report = {}
     for k, demo in enumerate(demos):
@@ -312,8 +315,8 @@ def hold(demos):
 
 
 def appearance(demos, encode, finder):
-    """-> (the four mean features, the four scores from which each counts as seen, how those came about). encode:
-    pictures -> DINOv3 patch features; finder: the object finder's model."""
+    """-> (the four mean features, the four detection thresholds, how these were obtained). encode: images -> DINOv3
+    patch features; finder: the object localization network."""
     import torch
     from fcpg.v21_object_finder import demonstrated_presence_threshold, reference
     features = {v: np.concatenate([encode(d["pictures"][v]) for d in demos]) for v in ("wrist", "column")}
@@ -339,8 +342,9 @@ def appearance(demos, encode, finder):
 
 
 def learn(system, scenes, path):
-    """Two demonstrations, the first of `scenes` ((scene, seed) pairs) that succeed at once and can be measured together
-    -> the reference file `path`, for System.use_references. NoDemonstration: there were no two."""
+    """Two demonstrations, the first of `scenes` ((scene, seed) pairs) that succeed at the first attempt and can be
+    measured together -> the reference file `path`, for System.use_references. NoDemonstration: there were fewer than
+    two."""
     from fcpg import v21_object_finder as finders
     finder, demos, tried, why = None, [], [], ""
     for scene, seed in scenes:
@@ -348,7 +352,7 @@ def learn(system, scenes, path):
         tried.append(dict(seed=int(seed), used=False))
         if demo is None:
             continue
-        for k, before in demos:                 # in one of them the thing may stand before the container
+        for k, before in demos:                 # in one of them the object may occlude the container
             try:
                 finder = finder or finders.load(system.R.model_files.FINDER, system.owner.device)[0].eval()
                 looks = appearance([before, demo], system.owner.model_tokens.encode, finder)
@@ -378,4 +382,4 @@ def write(system, demos, tried, looks, path):
              **{finders.PRESENCE_THRESHOLD_KEYS[role]: np.float32(v) for role, v in seen_from.items()},
              **{k: np.float32(geometry[k]) for k in finders.TASK_GEOMETRY_V5_KEYS})
     os.replace(part, path)
-    finders.load_references(path, require_v6=True)           # as the system will read it
+    finders.load_references(path, require_v6=True)           # as it is read by the system

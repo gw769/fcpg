@@ -572,12 +572,12 @@ class FrozenViTGrounder:
     ) -> torch.Tensor:
         """Re-describe the object from a view that can see it now.
 
-        The registration crop is one small picture of the object from one
+        The registration crop is one small image of the object from one
         camera at one distance. The view that currently holds it sees it at the
         size and pose it actually has, so once a view is confident it becomes
         the better description, and the handoff to the other view rides on it.
 
-        The picture changes; the way it is described does not. Cutting the
+        The image changes; the way it is described does not. Cutting the
         object out and handing it to :meth:`prototype_from_crop` is what makes
         the two prototypes comparable, and it is not a detail: pooling the
         frame's own patches instead gathers about five of them at the far

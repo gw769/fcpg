@@ -1,18 +1,18 @@
-"""A virtual clock, so that a trial's timing is the same on every computer, however fast it is.
+"""A virtual clock, which makes the timing of a trial identical on every computer.
 
-The robot code reads the time in many places: the age of a plan, the 10 Hz commands, the moment of every picture. In the
-simulation it reads this clock instead, which moves only by the waits the code asks for and by a fixed cost for every
-operation (SECONDS). The costs are those of the operations on an A100 GPU that ran three trials at a time.
+The robot code reads the time in many places: the age of a plan, the 10 Hz command stream, the capture time of every
+image. In the simulation it reads this clock instead, which advances only by the waits that the code requests and by a
+fixed cost of every operation (SECONDS). The costs were measured on an A100 GPU running three trials in parallel.
 """
 from __future__ import annotations
 
 import time
 from contextlib import contextmanager, nullcontext
 
-SECONDS = dict(read=.002, write=.0005, camera=.007,             # the servo bus and one picture
-               encode=.052, targets=.026,                       # the picture features and the object finders
-               plan=.170, rebase=.033, feedback=.007,           # a plan, moved to the newest pose, and its comparison
-               dispatch_builder=.009, dispatch_reader=.0035,    # what the runtime recomputes just before it sends
+SECONDS = dict(read=.002, write=.0005, camera=.007,             # the servo bus and one image
+               encode=.052, targets=.026,                       # the image features and the object localization
+               plan=.170, rebase=.033, feedback=.007,        # a plan, its update to the newest pose, and its comparison
+               dispatch_builder=.009, dispatch_reader=.0035,  # what the runtime recomputes before the commands are sent
                dispatch_predict=.0032, dispatch_gate=.0175)
 START = 1000.
 
@@ -49,7 +49,7 @@ class Clock:
 
 
 class _Time:
-    """The time module as the robot code sees it."""
+    """The time module as seen by the robot code."""
 
     def __init__(self, clock):
         self.monotonic, self.sleep = clock, clock.sleep
@@ -59,8 +59,8 @@ class _Time:
 
 
 def run_on(owner, module, clock):
-    """Let the owner (scripts/canary_so101_v21_research.TrialOwner, whose module is `module`) and its runtime live by the
-    clock, and give each of their operations its cost."""
+    """Runs the owner (scripts/canary_so101_v21_research.TrialOwner, whose module is `module`) and its runtime on the
+    clock, and assigns each of their operations its cost."""
     runtime, core = owner.runtime, owner.runtime.core
     module.time = _Time(clock)
     capture = module.capture_actual_views

@@ -7,7 +7,7 @@ file describes the official jaws, so a solid check built from it alone reasons a
 One outline serves both fingers (u along the finger towards the apex at u = 0, v outward from the inner face):
 outer wall v = W (1 - (1 - s)^k), s = -u / L from 0 at the apex to 1 at the base. The apex lies at the fingertip
 point of each jaw (so101_kinematics fixed_tip_local / moving_tip_local), the inner face runs through the apex
-parallel to the official jaw's. L, W, k, T were fitted to the robot's wrist pictures; the simulator builds its
+parallel to the official jaw's. L, W, k, T were fitted to the robot's wrist images; the simulator builds its
 fingers from the same numbers (sim/fingers.py).
 """
 from __future__ import annotations

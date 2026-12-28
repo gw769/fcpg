@@ -83,12 +83,12 @@ def _geom(parent, g, name, kind, prefix):
     if any(abs(x) > 0 for x in g.get("euler", (0, 0, 0))):
         el.set("euler", _fmt(g["euler"]))
     el.set("rgba", _fmt(g["rgba"]))
-    if g.get("visual_only"):                     # seen, never touches, no mass
+    if g.get("visual_only"):                     # visual only: no collision, no mass
         el.set("contype", "0")
         el.set("conaffinity", "0")
         el.set("density", "0")
         return el
-    if g.get("collision_only"):                  # touches, carries the mass, never drawn
+    if g.get("collision_only"):                  # collision geometry with the mass, not rendered
         el.set("group", "3")
     contype, conaffinity = so101.COLLISION[kind]
     el.set("contype", str(contype))
@@ -109,7 +109,7 @@ def build_xml(scene: dict) -> str:
     ET.SubElement(visual, "headlight", ambient=_fmt([light["ambient"]] * 3), diffuse=_fmt([light["head"]] * 3),
                   specular="0.1 0.1 0.1")
     ET.SubElement(visual, "global", offwidth="640", offheight="480")
-    # no multisampling: a graphics card and the software renderer then draw the same picture
+    # no multisampling: GPU and software renderer then produce the same image
     ET.SubElement(visual, "quality", shadowsize="4096", offsamples="0")
     # near clipping 4 mm (znear is a fraction of the extent, fixed to 1 m below): the jaws are 3-10 cm from the
     # wrist camera and must not be cut away; the default near plane of a scene this size lies centimetres out
@@ -199,6 +199,7 @@ def build_xml(scene: dict) -> str:
 
 
 def default_light():
-    """Our room: bright, diffuse ceiling light (the robot's pictures are bright with soft shadows)."""
+    """The illumination of our room: bright, diffuse ceiling light (the images of the robot are bright with soft
+    shadows)."""
     return dict(ambient=0.40, head=0.35, main=dict(pos=[0.3, -0.2, 1.6], dir=[-0.05, 0.1, -1.0],
                                                    diffuse=[0.55, 0.55, 0.53], castshadow=True), extra=[])

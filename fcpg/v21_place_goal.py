@@ -1,13 +1,13 @@
 """Where the object goes, as a goal for the arm (training overhaul doc section 17.7, the B route).
 
-The goal is a point in the robot's base frame: the jaw midpoint at the moment the object is let go. The Actor reads
+The goal is a point in the robot's base frame: the jaw midpoint at the moment the object is released. The Actor reads
 it relative to where its own jaws are now, in the arm's polar frame about the pan axis (8 numbers, the token size of
 the other cues):
 
     [available, d_azimuth, d_reach, 0, 0, 0, 0, 0]
     d_azimuth  turn about the pan axis from the jaws to the goal, radians, in (-pi, pi]
     d_reach    horizontal distance from the pan axis, goal minus jaws, per 0.1 m
-The height is left out on purpose: how high to let go is the task's (the demonstrations teach it), and live the box's
+The height is left out on purpose: the release height is the task's (the demonstrations teach it), and live the box's
 height is the least certain part of where it is seen.
 
 Training labels are hindsight (scripts/build_v21_place_goal_tables.py): in a recording that picks something up,
@@ -117,10 +117,10 @@ def mirror_goal(goal):
     return np.asarray(goal, np.float32) * np.asarray(GOAL_SIGN, np.float32)
 
 
-BOX_WALL_M = .07     # the box wall (10/16 column picture); the drop zone as the column camera sees it sits at half of it
+BOX_WALL_M = .07     # the box wall (10/16 column image); the drop zone as the column camera sees it sits at half of it
 OPEN_GRIP = 15.      # jaws count as shut below this read-back (fcpg/v21_alignment_cem.OPEN_GRIP)
 MIN_SAMPLES = 3      # column detections in the drop goal's median before the box is taken
-FISH_SAMPLES = 6     # column pictures of the fish in the grasp target's median, then it is kept for the trial
+FISH_SAMPLES = 6     # column images of the fish in the grasp target's median, then it is kept for the trial
 FISH_SOURCE = None   # the column fish record's source, set by the service from its object finder (10/31: the operator
                      # colour body this was is gone from the code; without a finder no record is taken)
 AVAILABILITY = ('until_release', 'while_held', 'target')   # the goal tables' labels: section 17.7 (v2), 17.12 (v3), 17.14 (v4)
@@ -131,8 +131,8 @@ class HoldTracker:
     the threshold the alignment CEM and the done check use (OPEN_GRIP): the hold starts the first time the read-back
     falls below it after having been at or above it in this trial (the jaws opened for the grasp, then shut on the
     object) and ends for the rest of the trial when it is at or above it again (the release); a later shut (the jaws
-    closing for the way home) starts nothing. Our demonstrations hold the fish at 9.6-12.2 and open to 21-32 to let go;
-    on the robot H1b holds at 7-14 but lets go opening only to 15-19 (10/16 control sessions), so a higher release
+    closing for the way home) starts nothing. Our demonstrations hold the fish at 9.6-12.2 and release it at 21-32;
+    on the robot H1b holds at 7-14 but releases at only 15-19 (10/16 control sessions), so a higher release
     threshold misses its releases. A rest pose just above OPEN_GRIP that dips below it would count as a grasp: the
     robot rests at about 30, demonstration 0 at 16.0-16.2 without dipping."""
 
@@ -189,7 +189,7 @@ class LivePlaceGoal:
 
     The box pixel is the service's drop goal (the median of the column DINO drop-zone detections since HOME); it is cast
     onto the plane at half the box wall with the robot-calibrated column camera (fcpg/v21_alignment_cem.ColumnCamera)
-    and dropped to the table, as the 10/16 carry did (its three trials into the box: 2-4 cm from where the jaws let go,
+    and dropped to the table, as the 10/16 carry did (its three trials into the box: 2-4 cm from the release position,
     live_goal_accuracy_check.py), once the median has MIN_SAMPLES detections. It is frozen when the jaws first shut
     after having been open in this trial, the grasp (from then on the arm hides the box from the column camera), and
     forgotten at HOME. The jaws come from the same camera's robot-calibrated
@@ -198,7 +198,7 @@ class LivePlaceGoal:
     while the jaws hold the object (HoldTracker, as the labels of our demonstrations), and the box is frozen when the
     hold starts.
     With grasp_target as well (section 17.14, availability 'target') the token points at the fish until the hold starts,
-    GRASP set: the median of the trial's first FISH_SAMPLES column pictures of the fish (the service's column pick-up
+    GRASP set: the median of the trial's first FISH_SAMPLES column images of the fish (the service's column pick-up
     record from its object finder, observe_fish), cast onto the plane at half the fish height with the same camera (ColumnCamera
     .fish_point) and kept for the trial; zeros until then. On the 10/16 control trials that point lay 2-7 cm (median 3)
     from the jaws where they shut on the fish, about 3 cm farther from the pan axis
@@ -249,7 +249,7 @@ class LivePlaceGoal:
 
     def observe_fish(self, record):
         """The service's column pick-up record of this exposure (targets['targets']['pickup']['column']); with
-        grasp_target, its centre joins the fish median until FISH_SAMPLES distinct current pictures are in, then the
+        grasp_target, its centre joins the fish median until FISH_SAMPLES distinct current images are in, then the
         fish is kept. Ignored otherwise, and once the hold has started."""
         if not self.grasp_target or self.fish_xy is not None or self.hold.held or not isinstance(record, dict):
             return

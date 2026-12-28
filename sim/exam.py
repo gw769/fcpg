@@ -1,46 +1,49 @@
-"""The exam: LIBERO-plus's seven kinds of perturbation (github.com/sylvestf/LIBERO-plus) on our fish task, and a group
-without any. An item is (category, index): a scene and the run
-settings, made from numpy's generator seeded by (EXAM_SEED, category, index), so any machine rebuilds the same item.
-Both systems take every item: control (the full system) and shadow (the Actor alone), with the same CEM seed.
+"""Items of the closed-loop evaluation: the seven perturbation categories of LIBERO-plus
+(github.com/sylvestf/LIBERO-plus) applied to our fish task, a category without perturbation, and our own categories.
+An item is (category, index): a scene and the run settings, drawn from numpy's generator seeded by (EXAM_SEED,
+category, index), so that any machine rebuilds the same item. Both systems are evaluated on every item: control (the
+full system) and shadow (the Actor alone), with the same CEM seed.
 
-Every item lays the box and the fish anew: the box anywhere the
-arm reaches over it (centre 17-33 cm from the base, turned up to 15 degrees), the fish anywhere it reaches down to
-(15-36 cm), its heading uniform over 360 degrees; the fish 3 cm or more clear of the box, both clear of the blue tube
-and the base, neither under the jaws at HOME (the box 5 cm clear of them, the arm at HOME touching nothing of it);
-both whole in the column picture and not hidden behind the arm at
-HOME (the system measures the box from that picture), both reached by the arm (inverse kinematics: the jaws down
-across the fish at its height, over the box's middle 6 cm above its rim). Then the category's perturbation:
+Every item has a new layout: the box at any position above which the arm can reach (centre 17-33 cm from the base,
+rotated by up to 15 degrees), the fish at any position to which the arm can reach down (15-36 cm), with a heading
+uniform over 360 degrees; the fish at least 3 cm from the box, both clear of the distractor (a blue tube) and of the
+base, neither below the gripper at HOME (the box 5 cm clear of it, the arm at HOME without contact to the box); both
+completely visible in the external image and not hidden behind the arm at HOME (the system measures the box in that
+image), both reachable (inverse kinematics: the gripper pointing down across the fish at its height, and above the
+centre of the box 6 cm above its rim). Then the perturbation of the category:
 
   plain       none.
-  camera      the column camera moved around the point it aims at on the table (azimuth 5-20 degrees either way,
-              elevation -8..+8), nearer or further (0.85-1.15), turned about its axis (-5..+5), field of view -6..+6
-              degrees; nothing tells the system. Only the column camera (LIBERO-plus moves only its agent-view
-              camera); the box and the fish stay whole in the picture.
+  camera      the external camera rotated about the point it is directed at on the table (azimuth 5-20 degrees to either
+              side, elevation -8..+8), at another distance (0.85-1.15), rotated about its axis (-5..+5), field of view
+              -6..+6 degrees; the system is not notified. Only the external camera (LIBERO-plus moves only its
+              agent-view camera); box and fish remain completely visible in the image.
   robot_init  the arm starts away from HOME: pan 5-20, lift 4-12, elbow 4-12, wrist flex 5-15, wrist roll 5-25 units,
-              each either way (the fingertips 3 cm or more over the table).
-  language    the instruction in other words (TASKS_PARAPHRASED; every word in the Actor package's vocabulary, as the
-              robot service refuses others; the object finder takes its phrase from the words).
-  light       brightness 0.35-1.8 times, the main light from elsewhere (any azimuth, elevation 25-80 degrees), a warm or
-              cool tint, shadows off in a third, a second light (a spot) in a third.
-  background  the table and the walls in the exam's own textures (assets/textures exam_*, never in any training
+              each in either direction (the fingertips at least 3 cm above the table).
+  language    a paraphrased instruction (TASKS_PARAPHRASED; every word is in the vocabulary of the Actor package, since
+              the robot service refuses others; the object localization network takes its phrase from the instruction).
+  light       brightness 0.35-1.8 times, main light from another direction (any azimuth, elevation 25-80 degrees), warm
+              or cool tint, no shadows in one third, a second light (a spot) in one third.
+  background  table and walls with textures of the evaluation set (assets/textures exam_*, never in any training
               scene), another floor colour.
-  noise       the column picture through one of LIBERO-plus's 50 corruptions (sim/noise.py: five kinds, ten levels).
-  layout      1-4 other objects on the table besides the tube (not red; sim/objects.random_object).
+  noise       the external image with one of the 50 corruptions of LIBERO-plus (sim/noise.py: five types, ten levels).
+  layout      1-4 distractors on the table in addition to the tube (not red; sim/objects.random_object).
 
-Six more groups are ours:
+Our own categories:
 
   color       the fish, the box and the tube each in one random colour: any hue and saturation, dark to bright. The
               instruction then names no colour.
-  random      background and color together, and the tube at any place and angle: with the box and the fish laid anew as
-              in every item, nothing stands or looks as in the demonstrations.
-  random_camera  random with the column camera moved as in camera.
-  new_things  random with another thing to pick up and another container in place of the fish and the box: each of a
-              random kind, size and colour (sim/objects.py), other ones in every item. The system first sees two
-              scripted demonstrations with them on the robot's table (sim/demonstrations.py), as it did with the
-              fish and the box, and nothing is trained. They keep their colours, as they are the things it was shown;
-              all else is random.
-  new_things_camera  new_things with the column camera moved as in camera.
-  new_things_color  new_things with the thing and the container each in another random colour than in the demonstrations.
+  random      background and color combined, and the tube at any position and orientation: together with the new layout
+              of every item, domain randomization of everything but the shapes and the illumination.
+  random_camera  random with the external camera displaced as in camera.
+  new_things  random with an unseen object and an unseen container in place of the fish and the box: type, dimensions
+              and colour of both drawn at random (sim/objects.py), different in every item. The system first receives
+              two scripted demonstrations with them on the robot's table (sim/demonstrations.py), as it did for the
+              fish and the box, and no network is trained. Object and container keep their colours, by which they
+              were specified; everything else is random.
+  new_things_camera  new_things with the external camera displaced as in camera.
+  new_things_color  new_things with object and container each in another random colour than in the demonstrations.
+  ..._anywhere  random and new_things with an arbitrary external viewpoint: left of, right of or in front of the arm.
+  ..._mirrored  random and new_things in the mirrored workspace: left and right exchanged.
 """
 from __future__ import annotations
 
@@ -59,15 +62,15 @@ EXAM_SEED = 20261107
 CATEGORIES = ("plain", "camera", "robot_init", "language", "light", "background", "noise", "layout", "color", "random",
               "random_camera", "new_things", "new_things_camera", "new_things_color", "random_mirrored",
               "new_things_mirrored", "random_anywhere", "new_things_anywhere")
-#             an item's seed holds its group's place in this list: add new groups at the end
+#             the seed of an item contains the index of its category in this list: append new categories at the end
 NEW_THINGS = ("new_things", "new_things_camera", "new_things_color", "new_things_mirrored", "new_things_anywhere")
-AS_SHOWN = tuple(c for c in NEW_THINGS if c != "new_things_color")   # the thing and the container as in the demonstrations
-# From where our robot's camera stands, a container on the arm's right is never whole in the picture: in every group above
-# it is on the left. MIRRORED: the same items with left and right exchanged, the camera too. ANYWHERE: the camera anywhere
-# left, right and in front of the arm, the container and the thing wherever it sees them.
+AS_SHOWN = tuple(c for c in NEW_THINGS if c != "new_things_color")   # object and container as in the demonstrations
+# From the camera pose of our robot, a container to the right of the arm is never completely in view: in all categories
+# above it is on the left. MIRRORED: the same items with left and right exchanged, including the camera. ANYWHERE: an
+# arbitrary viewpoint left of, right of or in front of the arm, container and object anywhere in its view.
 MIRRORED = dict(random_mirrored="random", new_things_mirrored="new_things")
 ANYWHERE = ("random_anywhere", "new_things_anywhere")
-THING_KINDS = tuple(k for k in objects.OBJECT_KINDS if k != "tube")    # it could not be told from the tube lying about
+THING_KINDS = tuple(k for k in objects.OBJECT_KINDS if k != "tube")  # the tube is a distractor in every scene
 THING_WORDS = dict(hexagon="block", cone="object", lshape="block", tshape="block", mug="cup", disk="puck")
 FISH_REGION = dict(x=(0.12, 0.36), y=(-0.24, 0.28), r=(0.15, 0.36))
 BOX_REGION = dict(x=(0.06, 0.33), y=(-0.30, 0.33), r=(0.17, 0.33), turn_deg=15.0)
@@ -88,14 +91,15 @@ TASKS_PARAPHRASED = (
     "Grasp the red fish toy and place it into the cardboard box",
 )
 FISH_HALF_LENGTH = 0.058
-FISH_TOP = 0.022                                  # the fish's back over the table
+FISH_TOP = 0.022                                  # height of the fish's back above the table
 BASE_HALF = (0.055, 0.045)                        # the base's mounting block (sim/scene.py)
 _HOME_TIP = None
 
 
 def new_things(index):
-    """The thing and the container of the new_things groups' item: 13 kinds and 6 kinds in turn, so that every pair of
-    kinds comes once in 78 items; sizes and colours at random, the container wide enough for the thing."""
+    """Object and container of an item of the new_things categories: 13 object types and 6 container types in turn, so
+    that every combination occurs once in 78 items; dimensions and colours at random, the container wide enough for
+    the object."""
     rng = np.random.default_rng([EXAM_SEED, 1000, int(index)])
     thing = objects.random_object(rng, kind=THING_KINDS[int(index) % len(THING_KINDS)])
     kind = objects.CONTAINER_KINDS[int(index) % len(objects.CONTAINER_KINDS)]
@@ -103,14 +107,15 @@ def new_things(index):
 
 
 def invisible(scene):
-    """The scene with the thing to pick up still in its place, but drawn for no camera: a control, no trial may succeed."""
+    """The scene with the target object in place but not rendered in any camera image: a control in which no trial may
+    succeed."""
     def unseen(spec):
         return dict(spec, geoms=[dict(g, rgba=[*g["rgba"][:3], 0.0]) for g in spec["geoms"]])
     return dict(scene, things=[dict(t, spec=unseen(t["spec"])) if t["role"] == "target" else t for t in scene["things"]])
 
 
 def _rectangle(thing):
-    """The rectangle a thing of sim/objects.py covers on the table, in its own frame: nine points of it."""
+    """The rectangle that an object of sim/objects.py covers on the table, in its own frame: nine points of it."""
     low, high = [], []
     for g in thing["geoms"]:
         if g["type"] == "mesh":
@@ -126,7 +131,8 @@ def _rectangle(thing):
 
 
 def _footprint(placement, thing=None):
-    """Points along the fish's axis on the table (its head at +x of its own frame); all over another thing."""
+    """Points along the axis of the fish on the table (its head at +x of its own frame); for another object, points of
+    its whole footprint."""
     c, s = math.cos(placement["yaw"]), math.sin(placement["yaw"])
     if thing is not None:
         return _rectangle(thing) @ np.array([[c, s], [-s, c]]) + (placement["x"], placement["y"])
@@ -167,7 +173,7 @@ def _clear_of(points, centre, radius):
 
 
 def _project(column, point, width=640, height=480):
-    """Base-frame point -> pixel of a scene column camera dict (pos, xyaxes, fovy); None behind it."""
+    """Point in the base frame -> pixel of an external camera given as a dict (pos, xyaxes, fovy); None behind it."""
     x, y = np.asarray(column["xyaxes"][:3], float), np.asarray(column["xyaxes"][3:], float)
     z = np.cross(x, y)
     c = np.asarray(point, float) - np.asarray(column["pos"], float)
@@ -187,7 +193,7 @@ def _in_picture(column, points, margin=15):
 
 
 def _home_tip():
-    """Where the jaws are at HOME (base frame, x y)."""
+    """Position of the gripper at HOME (base frame, x y)."""
     global _HOME_TIP
     if _HOME_TIP is None:
         from .env import SimEnv
@@ -206,8 +212,8 @@ def _sample(rng, region, turn):
 
 
 def _geometric_layout(rng, column, tube=tasks.TUBE_POS, thing=None, container=None):
-    """A box and a fish (or another container and thing) that pass the checks needing no simulation. tube: where the
-    tube lies; None: it comes later."""
+    """A box and a fish (or another container and object) that pass the checks needing no simulation. tube: position of
+    the tube; None: it is placed later."""
     top = FISH_TOP if thing is None else thing["height"]
     base_pts = [(sx * (BASE_HALF[0] + 0.03), sy * (BASE_HALF[1] + 0.03)) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
     tube_pts = np.empty((0, 2)) if tube is None else (
@@ -232,7 +238,7 @@ def _geometric_layout(rng, column, tube=tasks.TUBE_POS, thing=None, container=No
 
 
 def _checked(scene, box, fish, thing=None, container=None):
-    """The checks needing the simulation: the arm reaches both (inverse kinematics), and at HOME the column picture
+    """The checks needing the simulation: the arm reaches both (inverse kinematics), and at HOME the external image
     shows at least 90% of the box and 80% of the fish (the arm hides the rest). -> (ok, notes)."""
     import mujoco
     from .env import SimEnv
@@ -246,7 +252,7 @@ def _checked(scene, box, fish, thing=None, container=None):
         arm = {m.body(n).id for n in ("shoulder", "upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1")}
         touching = [m.geom_bodyid[c.geom1] if m.geom_bodyid[c.geom2] == box_id else m.geom_bodyid[c.geom2]
                     for c in d.contact[:d.ncon] if box_id in (m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2])]
-        if any(b in arm for b in touching):                    # the arm at HOME would stand in the box
+        if any(b in arm for b in touching):                    # the arm at HOME would touch the box
             return False, dict(home_touches_box=True)
         ik = IK(m, env.qadr, env.dadr, env.ranges, env.site)
         q0 = env.to_radians(tasks.HOME)[:5]
@@ -279,8 +285,8 @@ def _checked(scene, box, fish, thing=None, container=None):
 
 
 def moved_column(rng, base, must_see):
-    """The camera category's column camera: base (the calibrated one) moved around its aim point on the table, the
-    points must_see staying in the picture."""
+    """The external camera of the camera category: base (the calibrated one) rotated about the point it is directed at
+    on the table, with the points must_see remaining in the image."""
     pos = np.asarray(base["pos"], float)
     x, y = np.asarray(base["xyaxes"][:3], float), np.asarray(base["xyaxes"][3:], float)
     axis = -np.cross(x, y)                                     # looking direction
@@ -307,13 +313,14 @@ def moved_column(rng, base, must_see):
 
 
 def mirrored_column(column):
-    """The column camera on the other side of the arm: its picture is the mirror image."""
+    """The external camera on the other side of the arm: its image is the mirror image."""
     (ax, ay, az, bx, by, bz), (px, py, pz) = column["xyaxes"], column["pos"]
     return dict(column, pos=[px, -py, pz], xyaxes=[-ax, ay, -az, bx, -by, bz])
 
 
 def anywhere_column(rng, base):
-    """A column camera anywhere left, right and in front of the arm, looking at the table before it."""
+    """An external camera at an arbitrary viewpoint to the left of, to the right of or in front of the arm, directed at
+    the table in front of it."""
     pos = np.asarray(base["pos"], float)
     axis = -np.cross(base["xyaxes"][:3], base["xyaxes"][3:])
     far = (pos[2] - TABLE_Z) / -axis[2]                        # from our robot's camera to the table along its axis
@@ -333,7 +340,7 @@ def anywhere_column(rng, base):
 
 
 def mirrored(it, check):
-    """The item with left and right exchanged: thing, container, tube, lights and the column camera."""
+    """The item with left and right exchanged: object, container, tube, lights and the external camera."""
     scene, flip = it["scene"], lambda v: [v[0], -v[1], v[2]]
     light = scene["light"]
     lights = dict(light, main=dict(light["main"], pos=flip(light["main"]["pos"]), dir=flip(light["main"]["dir"])),
@@ -351,7 +358,8 @@ def mirrored(it, check):
 
 
 def start_pose(rng):
-    """The robot_init category's start: HOME moved per joint (units), the fingertips 3 cm or more over the table."""
+    """The initial configuration of the robot_init category: HOME displaced per joint (units), the fingertips at least 3
+    cm above the table."""
     from . import fingers
     from .env import SimEnv
     spans = ((5, 20), (4, 12), (4, 12), (5, 15), (5, 25))
@@ -376,7 +384,7 @@ def start_pose(rng):
 
 
 def lit(rng):
-    """The light category's lights."""
+    """The lights of the light category."""
     b = float(rng.uniform(0.35, 1.8))
     tint = np.array((1.0, 0.86, 0.70)) if rng.uniform() < 0.5 else np.array((0.78, 0.88, 1.0))
     tint = 1 + float(rng.uniform(0.3, 1.0)) * (tint - 1)
@@ -406,7 +414,8 @@ def backdrop(rng):
 
 
 def placed_tube(rng, fish, box, thing=None, container=None):
-    """The tube anywhere on the table, any heading, clear of the fish, the box, the base and the jaws at HOME."""
+    """The tube at any position and orientation on the table, clear of the fish, the box, the base and the gripper at
+    HOME."""
     for _ in range(5000):
         x, y = float(rng.uniform(0.10, 0.42)), float(rng.uniform(-0.30, 0.32))
         if (math.hypot(x, y) >= 0.15 and not _in_box(box, [(x, y)], 0.07, container).any()
@@ -417,7 +426,7 @@ def placed_tube(rng, fish, box, thing=None, container=None):
 
 
 def recoloured(rng, spec):
-    """The object in one random colour, its parts in the same steps of brightness as before. -> (spec, colour)"""
+    """The object in one random colour, its parts with the same brightness steps as before. -> (spec, colour)"""
     colour = np.array(colorsys.hsv_to_rgb(rng.uniform(), rng.uniform(), rng.uniform(0.2, 1.0)))
     brightest = max(max(g["rgba"][:3]) for g in spec["geoms"])
     geoms = [dict(g, rgba=[*(colour * max(g["rgba"][:3]) / brightest).tolist(), g["rgba"][3]]) for g in spec["geoms"]]
@@ -445,8 +454,8 @@ def distractors(rng, fish, box, n):
 
 
 def demonstration_scene(index, attempt):
-    """The attempt-th scene for the demonstrations of a new_things item: laid as a plain item, with its thing and
-    container in their own colours. The exam's scenes never come here."""
+    """The attempt-th scene for the demonstrations of a new_things item: the layout of a plain item, with its object and
+    container in their own colours. Scenes of the evaluation are never used here."""
     rng = np.random.default_rng([EXAM_SEED, 1001, int(index), int(attempt)])
     thing, container = new_things(index)
     column = column_from_calibration()
@@ -460,7 +469,7 @@ def demonstration_scene(index, attempt):
 
 def item(category, index, check=True):
     """-> dict(category, index, scene, run=dict(task, start, noise, seed), placement, box, perturbation, checks).
-    check=False skips the simulation's checks (reach, what the arm hides): for quick listings only."""
+    check=False skips the checks needing the simulation (reachability, visibility): for quick listings only."""
     if category not in CATEGORIES:
         raise ValueError(category)
     if category in MIRRORED:
@@ -473,7 +482,7 @@ def item(category, index, check=True):
         column, perturbation = (anywhere_column(rng, calibrated) if category in ANYWHERE else (calibrated, {}))
         try:
             box, fish = _geometric_layout(rng, column, None if everything else tasks.TUBE_POS, thing, container)
-        except RuntimeError:                                  # this camera sees no place for both
+        except RuntimeError:                                  # no position of both is in view of this camera
             if category in ANYWHERE:
                 continue
             raise

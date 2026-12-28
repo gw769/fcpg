@@ -1,7 +1,7 @@
-"""The exam's table: per category, the items both systems took, each system's successes (the fish in the box with
-the jaws open after the trial), the paired counts b (only the full system) and c (only the Actor) and
-z = (b - c) / sqrt(b + c), and the verdict (the full system better when it succeeds more and z >= 2, worse when
-z <= -2, else no difference).
+"""Summary of the closed-loop evaluation: per category, the items evaluated with both systems, the successes of each
+system (the object is in the container and the gripper is open after the trial), the discordant pairs b (only the
+full system succeeds) and c (only the Actor), z = (b - c) / sqrt(b + c), and the conclusion (the full system is
+better if it succeeds more often and z >= 2, worse if z <= -2, otherwise no difference).
 
   python scripts/sim_exam_summary.py OUT/results.jsonl [OUT2/results.jsonl ...] [--json OUT.json]
 """

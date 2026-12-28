@@ -761,7 +761,7 @@ def predicted_closure_cost(
 
     ``horizon_index`` selects which step of the rollout is scored. MPC executes
     only the first chunk and replans, so scoring the far end judges a trajectory
-    that will be discarded, and it judges it against a stale picture: the pickup
+    that will be discarded, and it judges it against a stale image: the pickup
     pixel is measured now, while the anchors have travelled a chunk of arm
     motion away from it. In the wrist view, which rides on the gripper, that is
     not even a valid projection. Live at the horizon end the arm's own advance

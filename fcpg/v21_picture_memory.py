@@ -1,17 +1,17 @@
-"""17.166 (11/01): the LeWM's memory of the last N pictures each
+"""17.166 (11/01): the LeWM's memory of the last N images each
 camera took (fcpg/v21_full_patch_lewm.py memory_pictures=N), built for a training or evaluation row from the same
-places the chain's three pictures come from: the frozen DINO cache rows (V21Sources._get_archive_dino /
+places the chain's three images come from: the frozen DINO cache rows (V21Sources._get_archive_dino /
 _feature_values, the camera layout's remap included) and the recorded clock's exposure packets (validity, capture
 time, joints at the exposure; the layout's LayoutClock). The chain's memory (fcpg/v21_memory.py VisualMemory.write)
-keeps per camera the last valid, new exposures; this does the same over the recording's earlier pictures:
+keeps per camera the last valid, new exposures; this does the same over the recording's earlier images:
 
-* the candidates, newest first, are the row's current picture (Archive: its endpoint row_endpoint_index[row, h];
+* the candidates, newest first, are the row's current image (Archive: its endpoint row_endpoint_index[row, h];
   demonstrations: its chain endpoint frame) and the ones `stride` half-seconds before it, ... (Archive endpoint ids
-  of one episode are consecutive, 0.5 s apart; demonstration pictures are every frame of 30 Hz recordings, so a
+  of one episode are consecutive, 0.5 s apart; demonstration images are every frame of 30 Hz recordings, so a
   half-second is 15 frames), never before the start of the recording (nor into another one);
 * per camera, a candidate counts when its view is valid and its capture time is earlier than the one counted before
   it (the same exposure twice, or one out of order, is skipped, as VisualMemory.write skips or refuses it);
-* `drop` [B, 2] pictures are left out from the newest end first (the camera did not see for that long: training's
+* `drop` [B, 2] images are left out from the newest end first (the camera did not see for that long: training's
   view loss; 0 for every evaluation), then the next N are kept, right-aligned oldest -> newest.
 
 With stride 1 and nothing dropped, a camera's newest three are the chain's own three whenever the chain had three
@@ -30,8 +30,8 @@ DEMO_HALF_SECOND = 15          # frames of the 30 Hz demonstrations in 0.5 s (th
 
 @dataclass(frozen=True)
 class PictureMemory:
-    """Per camera the last N pictures taken, right-aligned, oldest -> newest; slots before a camera's first picture
-    are empty (valid False, zero features). ids: the picture's identity (Archive endpoint id or demonstration frame),
+    """Per camera the last N images taken, right-aligned, oldest -> newest; slots before a camera's first image
+    are empty (valid False, zero features). ids: the image's identity (Archive endpoint id or demonstration frame),
     -1 where empty; strides: the half-seconds between the candidates of each row."""
     features: torch.Tensor      # [B, 2, N, PATCHES, DIM]
     q_at_image: torch.Tensor    # [B, 2, N, 6]
@@ -109,7 +109,7 @@ def archive_picture_memory(source, rows, h, pictures, *, strides=None, drop=None
                            extra=8):
     """The memory of Archive chain rows at context h (after h completed blocks): candidates from the row's current
     endpoint back; features_for(ids) -> (tokens, valid) defaults to the source's own cache reading (the training run
-    passes its window's pictures, the same values)."""
+    passes its window's images, the same values)."""
     rows = np.asarray(rows, np.int64)
     b = len(rows)
     strides = np.ones(b, np.int64) if strides is None else np.asarray(strides, np.int64)
@@ -128,7 +128,7 @@ def fish_picture_memory(source, rows, h, pictures, *, strides=None, drop=None, d
     """The memory of demonstration chain rows at context h: candidates from the chain's endpoint frame h back, 15
     frames per half-second, inside its own demonstration; every frame read is checked by validate_frames.
     features_for(ids) -> (tokens, valid) defaults to the source's own cache reading (the training run passes its
-    feature bank's, fcpg/v21_scratch_features.py pictures: the same values)."""
+    feature bank's, fcpg/v21_scratch_features.py images: the same values)."""
     rows = np.asarray(rows, np.int64)
     b = len(rows)
     strides = np.ones(b, np.int64) if strides is None else np.asarray(strides, np.int64)
@@ -142,7 +142,7 @@ def fish_picture_memory(source, rows, h, pictures, *, strides=None, drop=None, d
     inside &= np.arange(count)[None] < (pictures + drop.max(1) + extra)[:, None]
     present = np.asarray(source.fish_dino.endpoint_index)
     at = np.searchsorted(present, np.maximum(ids, 0)).clip(max=len(present) - 1)
-    inside &= present[at] == ids                                    # a frame without cached features is no picture
+    inside &= present[at] == ids                                    # a frame without cached features is no image
     fish.validate_frames(np.where(inside, ids, current[:, None]).reshape(-1))
 
     def reader(unique):
@@ -153,8 +153,8 @@ def fish_picture_memory(source, rows, h, pictures, *, strides=None, drop=None, d
 
 
 def from_visual_memory(memory, pictures):
-    """A VisualMemory (the chain's or a robot snapshot's three pictures per camera, right-aligned oldest -> newest)
-    as a PictureMemory of N slots: its pictures in the newest three, the rest empty."""
+    """A VisualMemory (the chain's or a robot snapshot's three images per camera, right-aligned oldest -> newest)
+    as a PictureMemory of N slots: its images in the newest three, the rest empty."""
     b, n = memory.features.shape[0], memory.features.shape[2]
     if n > pictures:
         raise ValueError('more pictures than the memory holds')
@@ -174,7 +174,7 @@ def robot_states(session, counter, now):
     The service starts every state (each typed task, even the same text again: fcpg/v21_core.py initial_state) with an
     empty memory and its completed-readback counter (memory.current_readback_index) at 0, and the counter grows with
     every completed block, so a counter that does not grow starts a new state (robot_state_bounds_20261101.py on the
-    10/31 packs: no picture of the block before, 25 s or more after it; inside a state at most 7 s between blocks)."""
+    10/31 packs: no image of the block before, 25 s or more after it; inside a state at most 7 s between blocks)."""
     session, counter, now = (np.asarray(x) for x in (session, counter, now))
     state = np.zeros(len(session), np.int64)
     for r in range(1, len(session)):
@@ -186,11 +186,11 @@ def robot_states(session, counter, now):
 
 
 def robot_memory_index(pack, slots):
-    """17.166: the robot's picture streams and, per block, its last `slots` pictures per camera. The service keeps
-    three pictures per camera (one per plan, ~1.2 s apart) and every block's snapshot holds them; the LeWM's memory
+    """17.166: the robot's image streams and, per block, its last `slots` images per camera. The service keeps
+    three images per camera (one per plan, ~1.2 s apart) and every block's snapshot holds them; the LeWM's memory
     starts empty with every actual state, as the service's own, so a state's
-    stream is the union of its blocks' pictures (robot_states; one per camera and capture time, the same exposure must
-    have the same tokens and joints wherever it appears); a block's memory is its state's stream pictures of that camera
+    stream is the union of its blocks' images (robot_states; one per camera and capture time, the same exposure must
+    have the same tokens and joints wherever it appears); a block's memory is its state's stream images of that camera
     taken no later than the newest one its own snapshot held, the last `slots` of them, right-aligned (its own three
     are their newest three: checked). Returns the stream (tokens [U, PATCHES, DIM] float16, q [U, 6], times [U]
     float64, camera [U], session [U], state [U]), every block's state and index [blocks, 2, slots] into the stream
@@ -242,8 +242,8 @@ def robot_memory_index(pack, slots):
 
 
 class RobotPictureMemory:
-    """The robot blocks' picture memories (robot_memory_index on the device): memory(ids, pictures, lost) gives the
-    PictureMemory of N pictures per camera; lost [B, 2] seconds: a camera's pictures younger than that at the block's
+    """The robot blocks' image memories (robot_memory_index on the device): memory(ids, images, lost) gives the
+    PictureMemory of N images per camera; lost [B, 2] seconds: a camera's images younger than that at the block's
     time are left out (the view lost that long), the memory then holds the N before."""
 
     def __init__(self, index, device):
@@ -278,7 +278,7 @@ class RobotPictureMemory:
 
 def lookback_endpoints(pictures, strides, seconds, evaluation_stride=1, extra=8):
     """How many endpoints before a chain's first one archive_picture_memory can reach: at stride s it reads
-    pictures + (the most view_loss_drops drops at s) + extra candidates, s endpoints apart (a row's current endpoint
+    images + (the most view_loss_drops drops at s) + extra candidates, s endpoints apart (a row's current endpoint
     is never before its chain's first)."""
     most = lambda s: max(1, int(seconds / (.5 * s)))
     return max((pictures + most(s) + extra - 1) * s for s in (*strides, evaluation_stride))
@@ -286,7 +286,7 @@ def lookback_endpoints(pictures, strides, seconds, evaluation_stride=1, extra=8)
 
 def view_loss_drops(rng, b, pictures, strides, probability, seconds):
     """[B, 2] training drops: with `probability` a row loses one camera (either) for 0.5 s up to `seconds`, in its own
-    stride's half-seconds (at least one picture)."""
+    stride's half-seconds (at least one image)."""
     drop = np.zeros((b, 2), np.int64)
     lose = rng.random(b) < probability
     camera = rng.integers(0, 2, b)
@@ -296,13 +296,13 @@ def view_loss_drops(rng, b, pictures, strides, probability, seconds):
     return drop
 
 
-# 17.167 (11/01): the robot service's own picture memory. A runtime's state
+# 17.167 (11/01): the robot service's own image memory. A runtime's state
 # (fcpg/v21_core.py ActualState.pictures, kept when load_runtime sets core.live_pictures) starts every task with N
 # empty slots per camera and takes in each new exposure as the three-picture memory does (VisualMemory.write's
 # `inserted`), the oldest leaving once N are held: the rule robot_memory_index rebuilds from the snapshots.
 
 def empty_pictures(batch, pictures, *, device='cpu', dtype=torch.float32):
-    """A state's picture memory before its first exposure: N empty slots per camera (no identities, no strides)."""
+    """A state's image memory before its first exposure: N empty slots per camera (no identities, no strides)."""
     with torch.inference_mode(False), torch.no_grad():
         return PictureMemory(torch.zeros(batch, 2, pictures, PATCHES, DIM, device=device, dtype=dtype),
                              torch.zeros(batch, 2, pictures, 6, device=device),
@@ -311,7 +311,7 @@ def empty_pictures(batch, pictures, *, device='cpu', dtype=torch.float32):
 
 
 def write_pictures(pictures, observation, inserted):
-    """The picture memory after one observation: every camera with a new exposure (inserted [B, 2], as VisualMemory.write
+    """The image memory after one observation: every camera with a new exposure (inserted [B, 2], as VisualMemory.write
     took it in) gets it in its newest slot, its oldest leaving; the other cameras stay as they were."""
     def push(old, new):
         with torch.inference_mode(False), torch.no_grad():
@@ -323,7 +323,7 @@ def write_pictures(pictures, observation, inserted):
 
 
 def expand_pictures(pictures, n):
-    """One state's picture memory for the planner's n candidates: views, nothing copied, so the LeWM makes the memory
+    """One state's image memory for the planner's n candidates: views, nothing copied, so the LeWM makes the memory
     once for all of them (fcpg/v21_full_patch_lewm.py)."""
     if len(pictures.valid) != 1:
         raise ValueError("the planner expands one state's picture memory")
@@ -333,8 +333,8 @@ def expand_pictures(pictures, n):
 
 
 def snapshot_pictures(pictures):
-    """A state's picture memory as the service's snapshots keep it: capture times, joints and validity on the CPU,
-    without the tokens (60 pictures would add 24 MB to every block's snapshot; robot_memory_index puts them back
+    """A state's image memory as the service's snapshots keep it: capture times, joints and validity on the CPU,
+    without the tokens (60 images would add 24 MB to every block's snapshot; robot_memory_index puts them back
     together from the snapshots' own three per camera). A LeWM refuses it: its patches are empty."""
     cpu = lambda x: x.detach().cpu().clone()
     return PictureMemory(pictures.features.new_zeros((*pictures.features.shape[:3], 0, 0), device='cpu'),

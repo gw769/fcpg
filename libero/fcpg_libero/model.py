@@ -1,8 +1,9 @@
 """The three networks: the reader (FCPG), the Actor and the world model (LeWM).
 
-All of them get the same record, Past: what the cameras saw and what the arm really did in the last second and a half.
-Positions are those of the seven joints (rad) and the opening of the jaw (m). The arm gets a command every tenth of a
-second and looks again after five of them."""
+All of them receive the same history, Past: the images and the executed motion of the last 1.5 s. Positions are those of
+the seven joints (rad) and the gripper opening (m). Commands are issued at 10 Hz; a new observation follows after five
+of them.
+"""
 from dataclasses import dataclass
 
 import torch
@@ -12,7 +13,7 @@ from torch import nn
 from . import vision
 
 ARM, JOINTS, BLOCK, HORIZON, DT = 7, 8, 5, 40, 0.1
-# wrist and external camera; the pictures of each and the finished half seconds that are kept in mind
+# wrist and external camera; number of stored images of each and of completed action segments
 CAMERAS = 2
 FRAMES = 3
 BLOCKS = 3
@@ -20,11 +21,11 @@ BLOCKS = 3
 
 @dataclass
 class Past:
-    """A batch of arms with n = 0..3 finished half seconds behind them, oldest first."""
-    pictures: torch.Tensor                 # [B, n + 1, 2, 300, 1024]: the patches of both pictures, now the last
-    q: torch.Tensor                        # [B, n + 1, 8]: where the joints were when these were taken
+    """A batch of histories with n = 0..3 completed action segments, oldest first."""
+    pictures: torch.Tensor                 # [B, n + 1, 2, 300, 1024]: patches of both images, the newest last
+    q: torch.Tensor                        # [B, n + 1, 8]: joint positions at capture time
     commands: torch.Tensor                 # [B, n, 5, 8]
-    # [B, n, 6, 8]: where the joints were before the first command and after each of them
+    # [B, n, 6, 8]: joint positions before the first command and after each of them
     paths: torch.Tensor
     words: torch.Tensor                    # [B, T]: the instruction
 
@@ -38,8 +39,7 @@ def two_layers(a, b, c):
 
 
 class Joints(nn.Module):
-    """What a network knows about the arm: the range of every joint, and how far each usually moves in a tenth of a
-    second."""
+    """Normalization of the proprioceptive state: the range of every joint, and its typical increment within 0.1 s."""
 
     def __init__(self, lower, upper, step):
         super().__init__()
@@ -47,12 +47,12 @@ class Joints(nn.Module):
             self.register_buffer(name, torch.as_tensor(x, dtype=torch.float32).clone())
 
     def scaled(self, q):
-        """-> -1 at the lower end, 1 at the upper"""
+        """-> -1 at the lower limit, 1 at the upper"""
         return (q.float() - self.lower) / (self.upper - self.lower) * 2 - 1
 
 
 class Read(nn.Module):
-    """Attention in which the address of a patch is added to its key but not to what is read from it."""
+    """Attention in which the encoding of a patch is added to its key but not to its value."""
 
     def __init__(self, dim=192, heads=6):
         super().__init__()
@@ -70,10 +70,10 @@ class Read(nn.Module):
 
 
 class Reader(Joints):
-    """FCPG. 32 questions for each camera read the patches of its last three pictures. What is asked depends on the
-    instruction and on where the joints are now. The address of a patch says where in the picture it lies, where the
-    joints were when the picture was taken, how far they have moved since, and how old it is: so a thing that was seen
-    a moment ago is still found from where the arm is now. The opening of the jaw is left out."""
+    """FCPG reader. For each camera, 32 queries attend to the patches of its last three images. The queries are
+    conditioned on the instruction and on the current joint positions. The encoding of a patch comprises its position
+    in the image, the joint positions at capture time, the joint displacement since then, and its age: a previously
+    observed object can thus be localized relative to the current arm configuration. The gripper opening is excluded."""
 
     def __init__(self, lower, upper, step, vocabulary, questions=32, dim=192):
         super().__init__(lower, upper, step)
@@ -88,7 +88,7 @@ class Reader(Joints):
         self.register_buffer("xy", vision.patch_xy(), persistent=False)
 
     def forward(self, past, last=0):
-        """-> [B, 2, 32, 192]. last=1 leaves the newest picture out: what the arm would expect to see from here"""
+        """-> [B, 2, 32, 192]. last=1 omits the newest image: the observation expected from the current configuration"""
         end = past.n + 1 - last
         begin = max(0, end - FRAMES)
         f, b, here = end - begin, len(past.q), dict(device=past.q.device)
@@ -138,9 +138,9 @@ class Decode(nn.Module):
 
 
 class Actor(Joints):
-    """The next forty commands (four seconds) from what the reader says, how that has changed with the newest picture,
-    the joints and the instruction. It is not told how far the jaw is open; the jaw's command is a position, those of
-    the arm are steps from where it is."""
+    """Predicts the next forty commands (4 s) from the output of the reader, its change due to the newest image, the
+    joint positions and the instruction. The gripper opening is not an input; the gripper command is absolute, the
+    arm commands are increments relative to the current position."""
 
     def __init__(self, lower, upper, step, vocabulary, dim=384, layers=4, dropout=0.1, read=192):
         super().__init__(lower, upper, step)
@@ -157,8 +157,8 @@ class Actor(Joints):
         nn.init.zeros_(self.out.bias)
 
     def forward(self, past, now, before=None):
-        """now, before [B, 2, 32, 192]: the reader's answers with and without the newest picture (None: it is the
-        first) -> [B, 40, 8]"""
+        """now, before [B, 2, 32, 192]: the output of the reader with and without the newest image (None: it is the
+        first one) -> [B, 40, 8]"""
         q, b = past.q[:, -1], len(now)
         change = torch.zeros_like(now) if before is None else now - before
         flags = now.new_tensor((1.0, 1.0, float(before is not None)), dtype=torch.float32)
@@ -195,9 +195,9 @@ class Foresee(nn.Module):
 
 
 class LeWM(Joints):
-    """Where will the joints really be after each of these commands? The answer differs from the commands when the arm
-    lags behind, is stopped by something, or holds something in its jaw; what it did in the last half seconds and all
-    patches of the last three pictures of both cameras tell."""
+    """World model: predicts the actual joint positions after each of the given commands. They differ from the commands
+    when the arm lags behind, is blocked, or holds an object in the gripper; the prediction is conditioned on the
+    motion of the last action segments and on all patches of the last three images of both cameras."""
 
     def __init__(self, lower, upper, step, dim=384, layers=4):
         super().__init__(lower, upper, step)
@@ -215,7 +215,7 @@ class LeWM(Joints):
         nn.init.normal_(self.response.weight, std=0.005)
 
     def what_happened(self, past):
-        """-> [B, 3 * 133]: every finished half second in numbers; zeros where there was none yet"""
+        """-> [B, 3 * 133]: numerical encoding of every completed action segment; zeros where there is none"""
         c, p = past.commands, past.paths
         steps = (torch.diff(torch.cat((p[:, :, :1], c), 2), dim=2), torch.diff(p, dim=2), p[:, :, 1:] - c)
         x = torch.cat((self.scaled(p[:, :, 0]), *((s / self.step).flatten(2) for s in steps),
@@ -223,8 +223,8 @@ class LeWM(Joints):
         return torch.cat((x.new_zeros(len(x), BLOCKS - past.n, x.shape[-1]), x), 1).flatten(1)
 
     def forward(self, past, commands):
-        """commands [B, K, 8] -> the joints now and after each of them [B, K + 1, 8], how sure that is [B, K, 8], and
-        the last layer's numbers [B, K, 384]"""
+        """commands [B, K, 8] -> joint positions now and after each command [B, K + 1, 8], predicted uncertainty [B, K,
+        8], and the last-layer embeddings [B, K, 384]"""
         b, k = commands.shape[:2]
         here, now, at = dict(device=commands.device), self.scaled(past.q[:, -1]), self.scaled(past.q[:, -FRAMES:])
         f = at.shape[1]
@@ -239,7 +239,7 @@ class LeWM(Joints):
         seen = self.see(past.pictures[:, -FRAMES:].transpose(1, 2).float())
         seen = seen + self.patch + self.camera + self.frame[:, :, -f:]
         seen = ((1 + gain) * seen + shift).flatten(1, 3)
-        later = torch.ones(k, k, dtype=torch.bool, **here).triu(1)         # a command does not see those after it
+        later = torch.ones(k, k, dtype=torch.bool, **here).triu(1)         # causal: no attention to later commands
         for layer in self.layers:
             x = layer(x, seen, later)
         y = self.norm(x)
@@ -248,7 +248,7 @@ class LeWM(Joints):
 
 
 class Words:
-    """The instruction as numbers: 0 nothing, 1 a word that is not in the list, 2 begin, 3 end."""
+    """Tokens of the instruction: 0 padding, 1 a word outside the vocabulary, 2 begin, 3 end."""
 
     def __init__(self, words):
         self.words, self.at = list(words), {w: i for i, w in enumerate(words)}

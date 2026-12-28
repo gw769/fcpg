@@ -2,7 +2,7 @@
 """Camera layout table that trains only on recordings from chosen sources (docs/V21_FCPG_ACTOR_TRAINING_OVERHAUL_20261012.md
 17.103).
 
-17.98 item 3 measured per source how the wrist picture moves when only the base turns (the image shift of the scene
+17.98 item 3 measured per source how the wrist image moves when only the base turns (the image shift of the scene
 per positive pan turn) and sorted the sources against the main direction: 'same' (within 45 degrees), 'sideways',
 'other way', 'inconsistent' (the source's own pairs disagree), 'not measured'. A verdict file names the kind of each
 source (manifest_row.source_group); a source missing from it counts as 'not measured'. Here every training recording
@@ -13,7 +13,7 @@ every earlier run on the same index), and an undecided entry keeps the layout co
 external present). Entries undecided before stay undecided. The table also stores `source_dropped` (and carries
 `duplicate_dropped` over when the input has it); the trainers read only the four layout arrays.
 --others external-only (11/01, 17.162): a training recording of a
-source not kept whose layout is decided and that has an external camera keeps it and only its wrist picture is left out
+source not kept whose layout is decided and that has an external camera keeps it and only its wrist image is left out
 (wrist_present False, as a recording without a wrist camera: the trainers give it no slot-0 view); one without an
 external camera is still left out. The table then also stores `wrist_dropped`.
 Writes OUT/{layout.npz, report.json}; OUT must not exist.
@@ -64,13 +64,13 @@ def source_drops(source, in_development, kinds, keep):
 
 def external_only(layout, drop):
     """17.162: (wrist_off, drop) - of the recordings to leave out, those with a decided layout and an external camera
-    keep it and lose only their wrist picture; the others stay in drop. Both {entry: kind}."""
+    keep it and lose only their wrist image; the others stay in drop. Both {entry: kind}."""
     wrist_off = {e: k for e, k in drop.items() if layout['decided'][e] and layout['external_present'][e]}
     return wrist_off, {e: k for e, k in drop.items() if e not in wrist_off}
 
 
 def select(layout, drop, wrist_off=None):
-    """The layout arrays with the dropped entries undecided (and the wrist_off entries without their wrist picture),
+    """The layout arrays with the dropped entries undecided (and the wrist_off entries without their wrist image),
     and the per-entry record of the dropped ones."""
     o, w = layout['order'].copy(), layout['wrist_present'].copy()
     d, x = layout['decided'].copy(), layout['external_present'].copy()

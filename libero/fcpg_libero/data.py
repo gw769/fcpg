@@ -1,17 +1,18 @@
 """Recorded episodes, for the training programs.
 
 An episode is a folder ep_* with
-  data.npz    q [T + 1, 8]: the joints before every command and at the end (seven in rad, the opening of the jaw
-              in m), every tenth of a second
-              cmd [T, 8] or [T, 16]: the commands to learn and, behind them if they differ, those really given
-  meta.json   task: the instruction. It may also say
-              begin: the first half second that is learned from (what lies before it is only what the arm
-              remembers, such as a mistake)
-              weight: how often the episode is taken
-              job: a number; episodes of every 50th job are kept apart
-              truth {names, places [T // 5 + 1, N, 3]}: where the things were, only for parts() below
-  NAME.npy, NAME.scale.npy (NAME: vision.NAME): the patches of the wrist and the external picture before every
-              fifth command, packed as in vision.py"""
+  data.npz    q [T + 1, 8]: joint positions before every command and at the end (seven in rad, the gripper
+              opening in m), at 10 Hz
+              cmd [T, 8] or [T, 16]: the target commands and, behind them if they differ, the executed ones
+  meta.json   task: the instruction. Optional:
+              begin: the first action segment used for training (earlier segments serve only as history, for
+              example an erroneous motion)
+              weight: sampling weight of the episode
+              job: an integer; the episodes of every 50th job are held out
+              truth {names, places [T // 5 + 1, N, 3]}: ground-truth object positions, only for parts() below
+  NAME.npy, NAME.scale.npy (NAME: vision.NAME): features of the wrist and the external image before every
+              fifth command, quantized as in vision.py
+"""
 import json
 import queue
 import threading
@@ -24,24 +25,24 @@ import torch
 from . import vision
 from .model import BLOCK, HORIZON, Past
 
-MOST = 140                                 # half seconds of an episode that are learned from
-SHUT = 0.04                                # a command below this (m) shuts the jaw
+MOST = 140                                 # maximum number of action segments per episode
+SHUT = 0.04                                # a command below this value (m) closes the gripper
 
 
 def holds(commands):
-    """[(shut, opened again)]: the commands with which the jaw shuts and opens"""
+    """[(close, open again)]: the commands at which the gripper closes and opens"""
     shut = np.concatenate(([False], commands[:, 7] < SHUT))
     at = np.flatnonzero(shut[1:] != shut[:-1])
     return [(int(at[i]), int(at[i + 1]) if i + 1 < len(at) else len(commands)) for i in range(0, len(at), 2)]
 
 
 def parts(q, commands, meta, carried):
-    """Which half seconds of an episode are worth learning from? -> near, good [140]
+    """Selection of the informative action segments of an episode -> near, good [140]
 
-    near: the jaw shuts or opens within the next second and a half; these are few and decide everything, so they are
-    taken more often. good: not where the arm stands still for a whole second, not where the jaw shut on nothing or on
-    the wrong thing, and not where a thing was put down that had to be taken again. carried: the things of this task
-    that have to be carried."""
+    near: the gripper closes or opens within the next 1.5 s; these segments are rare and decisive, so they are sampled
+    more often. good: excludes segments in which the arm is stationary for a full second, in which the gripper closed
+    without an object or on a wrong one, and in which an object was released that had to be grasped again. carried: the
+    objects that have to be transported in this task."""
     near, good, n = np.zeros(MOST, bool), np.ones(MOST, bool), len(commands)
     span = lambda a, b: slice(max(0, (a - 15) // BLOCK + 1), min(MOST, b))
     grips = holds(commands)
@@ -71,11 +72,11 @@ def parts(q, commands, meta, carried):
 
 
 class Episodes:
-    """Joints, commands and tasks of all episodes (on the card); their pictures stay on the disk until Card asks for
-    them."""
+    """Joint positions, commands and tasks of all episodes (in GPU memory); their image features remain on disk until
+    they are requested by Card."""
 
     def __init__(self, folders, words, device="cuda", tasks=None, weights=None):
-        """tasks {instruction: [names of the things that have to be carried]}, weights {instruction: how often}"""
+        """tasks {instruction: [names of the objects to be transported]}, weights {instruction: sampling weight}"""
         self.device, tasks, weights = device, tasks or {}, weights or {}
         found = sorted(p for f in folders for p in Path(f).glob("ep_*") if (p / "data.npz").exists())
 
@@ -110,8 +111,8 @@ class Episodes:
 
 
 class Card:
-    """The packed patches of some hundred episodes on the graphics card. New episodes take the place of the oldest; a
-    batch is drawn from those that are there."""
+    """Cache of the quantized image features of some hundred episodes in GPU memory. New episodes replace the oldest
+    ones; batches are sampled from the cached episodes."""
 
     def __init__(self, episodes, pictures, device="cuda"):
         self.v = torch.empty((pictures, 2, vision.PATCHES, vision.FEATURE_DIM), dtype=torch.int8, device=device)
@@ -129,9 +130,9 @@ class Card:
         self.head += k
 
     def rows(self, h, n, generator, events=3.0):
-        """n moments with h half seconds behind them -> episode, half second, where its pictures begin. events: how
-        much more often the moments before the jaw shuts or opens are taken. In episodes that begin with a mistake, a
-        share (on_card["early"]) comes from the first three half seconds after it."""
+        """n samples with h preceding action segments -> episode, segment, index of its first image. events:
+        oversampling factor of the segments before the gripper closes or opens. In episodes that begin with an
+        erroneous motion, a fraction (on_card["early"]) of the samples comes from the first three segments after it."""
         c, device = self.episodes.on_card, self.v.device
         e, first = torch.as_tensor(np.array(self.here), device=device)[:, :2].T
         low = c["begin"][e].clamp_min(h)
@@ -147,8 +148,8 @@ class Card:
         return e[i], s, first[i]
 
     def batch(self, h, rows):
-        """-> Past; and of the next forty commands: those to learn, the joints after each, and which of them exist
-        (the last one goes on where they end)"""
+        """-> Past; and of the next forty commands: the target commands, the joint positions after each, and a validity
+        mask (beyond the end of an episode the last command is continued)"""
         (e, s, first), c, device = rows, self.episodes.on_card, self.v.device
         q0, c0, now, back = c["q0"][e], c["c0"][e], BLOCK * s, torch.arange(h + 1, device=device) - h
         five, six, forty = (torch.arange(k, device=device) for k in (BLOCK, BLOCK + 1, HORIZON))
@@ -164,7 +165,8 @@ class Card:
 
 
 def feed(episodes, chosen, weight, seed, waiting=24, readers=4):
-    """A queue that is always full of episodes with their pictures; the chance of each is its weight."""
+    """A queue that is kept filled with episodes and their image features; the sampling probability of an episode is
+    proportional to its weight."""
     out, rng, p = queue.Queue(waiting), np.random.default_rng(seed), weight / weight.sum()
 
     def run():
@@ -179,7 +181,7 @@ def feed(episodes, chosen, weight, seed, waiting=24, readers=4):
 
 
 def mean(values, there):
-    """over the commands that exist: every row counts the same"""
+    """over the valid commands: every row has the same weight"""
     w = there.to(values)[..., None]
     return ((values * w).sum((1, 2)) / (there.sum(1) * values.shape[-1])).mean()
 

@@ -1,8 +1,9 @@
-"""The external camera does not stay where it is: during a trial it suddenly stands somewhere else, again and again.
+"""Changing viewpoint: during a trial the external camera is displaced repeatedly to a new random pose.
 
-Nothing tells the system. The first move comes after the first block, the next ones every `seconds` of the robot's time.
-Each time the camera goes anywhere left, right or in front of the arm, as in the exam's groups with the camera anywhere
-(sim/exam.py), to a place from which it sees the thing and the container.
+The system is not notified. The first displacement occurs after the first action segment, the next ones every `seconds`
+of robot time. Every new pose is an arbitrary viewpoint to the left of, to the right of or in front of the arm, as in
+the evaluation categories with an arbitrary viewpoint (sim/exam.py), from which the target object and the container are
+visible.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ class MovingCamera:
         self.rng, self.moves, self.next = np.random.default_rng([20261226, int(seed)]), 0, None
 
     def before_capture(self):
-        """Every picture taken after a block is one after the camera may have moved."""
+        """The camera may have been displaced before any image that is captured after an action segment."""
         now = self.owner.io.clock()
         if self.owner.runtime.executing and (self.next is None or now >= self.next):
             env = self.owner.io.robot.env

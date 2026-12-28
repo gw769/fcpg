@@ -7,17 +7,17 @@ that plane gives another physically valid recording:
     shoulder pan     -> -pan
     wrist roll       -> roll_centre - roll   (roll_centre = twice the roll at which the wrist camera is level)
     lift, elbow, wrist flex, jaw: unchanged
-    wrist picture    -> flipped left-right
+    wrist image    -> flipped left-right
     wrist object cue -> dx and the sine of the doubled axis angle change sign (the place cue alike, section 17)
     place goal       -> the turn about the pan axis changes sign (fcpg/v21_place_goal.py, section 17.7)
 
-The wrist picture of the mirrored arm is the flipped picture because the camera sits between the two jaws, which
-look alike from the camera (checked on the fish robot's live wrist pictures). An external camera's mirrored
-picture would show the robot on the other side of the scene, so this is meant for a model that reads the wrist
+The wrist image of the mirrored arm is the flipped image because the camera sits between the two jaws, which
+look alike from the camera (checked on the fish robot's live wrist images). An external camera's mirrored
+image would show the robot on the other side of the scene, so this is meant for a model that reads the wrist
 camera only (V21Config.wrist_only). The frozen DINO features are flipped on their 16 x 16 grid instead of encoding
-the flipped picture again (per-patch cosine 0.87-0.89 against the re-encoded flipped picture, 0.56-0.58 for the
+the flipped image again (per-patch cosine 0.87-0.89 against the re-encoded flipped image, 0.56-0.58 for the
 unflipped grid; analysis/dino_flip_check.py). A mirrored row stays recognisable (section 17.53): a small probe tells a
-flipped grid from a recorded one every time, and a picture flipped before DINO 92-100% of the time for our wrist camera
+flipped grid from a recorded one every time, and an image flipped before DINO 92-100% of the time for our wrist camera
 (also with the jaws hidden) and every time for the column camera, so the mirror adds recordings with the scene on the
 other side but cannot by itself make a model symmetric. A wrong roll centre shifts the mirrored roll by a constant, like a
 different roll calibration. Rows whose mirrored pan or roll would leave the calibrated range stay as recorded.
@@ -82,7 +82,7 @@ def _apply(values, rows, roll_centre, valid=None):
 
 
 def flipped_features(features, rows):
-    """[B,T,2,PATCHES,DIM] frozen DINO patch tokens, row-major GRID x GRID: the selected rows' pictures flipped left-right."""
+    """[B,T,2,PATCHES,DIM] frozen DINO patch tokens, row-major GRID x GRID: the selected rows' images flipped left-right."""
     if features.ndim != 5 or features.shape[2:] != (2, PATCHES, DIM):
         raise ValueError(f'features must be [B,T,2,{PATCHES},{DIM}]')
     return _flipped(features, rows.to(features.device))
@@ -98,7 +98,7 @@ def _flipped(features, rows):
 def mirror_rows(chain, targets, rows, roll_centre):
     """Mirror the selected rows of a TrainingChain together with their HorizonTargets.
 
-    Poses, recorded paths and commands, capture poses of valid exposures, pictures and the wrist object cue
+    Poses, recorded paths and commands, capture poses of valid exposures, images and the wrist object cue
     change together; padding and invalid exposures stay as they are. Returns (chain, targets, mirrored [B])."""
     if chain.camera_types is not None:
         raise ValueError('typed camera streams are not mirrored')

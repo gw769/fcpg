@@ -6,7 +6,7 @@ HLwb trials (17.109 trials 10-13): the Actor's own block would have left the fis
 demonstrations' chains, with the state built as in training and the system LeWM forecasting every candidate exactly as
 the service does (AlignmentCEMAdapter._forecast, FP32 as --alignment-fp32), the geometric wrist response and the
 service's table gate, the CEM searches around the DEMONSTRATOR's next five commands: once with the fish token where it
-is, and with the token moved by random shifts (the fish elsewhere in the wrist picture; nothing else of the state
+is, and with the token moved by random shifts (the fish elsewhere in the wrist image; nothing else of the state
 changes). Its selection is the label of the first five arm commands (the fish stage supervises those five, --fish-horizon
 5). The gripper keeps the demonstrator's commands: the CEM's close gate (15 px) is stricter than the people who
 recorded the demonstrations (0 and 1 close with the fish about 13 px above the jaw midpoint, 3 about 29 px off;
@@ -68,7 +68,7 @@ def admission(gate, q):
 def forecaster(lewm, bf16=False):
     """forecast_of(one-row state, command offsets [1, 5]) -> forecast(commands [n, 5, 6]) -> [n, 6, 6]: the service's
     own call of the system LeWM (AlignmentCEMAdapter._forecast; bf16=False as the robot's --alignment-fp32). lewm: the
-    LeWM, or the runtime's core (11/03: a picture-memory LeWM reads the state's pictures and the arm's control setting
+    LeWM, or the runtime's core (11/03: an image-memory LeWM reads the state's images and the arm's control setting
     through the core, lewm_pictures / lewm_controller)."""
     adapter = AlignmentCEMAdapter('shadow', None, bf16=bf16)
     core = lewm if hasattr(lewm, 'lewm_pictures') else SimpleNamespace(lewm=lewm)

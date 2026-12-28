@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the 1.2M archive index's block-endpoint pictures (H0-H4, both camera slots) that the old 320k cache does
+"""Extract the 1.2M archive index's block-endpoint images (H0-H4, both camera slots) that the old 320k cache does
 not have, with the old cache's exact recipe, into the lossless block format of the reused part.
 
 Store only block endpoints (as the old 320k cache), both views; compute once (A100 for DINO), never at training time.
@@ -8,7 +8,7 @@ Recipe = scripts/rebuild_v21_dino_cache.py (the old cache): fcpg.v21_cache_rebui
 decode, aspect letterbox 224 cv2 INTER_AREA, original camera masks, placeholder check), the same view order
 [slots[1], slots[0]], DINOv2-S/14 from the archived frozen repository + weights, bf16 compute, fp16 storage, raw
 q/action identity check against the temporal index. Storage = fcpg.v21_lossless_features (byte shuffle + zstd1),
-blocks of 64 pictures in global-frame order per partition, every block decoded and compared before it is published,
+blocks of 64 images in global-frame order per partition, every block decoded and compared before it is published,
 plus per-picture metadata arrays and a metadata checkpoint. Never deletes, never reads fish data, resumable.
 
 Three ways to run (same output format; a later mode resumes what an earlier one wrote):
@@ -123,7 +123,7 @@ def jobs_for(partition, ids, records, offsets, start_position, max_episodes):
 
 
 def resume_position(root, block_frames):
-    """First picture whose block or metadata may be missing: contiguous published blocks, capped by the checkpoint."""
+    """First image whose block or metadata may be missing: contiguous published blocks, capped by the checkpoint."""
     blocks = 0
     while (root / f'block-{blocks * block_frames:09d}.v21z').exists():
         blocks += 1
@@ -442,7 +442,7 @@ def main():
                             rows, views = np.nonzero(valid)
                             tokens[rows, views] = encoded[cut[k]:cut[k + 1]]
                         positions = np.asarray(job_k['positions'])
-                        keep = positions >= buffer_start + len(buffer)   # drops only already-published pictures on resume
+                        keep = positions >= buffer_start + len(buffer)   # drops only already-published images on resume
                         if keep.any() and not np.array_equal(positions[keep], np.arange(
                                 buffer_start + len(buffer), buffer_start + len(buffer) + keep.sum())):
                             raise ValueError('pictures must arrive in contiguous global-frame order')

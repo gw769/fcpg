@@ -1,10 +1,10 @@
-"""10/31: the robot's own completed blocks as LeWM training rows, with their pictures.
+"""10/31: the robot's own completed blocks as LeWM training rows, with their images.
 
 One row per completed block of an autonomous robot trial: the alignment-input snapshot the service planned it from (the
 visual memory of both cameras in the service's own DINOv3-L tokens, the joints, the completed history, the time), the
 five commands it sent (offsets from the block's source time) and the joints read back after them (measured_q_path[1:6]
 at their read-back times) - the fields of the 575-record response pack (v21-h40-local-response-retention-v1), plus the
-pictures and the task text. A block counts when it completed, has its snapshot, its shapes are the 5-command block's,
+images and the task text. A block counts when it completed, has its snapshot, its shapes are the 5-command block's,
 and the snapshot's joints are the block's source joints (otherwise the snapshot shows another moment). The task text is
 the snapshot's own task ids read with the vocabulary of the package that ran the session.
 """

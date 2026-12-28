@@ -780,7 +780,7 @@ def load_runtime(root, task_text, *, device, physical_check, lease_check, arm_p_
     runtime = _load_runtime(root, task_text, device=device, physical_check=physical_check, lease_check=lease_check,
                             **kwargs)
     runtime.core.arm_setting = lewm_arm_setting(arm_p_coefficient, device=next(runtime.core.parameters()).device)
-    runtime.core.live_pictures = True     # 17.167: a picture-memory LeWM's states keep their last N pictures per camera
+    runtime.core.live_pictures = True     # 17.167: an image-memory LeWM's states keep their last N images per camera
     if runtime.core.picture_slots() and getattr(runtime.core.config, 'wrist_only', False):
         # the LeWMs learned to read both cameras; the wrist alone misleads them
         raise ValueError('a picture-memory LeWM reads both cameras: this package keeps the wrist camera only')

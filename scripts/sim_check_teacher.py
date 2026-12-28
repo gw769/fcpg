@@ -1,4 +1,5 @@
-"""Run the scripted teacher on fish scenes (the demonstration placement and random ones) and draw a sheet of frames.
+"""Runs the scripted expert on fish scenes (the pose of the demonstrations and random ones) and renders a sheet of
+frames.
 
   MUJOCO_GL=egl python scripts/sim_check_teacher.py OUT_PREFIX [N_RANDOM]
 """

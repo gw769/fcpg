@@ -2,10 +2,10 @@
 section 17.34; SAM only labels the training data, the model and the robot run without it).
 
 Input: the frozen DINO wrist tokens the system already computes (DINOv2-S/14 [256, 384]: 16 x 16 patches of the
-letterbox224 picture; a finder made with encoder='dinov3_vitl16' reads the DINOv3-L tokens [196, 1024] of the same picture,
-section 17.56, and records that in its config) and a reference vector for the thing to find, the mean token under that thing's outline in pictures where the
-robot holds it (Archive: the same grasp's held pictures; the fish: demonstrations 0 and 1). Output: mask logits on a
-64 x 64 grid over the letterbox224 picture (cells of 3.5 px). geometry() turns a probability map into found / centre /
+letterbox224 image; a finder made with encoder='dinov3_vitl16' reads the DINOv3-L tokens [196, 1024] of the same image,
+section 17.56, and records that in its config) and a reference vector for the object to find, the mean token under that object's outline in images where the
+robot holds it (Archive: the same grasp's held images; the fish: demonstrations 0 and 1). Output: mask logits on a
+64 x 64 grid over the letterbox224 image (cells of 3.5 px). geometry() turns a probability map into found / centre /
 extents in letterbox224 pixels. SAM 3 only made the training outlines (Archive labels, analysis/v21/archive_outline_
 label.py; the fish, analysis/v21/demo_fish_masks.py).
 """
@@ -23,10 +23,10 @@ GRID, DIM = ENCODERS[DEFAULT_ENCODER]      # a finder's own grid and width: Obje
 SIDE = 224
 OUT = 64
 CELL_PX = SIDE / OUT
-FOUND = .5                 # a cell belongs to the thing at probability >= FOUND
-MIN_CELLS = 2              # and the thing is found when at least MIN_CELLS cells do
+FOUND = .5                 # a cell belongs to the object at probability >= FOUND
+MIN_CELLS = 2              # and the object is found when at least MIN_CELLS cells do
 ASPECTS = (4 / 3, 16 / 9, 16 / 10, 5 / 4, 3 / 2, 1.)
-SNAP = .02                 # a picture whose aspect is this close to a common camera aspect has that aspect
+SNAP = .02                 # an image whose aspect is this close to a common camera aspect has that aspect
 
 
 class _Block(nn.Module):
@@ -43,7 +43,7 @@ class ObjectFinder(nn.Module):
     """tokens [B, grid * grid, dim] (+ reference [B, dim]) -> mask logits [B, 64, 64]; grid and dim of the encoder the
     finder reads (DINOv2-S/14 16 x 16 x 384 unless made with encoder='dinov3_vitl16', 14 x 14 x 1024; section 17.56).
     conditional=False ignores the reference. presence=True (section 17.35) adds presence_logit(pooled, reference): is
-    the thing under the mask the one the reference describes (pooled = pool(tokens, patch weights of the mask))."""
+    the object under the mask the one the reference describes (pooled = pool(tokens, patch weights of the mask))."""
 
     def __init__(self, width=192, blocks=3, conditional=True, presence=False, encoder=DEFAULT_ENCODER,
                  centre_presence=False, centre_anchor='attn14'):
@@ -181,8 +181,8 @@ def patch_weights(prob, threshold=FOUND, grid=GRID):
 
 
 def loss(logits, target, positive):
-    """Per-cell cross entropy against the outline's area fractions, plus a soft overlap (Dice) term on pictures that show
-    the thing; positive [B] bool."""
+    """Per-cell cross entropy against the outline's area fractions, plus a soft overlap (Dice) term on images that show
+    the object; positive [B] bool."""
     target = target.float()
     bce = F.binary_cross_entropy_with_logits(logits.float(), target, reduction='none').mean((1, 2))
     p = torch.sigmoid(logits.float())
@@ -200,7 +200,7 @@ def snap_aspect(h, w):
 
 
 def letterbox_coverage(mask, picture_hw=None):
-    """A mask over a picture (any resolution with that picture's aspect, e.g. the outline labeller's quarter size; the
+    """A mask over an image (any resolution with that image's aspect, e.g. the outline labeller's quarter size; the
     aspect from picture_hw when given) -> float [224, 224] coverage in the letterbox the DINO caches used
     (fcpg/lerobot_archive.letterbox_rgb: long side 224, centred)."""
     import cv2
@@ -241,7 +241,7 @@ def reference(tokens, coverage):
 
 def _surest_component(prob):
     """Keep only the 8-connected component of prob >= FOUND with the highest probability anywhere in it. Not the largest: of
-    a small thing that lies far away, something bigger that is marked faintly as well would take the place."""
+    a small object that lies far away, something bigger that is marked faintly as well would take the place."""
     import cv2
     mask = (prob >= FOUND).astype(np.uint8)
     n_cc, labels = cv2.connectedComponents(mask, connectivity=8)
@@ -496,7 +496,7 @@ def _encoder_base():
 
 
 def cut_off(outline, raw_size=(640, 480), margin=2):
-    """Whether an outline [64, 64] comes within `margin` cells of the picture's edge: only a part of the thing is seen."""
+    """Whether an outline [64, 64] comes within `margin` cells of the image's edge: only a part of the object is seen."""
     band = (SIDE - raw_size[1] * SIDE / raw_size[0]) / 2.
     top, bottom = int(np.ceil(band / 3.5)) + margin, int(np.floor((SIDE - band) / 3.5)) - margin
     ys, xs = np.nonzero(np.asarray(outline) >= .5)
@@ -581,7 +581,7 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
         self._colour_model = None
         self.tracker = None
         self.timings = []
-        # section 17.117: where the held thing goes, from the learned box finder on the same exposure's tokens
+        # section 17.117: where the held object goes, from the learned box finder on the same exposure's tokens
         if (place_finder is None) != (holding is None):
             raise ValueError('the place cue needs both the box finder and the holding test')
         if place_finder is not None and (convention != 'hold' or place_finder.encoder != self.encoder):
@@ -590,7 +590,7 @@ class LearnedObjectRelativeEncoder(_encoder_base()):
         self.clear_observation()
 
     def encode_place(self, wrist_rgb_letterbox224, q):
-        """Where the held thing goes (training overhaul doc section 17.117): the learned box finder on the wrist tokens
+        """Where the held object goes (training overhaul doc section 17.117): the learned box finder on the wrist tokens
         of this very exposure, in this encoder's 'hold' convention against the same reference, score 1 (as the tables
         give it); zeros while nothing is held (the Archive taught the place cue during the carry only) and when the
         box is not found."""
@@ -686,7 +686,7 @@ COLUMN_SOURCE = 'learned_dino_finder_column'   # the service's column fish recor
 
 class LearnedColumnFinder:
     """The column fish of the live grasp target (training overhaul doc section 17.51): the learned finder on the frozen
-    DINO tokens of the column picture of the exposure being planned on (the service's last_dino_tokens[1]), with the
+    DINO tokens of the column image of the exposure being planned on (the service's last_dino_tokens[1]), with the
     column fish reference its model file carries (scripts/train_v21_object_finder.py --column-pairs: the fish on the
     table as the column camera saw it in demonstrations 0 and 1). No SAM, no colour, no network. record() gives the
     column pick-up record fcpg/v21_place_goal.LivePlaceGoal.observe_fish takes (source COLUMN_SOURCE, centre in
@@ -722,7 +722,7 @@ class LearnedColumnFinder:
         stamp = {} if image_time_s is None else dict(image_time_s=float(image_time_s))
         base = dict(source=COLUMN_SOURCE, role='pickup', view='column', colour_used=False, sam_used=False,
                     picture_source='dino_tokens', **stamp)
-        if not np.any(tokens):           # the column picture was not valid for this exposure (no tokens were made)
+        if not np.any(tokens):           # the column image was not valid for this exposure (no tokens were made)
             return dict(base, visible=False, reason='no_column_tokens')
         x = torch.as_tensor(tokens, device=self.device)[None]
         if getattr(self.model, 'centre_presence', False):
@@ -769,7 +769,7 @@ BOX_VIEWS = ('wrist', 'column')
 
 
 class LearnedBoxFinder:
-    """The box (the drop zone) in the wrist and the column picture of an exposure (training overhaul doc section 17.57):
+    """The box (the drop zone) in the wrist and the column image of an exposure (training overhaul doc section 17.57):
     the learned conditional finder on that exposure's own tokens of the view, with the view's box reference its model
     file carries (scripts/train_v21_object_finder.py --box-pairs: the box as the wrist and the column camera saw it in
     demonstrations 0 and 1). No SAM, no colour, no frozen-feature prototype and no hand-set similarity bar: the box is
@@ -833,7 +833,7 @@ class LearnedBoxFinder:
         base = dict(role='drop_zone', view=view, source=BOX_SOURCE, separation=0., colour_used=False, sam_used=False,
                     picture_source='dino_tokens', **stamp)
         empty = dict(visible=False, centroid_px=None, axis_px=None, width_px=None, length_px=None, score=-1.)
-        if not np.any(tokens):           # the picture was not valid for this exposure (no tokens were made)
+        if not np.any(tokens):           # the image was not valid for this exposure (no tokens were made)
             self.last_prob.pop(view, None)
             return dict(base, **empty, reason=f'no_{view}_tokens')
         x = torch.as_tensor(tokens, device=self.device)[None]

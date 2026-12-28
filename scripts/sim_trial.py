@@ -1,8 +1,8 @@
 """Single trials of the robot system in the simulation (sim.driver).
 
   MUJOCO_GL=egl python scripts/sim_trial.py OUT --placement 0.29 0.07 67 --seed 1 [--dark-from 60]
-Writes OUT/trials.jsonl (one line per trial: outcome, fish in box, blocks, per-block rows) and OUT/<mode>-<seed>.png
-(the wrist and column pictures the system saw at each block).
+Writes OUT/trials.jsonl (one line per trial: outcome, whether the fish is in the box, action segments and their records)
+and OUT/<mode>-<seed>.png (the wrist and external images received by the system at every segment).
 """
 import argparse
 import json
@@ -23,15 +23,18 @@ def main():
     ap.add_argument("--modes", nargs="+", default=["control"], help="control: the full system; shadow: the Actor alone")
     ap.add_argument("--placement", type=float, nargs=3, default=[0.29, 0.07, 67.0], help="fish x y yaw(deg)")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--device", default="cuda:0", help="cpu works too, at about two minutes a trial")
+    ap.add_argument("--device", default="cuda:0", help="cpu is possible as well, at about two minutes per trial")
     ap.add_argument("--dark-from", type=float, default=None, metavar="MM",
-                    help="the wrist camera goes dark when the jaws come this near the fish, and stays dark")
+                    help="late onset: the wrist camera fails when the gripper is within this distance (mm) of the "
+                         "object, to the end of the trial, and its image memory is cleared")
     ap.add_argument("--kept-still", action="store_true",
-                    help="while the wrist camera is dark, keep the fish's last place in its picture instead of carrying "
-                         "it along by the joints")
+                    help="ablation, with --dark-from: the last object position in the wrist image is not propagated "
+                         "by proprioception")
     ap.add_argument("--no-world-model", action="store_true",
-                    help="plan as if the arm followed every command, without the LeWM's forecast")
-    ap.add_argument("--save-inputs", action="store_true", help="keep the adapter's per-block model state snapshots")
+                    help="ablation: assume perfect tracking of all commands instead of using the prediction of the "
+                         "LeWM")
+    ap.add_argument("--save-inputs", action="store_true", help="store the model state of the adapter for every "
+                                                               "segment")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

@@ -1,11 +1,12 @@
-"""Procedural table and background textures, drawn as PNG files into sim/assets/textures/ (deterministic) the first time a
-scene needs them.
+"""Procedural table and background textures, rendered as PNG files into sim/assets/textures/ (deterministic) when a
+scene needs them for the first time.
 
-Two disjoint sets, as LIBERO-plus keeps its new textures away from training: TRAIN textures appear in the pre-training
-scenes; EXAM textures appear only in the exam's background category. The fish demonstrations used `wood_demo`, a light wood like our robot
-table; the real-to-sim trials and the exam use `wood_robot`, the same wood as dark as the robot's camera shows it.
+Two disjoint sets, since LIBERO-plus also excludes its new textures from training: TRAIN textures occur in the
+pre-training scenes; EXAM textures occur only in the background category of the evaluation. The fish demonstrations used
+`wood_demo`, a light wood similar to the table of our robot; the real-to-sim trials and the evaluation use `wood_robot`,
+the same wood as dark as in the images of the robot.
 
-  python -m sim.textures          # draws them again
+  python -m sim.textures          # renders them again
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ def _fbm(rng, size, octaves=4, base=64):
 
 
 def wood(rng, color, dark=0.72, rings=14.0, warp=6.0):
-    """Wood grain along the picture's x axis."""
+    """Wood grain along the x axis of the image."""
     y = np.linspace(0, 1, SIZE)[:, None]
     n = _fbm(rng, SIZE, 4, 128)
     grain = 0.5 + 0.5 * np.sin(2 * np.pi * (rings * y + warp * n * 0.25 + 0.02 * np.arange(SIZE)[None, :] / SIZE))
@@ -121,7 +122,7 @@ def make(kind, rng):
 
 
 def _whole(name, write):
-    """Put a finished file in place at once: several processes may draw the same ones side by side."""
+    """Puts a completed file in place atomically: several processes may render the same ones in parallel."""
     part = TEX_DIR / f"{os.getpid()}.part"
     write(part)
     os.replace(part, TEX_DIR / name)
@@ -140,7 +141,7 @@ def build(n_train=48, n_exam=24, seed=20261107):
         _whole(name, lambda part: Image.fromarray((img * 255).astype(np.uint8)).save(part, format="PNG"))
     rng = np.random.default_rng(seed)
     index = dict(train=[], exam=[])
-    # our robot's table: light wood, grain along the table's long side
+    # the table of our robot: light wood, grain along its long side
     demo = wood(np.random.default_rng(7), (0.86, 0.80, 0.68), dark=0.88, rings=9.0, warp=4.0)
     save(demo, "wood_demo.png")
     index["demo"] = "wood_demo.png"

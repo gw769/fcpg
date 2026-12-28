@@ -1,19 +1,20 @@
-"""The SO-101 arm for the simulation: the official MuJoCo model (third_party/so_arm100, Apache-2.0) with three additions,
-made here in code so that the official file stays as it is:
+"""The SO-101 arm of the simulation: the official MuJoCo model (third_party/so_arm100, Apache-2.0) with three additions,
+made here in code, so that the official file remains unchanged:
 
-1. Our robot's fingers (sim/fingers.py): the official jaws are cut at the fingers' base and the robot's triangular
-   fingers (their outline, 2-3 cm high) stand in their place, apexes at the released code's fingertip points.
-2. Collision groups. The official collision geoms are the convex hulls of the printed parts; what stays of the two
-   gripper parts (gripper body, moving jaw) does not touch movable objects (its hull reaches between the jaws). The
-   fingers (convex) touch everything but the arm, and a box pad on each finger's inner face holds what the jaws
-   grip. Every other part of the arm touches everything, as in the official model.
-3. The wrist camera, fixed to the gripper, fitted to our robot's wrist pictures and calibration.
+1. The fingers of our robot (sim/fingers.py): the official jaws are cut at the base of the fingers and replaced by the
+triangular fingers of the robot (their outline, 2-3 cm high), with the apexes at the fingertip points of the released
+code.
+2. Collision groups. The official collision geoms are the convex hulls of the printed parts; what remains of the two
+gripper parts (gripper body, moving jaw) does not collide with movable objects (its hull extends between the jaws). The
+fingers (convex) collide with everything but the arm, and a box-shaped pad on the inner face of each finger holds the
+grasped object. Every other part of the arm collides with everything, as in the official model.
+3. The wrist camera, fixed to the gripper, fitted to the wrist images and the calibration of our robot.
 
-Bits of contype / conaffinity (two geoms touch when one's contype shares a bit with the other's conaffinity):
-  1 static world (table, containers fixed in place), 2 movable objects, 4 jaw pads (movable objects only), 8 arm
-  links, 16 gripper parts, 32 fingers. The static world's contact outranks the fingers' (priority 1, sim/scene.py):
-  the fingers stop on the table as the robot's do (the code reads them -1.8 mm over its table at the median of the
-  robot trials' lowest blocks, never below -10).
+Bits of contype / conaffinity (two geoms collide when one's contype shares a bit with the other's conaffinity): 1 static
+world (table, containers fixed in place), 2 movable objects, 4 finger pads (movable objects only), 8 arm links, 16
+gripper parts, 32 fingers. The contact parameters of the static world outrank those of the fingers (priority 1,
+sim/scene.py): the fingers stop on the table as those of the robot do (the code reads them -1.8 mm above its table at
+the median of the lowest segments of the robot trials, never below -10).
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ COLLISION = {                                   # name: (contype, conaffinity)
 GRIPPER_BODIES = ("gripper", "moving_jaw_so101_v1")
 
 # The fingertips (the fingers' apexes, sim/fingers.py) reach about 7 mm beyond the gripperframe site along the fingers;
-# the scripted teacher keeps the site this much (and 2 mm more) above the table.
+# the scripted expert keeps the site this much (and 2 mm more) above the table.
 TIP_BEYOND_SITE = 0.010
 # Our robot's fingers are soft: the pads give way by a few millimetres as the fingers'
 # faces do (solref 0.015, solimp over 6 mm), and they outrank the objects' own contact settings (priority 3 over the
@@ -55,7 +56,7 @@ FINGER_CONTACT = dict(condim="3", friction="1.0 0.01 0.001", solref="0.01 1", so
 JAW_MESHES = {"wrist_roll_follower_so101_v1": "fixed", "moving_jaw_so101_v1": "moving"}
 
 # Wrist camera in the gripper body frame, fitted together with the fingers: the fingers' outlines cover the robot's
-# fingers in six wrist pictures of a session (overlap 0.61) and the apexes fall 6.5 px (640 x 480) from where the robot's
+# fingers in six wrist images of a session (overlap 0.61), and the apexes are 6.5 px (640 x 480) from where the robot's
 # wrist calibration puts the fingertips.
 WRIST_CAMERA = dict(pos="-0.00679 0.03952 -0.02324", xyaxes="0.99878 0.04533 0.01947 -0.03689 0.94836 -0.31503",
                     fovy="49.30")
@@ -115,7 +116,7 @@ def arm_elements() -> tuple[ET.Element, ET.Element, ET.Element, list[ET.Element]
             pos, quat = ([float(v) for v in placed[name][k].split()] for k in (0, 1))
             cut = fingers.OUT_DIR / f"{name}-cut-L{fingers.FINGER['L'] * 1000:.1f}mm.stl"
             if not cut.exists():
-                part = cut.with_name(f"{os.getpid()}.part")          # several processes may cut it side by side
+                part = cut.with_name(f"{os.getpid()}.part")          # several processes may cut it in parallel
                 fingers.cut_mesh(path, part, pos, quat, JAW_MESHES[name])
                 os.replace(part, cut)
             mesh.set("name", name)

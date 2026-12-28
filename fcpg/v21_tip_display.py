@@ -172,7 +172,7 @@ def tip_record(pair, source, image_time, q, *, reason=None, fk_m_px=None):
             or np.linalg.norm(pair[0]-pair[1]) < 1e-6):
         result['reason'] = 'invalid or out-of-frame candidate; no clipping/FK-fallback'
         return result
-    # M on the picture = midpoint of the F–G segment actually drawn.
+    # M on the image = midpoint of the F–G segment actually drawn.
     mid = pair.mean(axis=0)
     result.update(available=True, fm_px=pair.tolist(), m_px=mid.tolist())
     if result.get('fk_m_px') is not None:
@@ -320,7 +320,7 @@ class TipDisplay:
                     rec['fk_fm_px'] = fk.tolist()
                     rec['fk_based'] = True
                     rec['accuracy_verified'] = False
-                    # An off-frame tip stays out of the measurement. The picture
+                    # An off-frame tip stays out of the measurement. The image
                     # still shows F/G, pinned to the border when a point leaves it.
                     if (rec.get('fm_px') is None and fk.shape == (2, 2)
                             and np.isfinite(fk).all()):

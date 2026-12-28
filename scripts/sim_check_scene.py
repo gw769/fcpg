@@ -1,5 +1,5 @@
-"""Render the fish scene from both cameras at HOME and at IK poses above the fish into one sheet, to compare with
-the robot's pictures.
+"""Renders the fish scene from both cameras at HOME and at inverse-kinematics configurations above the fish into one
+sheet, for comparison with the images of the robot.
 
   MUJOCO_GL=egl python scripts/sim_check_scene.py OUT.png
 """
@@ -26,7 +26,7 @@ def main():
     fish, _ = env.pose("fish")
     home_q = env.to_radians(tasks.HOME)
     poses = [("HOME", tasks.HOME)]
-    yaw = tasks.DEMO_PLACEMENT["yaw"] + math.pi / 2           # close across the fish's body
+    yaw = tasks.DEMO_PLACEMENT["yaw"] + math.pi / 2           # closing direction across the body of the fish
     azimuth = math.atan2(fish[1], fish[0])
     for label, height, tilt in (("above 15 cm", 0.15, 0.35), ("above 6 cm", 0.06, 0.25), ("grasp", 0.016, 0.2)):
         target = np.array([fish[0] + 0.02 * math.cos(tasks.DEMO_PLACEMENT["yaw"]),

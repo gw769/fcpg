@@ -2,13 +2,13 @@
 
 The drop zone is registered in the column view only. In the wrist it is matched with its role prototype from that
 column registration (audit doc V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.14); V21_TARGET_SITES asks the service's
-target localization for it. 14.14 found every wrist picture with the box at 0.39-0.59 against the 0.35 floor and every
+target localization for it. 14.14 found every wrist image with the box at 0.39-0.59 against the 0.35 floor and every
 one without it at 0.30-0.32 on the 10/16 recordings it checked; over all 171 jaws-shut blocks after the grasp in the
 10/16 control sessions that prototype put 42 of its 109 reports off the box, most on the jaws (training overhaul doc
 V21_FCPG_ACTOR_TRAINING_OVERHAUL_20261012.md section 17.6).
 
 A wrist-view registration of the drop zone replaces that role prototype in the wrist when one is given
-(wrist_drop_zone=, a file from scripts/register_v21_wrist_drop_zone.py: one crop of the box from one wrist picture, as
+(wrist_drop_zone=, a file from scripts/register_v21_wrist_drop_zone.py: one crop of the box from one wrist image, as
 an operator would click it; on the same 171 blocks 1 of its 63 reports was off the box). It is matched with the same
 frozen grounder, jaw pixels and visibility floor, and stays out of the persisted profile, whose drop zone remains
 column-only for every other service and for fcpg/v21_object_relative.py's place token."""

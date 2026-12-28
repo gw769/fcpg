@@ -1,7 +1,8 @@
-"""The simulated arm's wrist camera, known exactly, and the arm's joints as the robot's encoders measure them.
+"""The wrist camera of the simulated arm, known exactly, and the joints of the arm as measured by the encoders of the
+robot.
 
-On the robot the planner uses a wrist response fitted to recorded motion; the simulator can give it the camera it renders
-with. The camera and the kinematics only: where the fish or the box is still comes from the pictures.
+On the robot the planner uses a wrist response fitted to recorded motion; the simulator can provide the camera it
+renders with. Camera and kinematics only: the positions of the fish and the box are still obtained from the images.
 """
 from __future__ import annotations
 
@@ -11,12 +12,13 @@ import numpy as np
 from .scene import TABLE_Z
 from .so101 import robot_joint_ranges
 
-PICTURE = 224                                   # the models' square picture: 640 x 480 scaled to 224 x 168 and padded
+PICTURE = 224                           # the square input image of the models: 640 x 480 scaled to 224 x 168 and padded
 NEAR_M = 1e-5
 
 
 def measure_as_encoders(kinematics):
-    """Read the arm's units -100..100 over each joint's calibrated range instead of the model file's."""
+    """Interprets the units -100..100 of the arm over the calibrated range of each joint instead of that of the model
+    file."""
     low, high = robot_joint_ranges()
     kinematics.all_joint_ranges = np.array(kinematics.all_joint_ranges, dtype=np.float64)
     kinematics.all_joint_ranges[:5] = np.stack((low, high), axis=1)
@@ -25,7 +27,7 @@ def measure_as_encoders(kinematics):
 
 
 class WristCamera:
-    """cast(q, pixel, plane height) and mm_per_px(q, point), as the planner asks (AlignmentCEM's wrist_camera)."""
+    """cast(q, pixel, plane height) and mm_per_px(q, point), as used by the planner (wrist_camera of AlignmentCEM)."""
 
     def __init__(self, env):
         self.env, self.data = env, mujoco.MjData(env.model)
@@ -41,7 +43,7 @@ class WristCamera:
         return self.data.cam_xpos[self.camera].copy(), axes
 
     def cast(self, q, pixel, plane_z):
-        """Where the pixel's ray meets the horizontal plane at plane_z, or None when it does not."""
+        """The intersection of the pixel's ray with the horizontal plane at plane_z, or None."""
         origin, axes = self.frame(q)
         ray = axes @ np.r_[(np.asarray(pixel, np.float64) - PICTURE / 2.) / self.focal, 1.]
         if not np.isfinite(ray).all() or abs(ray[2]) <= 1e-9:
@@ -63,7 +65,7 @@ class WristCamera:
 
 
 def rotation_vector(rotation):
-    """[3, 3] -> axis times angle [3] (sim/realcams.rodrigues turned round)."""
+    """[3, 3] -> axis times angle [3] (inverse of sim/realcams.rodrigues)."""
     quaternion, vector = np.empty(4), np.empty(3)
     mujoco.mju_mat2Quat(quaternion, np.asarray(rotation, np.float64).reshape(9))
     mujoco.mju_quat2Vel(vector, quaternion, 1.)
@@ -71,7 +73,8 @@ def rotation_vector(rotation):
 
 
 def wrist_response(env, kinematics):
-    """The planner's wrist response (fcpg/v21_alignment_cem.GeometricResponse) from the simulated camera's mounting."""
+    """The wrist response of the planner (fcpg/v21_alignment_cem.GeometricResponse) from the mounting of the simulated
+    camera."""
     from fcpg.v21_alignment_cem import GeometricResponse
     model, data = env.model, mujoco.MjData(env.model)
     mujoco.mj_kinematics(model, data)
@@ -84,7 +87,7 @@ def wrist_response(env, kinematics):
     theta = np.r_[focal, PICTURE / 2., PICTURE / 2., rotation_vector(mount), offset, TABLE_Z, 0., 0.]
 
     def jaw(states):
-        """[n, 6] or [6] measured joints -> the jaw midpoint's pixel in the wrist picture."""
+        """[n, 6] or [6] measured joints -> the jaw midpoint's pixel in the wrist image."""
         q = np.asarray(states, np.float64).reshape(-1, 6)
         pose, points = kinematics.forward_gripper_poses(q), kinematics.forward_anchors(q)[:, 0]
         axes = pose[:, :3, :3] @ mount

@@ -5,13 +5,13 @@ The same eight numbers as fcpg/v21_object_relative.py, so the Actor's existing o
 
     [available, score, dx, dy, length, width, cos 2theta, sin 2theta]
 
-computed from a binary mask of the thing to grasp in the wrist picture:
-- dx, dy: the mask's centre minus a reference point, in units of the picture's long side (= letterbox224 pixels / 224,
-  the object token's unit). The reference is where the jaws hold the thing: in the Archive labels (hindsight) the mean
-  centre of the same thing's outline over its held pictures, so (0, 0) means "where it will sit in the jaws".
+computed from a binary mask of the object to grasp in the wrist image:
+- dx, dy: the mask's centre minus a reference point, in units of the image's long side (= letterbox224 pixels / 224,
+  the object token's unit). The reference is where the jaws hold the object: in the Archive labels (hindsight) the mean
+  centre of the same object's outline over its held images, so (0, 0) means "where it will sit in the jaws".
 - length, width: the extents along and across the mask's main axis (sqrt(12 x variance), the sides of a rectangle with
   the mask's second moments), same unit.
-- theta: the main axis against the picture's x axis (the jaws of an SO-101 wrist camera open along it), modulo pi.
+- theta: the main axis against the image's x axis (the jaws of an SO-101 wrist camera open along it), modulo pi.
 - score: 1 for an accepted outline.
 Pure functions of the mask and the numbers given; no learned state, no robot I/O.
 """
@@ -42,7 +42,7 @@ def mask_geometry(mask):
 
 
 def picture_geometry(mask, picture_hw):
-    """mask_geometry in the pixels of the picture the mask was cut from ([h, w]); the mask may be smaller (a quarter-size
+    """mask_geometry in the pixels of the image the mask was cut from ([h, w]); the mask may be smaller (a quarter-size
     outline) with the same aspect."""
     found = mask_geometry(mask)
     if found is None:
@@ -57,7 +57,7 @@ def picture_geometry(mask, picture_hw):
 
 
 def cue_vector(geometry, reference_xy, picture_hw, score=1.):
-    """The eight numbers for one picture's geometry (picture_geometry) against the reference point (picture pixels)."""
+    """The eight numbers for one image's geometry (picture_geometry) against the reference point (image pixels)."""
     out = np.zeros(DIM, np.float32)
     if geometry is None or reference_xy is None:
         return out
@@ -72,7 +72,7 @@ def cue_vector(geometry, reference_xy, picture_hw, score=1.):
 
 
 def held_reference(geometries):
-    """The reference point: the mean centre of the held pictures' geometries (None entries skipped), or None."""
+    """The reference point: the mean centre of the held images' geometries (None entries skipped), or None."""
     centres = [(g[0], g[1]) for g in geometries if g is not None]
     if not centres:
         return None
@@ -109,7 +109,7 @@ def attach_archive_cues(source, layout, directory):
     source.archive_object_cues_follow_layout = True
     place = Path(directory) / 'archive_place_cue.npy'
     if place.exists():
-        # section 17.117: where the held thing is put, on the same camera and against the same reference
+        # section 17.117: where the held object is put, on the same camera and against the same reference
         table = np.load(place)
         if table.shape != (source.archive.endpoint_count, DIM) or not np.isfinite(table).all():
             raise ValueError('the Archive place cue table must be finite [Archive endpoints, 8]')

@@ -182,11 +182,11 @@ def build_parser():
                         'where the Actor itself travels (default: those pass unchanged, fcpg/v21_alignment_cem.TRAVEL)')
     p.add_argument('--alignment-roll', action='store_true',
                    help='11/03: with the jaws open and aimed at the fish, the CEM also turns the wrist roll so the '
-                        'jaws close across it: the fish\'s axis from the column picture and the jaw line by forward '
+                        'jaws close across it: the fish\'s axis from the column image and the jaw line by forward '
                         'kinematics, both on the table (fcpg/v21_alignment_cem.py align_roll; needs the geometric '
                         'response and --alignment-box-solid)')
     p.add_argument('--alignment-box-solid', type=Path, default=None, metavar='COLUMN_CAMERA',
-                   help='training overhaul doc section 17.118: measure the box as a solid from the column picture with '
+                   help='training overhaul doc section 17.118: measure the box as a solid from the column image with '
                         'this column self-calibration (v21-column-self-calibration-v1) and aim the shut jaws over its '
                         'centre (needs --box-finder-model)')
     p.add_argument('--grip-latch', action='store_true',

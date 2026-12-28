@@ -1,14 +1,16 @@
-"""Trains the reader and the Actor.
+"""Training of the reader and the Actor.
 
 usage: python train_actor.py --data FOLDER [FOLDER ...] --settings models/actor.pt --out FOLDER
-  then, with more demonstrations of a new kind among the usual ones:
+  second phase, with a fixed share of additional demonstrations of a new kind:
        python train_actor.py --data FOLDER NEW --settings models/actor.pt --init FIRST/actor.pt --share NEW=0.15 \
            --after-mistakes NEW=0.7 --steps 12000 --lr 5e-5 --warmup 500 --out SECOND
 
---settings gives the words, the joint ranges and the usual step of every joint, not the weights. The released Actor:
-100,000 steps of 256 moments from random weights in one go, about eleven hours on one RTX PRO 6000 (55 GB), then 12,000
-steps as in the second line, half an hour. Every step shows moments with 0 to 3 half seconds behind them. The weights
-that are kept are a running mean. Nothing is chosen on the way: the last step is used."""
+--settings provides the vocabulary, the joint ranges and the typical increment of every joint, not the weights. The
+released Actor: phase 1, 100,000 steps with a batch size of 256 from random initialization, about eleven hours on one
+RTX PRO 6000 (55 GB); phase 2, 12,000 steps as in the second command, half an hour. The samples of a batch have 0 to 3
+preceding action segments as history. The saved weights are an exponential moving average. There is no checkpoint
+selection: the final step is used.
+"""
 import argparse
 import json
 import queue
@@ -26,7 +28,7 @@ BF16 = dict(device_type="cuda", dtype=torch.bfloat16, cache_enabled=False)
 
 
 class Average:
-    """the running mean of the weights"""
+    """exponential moving average of the weights"""
 
     def __init__(self, parameters, keep=0.999):
         self.parameters, self.keep, self.n = parameters, keep, 0
@@ -38,14 +40,14 @@ class Average:
             1 - min(self.keep, (1 + self.n) / (10 + self.n)))
 
     def swap(self):
-        """the mean in the place of the weights; a second call puts them back"""
+        """exchanges the weights and their moving average; a second call restores them"""
         for p, m in zip(self.parameters, self.mean):
             p.data, m.data = m.data, p.data
 
 
 def loss_of(commands, learn, q, there, step):
-    """Smooth L1 of the positions and, with a fifth of the weight, of the changes from command to command, in usual
-    steps."""
+    """Smooth L1 loss of the positions and, weighted by one fifth, of the increments between commands, in units of the
+    typical increment."""
     change = lambda c: torch.diff(torch.cat((q[:, None], c), 1), dim=1) / step
     off = F.smooth_l1_loss(commands / step, learn / step, reduction="none") + 0.2 * F.smooth_l1_loss(
         change(commands), change(learn), reduction="none")
@@ -54,7 +56,7 @@ def loss_of(commands, learn, q, there, step):
 
 @torch.no_grad()
 def errors(policy, episodes, chosen, step, moments=1024):
-    """How far the commands are from the teacher's in episodes that are kept apart, in usual steps."""
+    """Deviation from the commands of the expert on held-out episodes, in units of the typical increment."""
     rng, sums = np.random.default_rng(5), {}
     chosen = chosen[rng.permutation(len(chosen))[:120]]
     card = Card(episodes, int(sum(episodes.length[e] // BLOCK + 1 for e in chosen)))
@@ -86,10 +88,10 @@ def errors(policy, episodes, chosen, step, moments=1024):
 
 
 class Cap:
-    """A head of the attention that has made up its mind gets almost no gradient any more, but always in the same
-    direction, and AdamW divides by its size: its matrices grow without end, until one picture for which two keys
-    are equal throws the training off. So no head's matrix for questions or keys grows beyond `limit` times its
-    first size."""
+    """Bound on the query and key matrices of every attention head. A saturated head receives almost no gradient, but
+    always in the same direction, and AdamW normalizes by its magnitude: the matrices grow without bound, until an
+    image with two nearly equal keys destabilizes the training. Therefore no query or key matrix may exceed `limit`
+    times its initial norm."""
 
     def __init__(self, module, limit):
         self.of = [m for m in module.modules() if isinstance(m, torch.nn.MultiheadAttention)]
@@ -97,7 +99,7 @@ class Cap:
 
     @staticmethod
     def size(m):
-        """-> [2: questions and keys, heads]"""
+        """-> [2: query and key matrices, heads]"""
         w = torch.cat((m.in_proj_weight, m.in_proj_bias[:, None]), 1).detach()[:2 * m.embed_dim]
         return w.unflatten(0, (2, m.num_heads, -1)).flatten(2).norm(dim=-1)
 
@@ -114,22 +116,25 @@ def main():
     ap.add_argument("--data", nargs="+", required=True)
     ap.add_argument("--settings", required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--tasks", help="json {instruction: [things that have to be carried]}, see data.parts")
-    ap.add_argument("--weights", help="json {instruction: how often}")
+    ap.add_argument("--tasks", help="json {instruction: [objects to be transported]}, see data.parts")
+    ap.add_argument("--weights", help="json {instruction: sampling weight}")
     ap.add_argument("--steps", type=int, default=100_000)
     ap.add_argument("--batch", type=int, default=256)
-    ap.add_argument("--lr", type=float, default=1.6e-4, help="the reader gets half of it")
+    ap.add_argument("--lr", type=float, default=1.6e-4, help="learning rate; half of it for the reader")
     ap.add_argument("--warmup", type=int, default=1000)
-    ap.add_argument("--pictures", type=int, default=12_000, help="pairs of pictures on the card, 0.65 MB each")
-    ap.add_argument("--renew", type=float, default=3.0, help="episodes exchanged on the card in every step")
-    ap.add_argument("--hide", type=float, default=0.2, help="share of the patches that are blanked")
+    ap.add_argument("--pictures", type=int, default=12_000, help="image pairs in GPU memory, 0.65 MB each")
+    ap.add_argument("--renew", type=float, default=3.0, help="episodes exchanged in GPU memory in every step")
+    ap.add_argument("--hide", type=float, default=0.2, help="fraction of masked patches")
     ap.add_argument("--save-every", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--resume", action="store_true", help="go on from the last saved state in --out")
-    ap.add_argument("--init", help="begin with the weights of this file instead of random ones")
-    ap.add_argument("--share", nargs="*", default=[], help="FOLDER=SHARE: this share of the moments comes from there")
-    ap.add_argument("--after-mistakes", nargs="*", default=[], help="FOLDER=SHARE: of the moments of this folder's "
-        "episodes that begin with a mistake, this share comes from right after it (elsewhere 0.3)")
+    ap.add_argument("--resume", action="store_true", help="resume from the last saved state in --out")
+    ap.add_argument("--init", help="initialize with the weights of this file instead of randomly")
+    ap.add_argument("--share", nargs="*", default=[], help="FOLDER=SHARE: fraction of the samples drawn from this "
+                                                           "folder")
+    ap.add_argument("--after-mistakes", nargs="*", default=[], help="FOLDER=SHARE: for the episodes of this folder "
+                                                                    "that begin with an erroneous motion, fraction of "
+                                                                    "the samples drawn from the segments immediately "
+                                                                    "after it (otherwise 0.3)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -190,7 +195,7 @@ def main():
             g["lr"] = args.lr * g["times"] * min(step / args.warmup,
                 max(0.0, (args.steps - step) / (args.steps - args.warmup)))
         now = float(loss)
-        if usual is None or now < 2 * usual or passed >= 20:            # a batch with a sudden large loss is left out
+        if usual is None or now < 2 * usual or passed >= 20:            # batches with a sudden large loss are skipped
             optimizer.step()
             cap()
             average.update()

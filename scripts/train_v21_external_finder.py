@@ -1,14 +1,17 @@
-"""Train the external camera's object finder further, on pictures of scripts/make_finder_pictures.py.
+"""Fine-tuning of the object localization network for the external camera, on the images of
+scripts/make_finder_pictures.py.
 
 python scripts/train_v21_external_finder.py models/external-finder.pt --pictures TRAIN --held-out HELD_OUT --work WORK
 
-It starts from models/object-finder.pt, the finder of both cameras (fcpg/v21_object_finder.py; same network, same loss),
-which the wrist camera keeps. In each picture it is asked for the thing and for the container by the mean DINOv3-L feature
-under their outlines in the demonstration pictures, and for those of another scene, which are not there. The pictures go
-through the frozen DINOv3-L once, exactly as in the live system; their tokens are kept in WORK.
+The training starts from models/object-finder.pt, the network for both cameras (fcpg/v21_object_finder.py; same
+architecture, same loss), which remains in use for the wrist camera. For each image the network is queried for the
+object and for the container, conditioned on the mean DINOv3-L feature within their masks in the demonstration images,
+and for those of another scene, which are absent. The images are encoded once by the frozen DINOv3-L, exactly as in the
+live system; their tokens are stored in WORK.
 
---held-out: pictures of exam scenes (never trained on); --references names the folder with the reference files of their new
-things (sim/demonstrations.py); the fish and the paper box have models/object-finder-references.npz.
+--held-out: images of evaluation scenes (never used for training); --references names the folder with the reference
+files of their unseen objects (sim/demonstrations.py); the fish and the paper box have
+models/object-finder-references.npz.
 """
 from __future__ import annotations
 
@@ -34,8 +37,8 @@ BATCH, RATE, WARM_UP = 96, 4e-4, 200
 
 
 def encode(folder, work, device):
-    """The tokens of a folder's pictures and the references its demonstration pictures give, one file per file; those
-    already there stay. -> the files"""
+    """The tokens of a folder's images and the reference features from its demonstration images, one file per file;
+    existing ones are kept. -> the files"""
     from fcpg.v21_live_encoder import ModelTokens, dinov3_int8_with_prefix
     encoder, out = None, []
     work.mkdir(parents=True, exist_ok=True)
@@ -65,13 +68,15 @@ def encode(folder, work, device):
 
 
 def _reference(tokens, patches):
-    """[2, 1024] the feature by the first demonstration scene's pictures and by the second's (zeros: not seen in it)."""
+    """[2, 1024] the reference feature from the images of the first demonstration scene and from those of the second
+    (zeros: not visible in it)."""
     pairs = [finder.reference(tokens[i:i + 2], patches[i:i + 2]) for i in (0, 2)]
     return np.stack([np.zeros(1024, np.float32) if r is None else r for r in pairs])
 
 
 class Pictures:
-    """The encoded pictures on the graphics card, the two outlines in each, and what the finder is told of the two."""
+    """The encoded images in GPU memory, the two masks of each, and the reference features on which the network is
+    conditioned."""
 
     def __init__(self, paths, device, references=None):
         files = [np.load(p) for p in paths]
@@ -101,7 +106,7 @@ class Pictures:
 
 
 def exam_references(folder):
-    """scene id of make_finder_pictures.py --exam -> [2, 1024] the thing's and the container's external reference."""
+    """scene id of make_finder_pictures.py --exam -> [2, 1024] external reference features of object and container."""
     def of(number):
         from sim import exam
         group, index = exam.CATEGORIES[number // 100000], number % 100000
@@ -112,7 +117,8 @@ def exam_references(folder):
 
 
 def told_of(data, scenes, which):
-    """One reference per question: of one demonstration scene, of the other, or of both; those not seen in one count not."""
+    """One reference feature per query: from one demonstration scene, from the other, or from both; scenes without a
+    visible object are excluded."""
     both = data.told[scenes, which]                                                         # [n, 2, 1024]
     there = (both.abs().sum(-1) > 0).float()
     pick = torch.randint(0, 3, (len(scenes),), device=both.device)
@@ -125,10 +131,10 @@ def loss_of(model, data, rows):
     n, device = len(rows), rows.device
     which = torch.cat((torch.zeros(n, dtype=torch.long), torch.ones(n, dtype=torch.long), torch.randint(0, 2, (n,)))).to(device)
     scenes = data.scene[rows].repeat(3)
-    scenes[2 * n:] = data.scene[torch.randint(0, len(data), (n,), device=device)]           # another scene's: not there
+    scenes[2 * n:] = data.scene[torch.randint(0, len(data), (n,), device=device)]      # from another scene: absent here
     told = told_of(data, scenes, which)
     own = told_of(data, data.scene[rows], which[2 * n:])
-    same = F.cosine_similarity(told[2 * n:], own, dim=-1) > .8                              # unless it looks the same
+    same = F.cosine_similarity(told[2 * n:], own, dim=-1) > .8                       # unless the appearance is the same
     wanted = data.outlines[rows.repeat(3), which].float() / 255.
     wanted[2 * n:] = 0.
     ask = torch.cat((torch.ones(2 * n, dtype=torch.bool, device=device), ~same)) & (told.abs().sum(-1) > 0)
@@ -147,7 +153,8 @@ def loss_of(model, data, rows):
 
 @torch.no_grad()
 def judge(model, data, rows):
-    """Per question the overlap of the found cells with the true ones, where the picture shows at least 5 cells of it."""
+    """Per query the intersection over union of predicted and true cells, for images that show at least 5 cells of the
+    object."""
     said = []
     for which, name in enumerate(("thing", "container")):
         overlap = []
@@ -169,7 +176,7 @@ def main():
     ap.add_argument("--pictures", type=Path, nargs="+", required=True)
     ap.add_argument("--held-out", type=Path, nargs="*", default=[])
     ap.add_argument("--references", type=Path, default=None)
-    ap.add_argument("--work", type=Path, required=True, help="where the tokens are kept")
+    ap.add_argument("--work", type=Path, required=True, help="folder in which the tokens are stored")
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
@@ -180,7 +187,7 @@ def main():
     data = Pictures([p for f in args.pictures for p in folders[f]], device)
     tests = {f.name: Pictures(folders[f], device, exam_references(args.references)) for f in args.held_out}
     scenes = np.unique(data.ids[:, 0])
-    aside = np.isin(data.ids[:, 0], scenes[::50])                               # every 50th scene is not trained on
+    aside = np.isin(data.ids[:, 0], scenes[::50])                               # every 50th scene is held out
     train, other = (torch.from_numpy(np.flatnonzero(m)).to(device) for m in (~aside, aside))
     model, blob = finder.load(model_files.FINDER, device)
     average, _ = finder.load(model_files.FINDER, device)

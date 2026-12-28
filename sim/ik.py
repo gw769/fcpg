@@ -1,7 +1,7 @@
-"""Inverse kinematics of the gripperframe site (the fingertip midpoint) for the scripted teacher.
+"""Inverse kinematics of the gripperframe site (the fingertip midpoint) for the scripted expert.
 
-Damped least squares on position and orientation over the five arm joints, from MuJoCo's site Jacobian. The site's
-x axis runs along the fingers (the tool direction) and its z axis is the direction in which the jaws close.
+Damped least squares on position and orientation over the five arm joints, from MuJoCo's site Jacobian. The x axis of
+the site runs along the fingers (the tool direction), and its z axis is the closing direction of the gripper.
 """
 from __future__ import annotations
 

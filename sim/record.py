@@ -1,7 +1,7 @@
-"""Run one scripted episode and keep what a recording keeps, at 30 Hz.
+"""Runs one scripted episode and records it at 30 Hz.
 
-Per frame t: the readback (joints at t, before the command), the command sent at t, the teacher's phase and the full
-simulator state (qpos), from which both camera pictures of any frame can be drawn again later.
+Per frame t: the readback (joints at t, before the command), the command sent at t, the phase of the expert and the full
+simulator state (qpos), from which the images of both cameras can be rendered later.
 """
 from __future__ import annotations
 
@@ -43,6 +43,6 @@ def run_episode(scene, seed, *, target, container, home_units, style=None, max_s
 
 
 def lifted_and_back(env, target):
-    """Lift task: it was held up during the episode (the teacher checked) and rests on the table again."""
+    """Lift task: the object was lifted during the episode (checked by the expert) and rests on the table again."""
     pos, _ = env.pose(target)
     return not any(env.pad_contacts(target))

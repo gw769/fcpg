@@ -1,8 +1,8 @@
-"""Things on the table: random objects and containers, and the task's own red toy fish, paper box and blue tube.
+"""Objects on the table: random objects and containers, and the red toy fish, paper box and blue tube of the task.
 
-Every thing is a list of primitive geoms (and a few convex meshes) in its own frame, z = 0 at its bottom, so the
-scene can be written as MuJoCo XML on any machine from a JSON description. No random object has a tail or a
-fish-like body: the fish stays the only one.
+Every object is a list of primitive geoms (and a few convex meshes) in its own frame, z = 0 at its bottom, so that the
+scene can be written as MuJoCo XML on any machine from a JSON description. No random object has a tail or a fish-like
+body: the fish remains the only one.
 """
 from __future__ import annotations
 
@@ -63,8 +63,8 @@ def _stone_mesh(rng, size):
 def random_object(rng, color=None, kind=None):
     """-> dict(kind, color, words, geoms, meshes, half_extent, height, grasp_width, grasp_axis)
 
-    grasp_axis: angle (rad, in the object frame) across which the jaws should close; grasp_width: the object's width
-    along that axis (m). The scripted teacher closes across it; the policy is never told."""
+    grasp_axis: angle (rad, in the object frame) across which the gripper should close; grasp_width: the width of the
+    object along this axis (m). The scripted expert closes across it; the policy does not receive it."""
     kind = kind or OBJECT_KINDS[int(rng.integers(len(OBJECT_KINDS)))]
     color = color or list(COLORS)[int(rng.integers(len(COLORS)))]
     rgb = jitter(rng, COLORS[color], 0.05)
@@ -175,7 +175,7 @@ def random_container(rng, need=0.03, avoid_color=None, kind=None):
         if kind == "bowl":
             g[0] = _cyl((0, 0, 0.002), r, 0.002)
         inner, height, half = (0.7 * r, 0.7 * r), rim, r + 0.004
-    else:   # mat: a flat square to put things on
+    else:   # mat: a flat square
         s = _u(rng, max(0.05, need + 0.02), 0.08)
         g.append(_box((0, 0, 0.0015), (s, s, 0.0015)))
         inner, height, half = (s, s), 0.003, s * 1.42
@@ -186,7 +186,7 @@ def random_container(rng, need=0.03, avoid_color=None, kind=None):
                 height=float(height), half_extent=float(half))
 
 
-# --- the task's own things -------------------------------------------------------------------------------------
+# --- the objects of the task ------------------------------------------------------------------------------------
 
 FISH_RED = (0.90, 0.20, 0.22)
 # A toy the jaws squeeze by a millimetre or two (the soft fingers give way more, sim/so101.py PAD_CONTACT). The softer
@@ -199,10 +199,10 @@ FISH_HEAD_HALF_WIDTH = 0.013
 
 def fish(scale=0.6, head_half_width=FISH_HEAD_HALF_WIDTH, contact=None):
     """The red toy fish: about 11 cm long with its tail fin, lying on its belly, head towards +x in its own frame, a
-    segmented body (as the robot's articulated toy), soft, grasped at the head and front body (the jaws close across
-    it, along y). Geometry drawn at 17 cm and scaled by `scale` (the robot's fish outline measured 55-114 mm and the
-    released code takes fish outlines up to 120 mm). head_half_width (m): the body widened so that the head is this
-    wide on each side (the segments and the side fins in proportion; heights unchanged); contact: in place of
+    segmented body (as the articulated toy of the robot), soft, grasped at the head and front body (the gripper
+    closes across it, along y). Geometry drawn at 17 cm and scaled by `scale` (the fish masks of the robot measured
+    55-114 mm, and the released code accepts masks up to 120 mm). head_half_width (m): the body widened so that the
+    head has this half width (segments and side fins in proportion; heights unchanged); contact: in place of
     FISH_SOFT."""
     a = [*FISH_RED, 1.0]
     b = [0.80, 0.14, 0.16, 1.0]                 # seams between segments, fins
@@ -227,9 +227,9 @@ def fish(scale=0.6, head_half_width=FISH_HEAD_HALF_WIDTH, contact=None):
             x["size"][1] *= wide
         else:
             x["pos"][1] *= wide
-    # What touches: a box with flat sides in each round segment (the robot's soft toy gives the jaws a face to hold;
-    # round segments squeezed by the jaws slipped out of them); the round segments and the fins are
-    # what the cameras see.
+    # Collision geometry: a box with flat sides in each round segment (the soft toy of the robot offers the fingers a
+    # flat face; round segments slipped out of the gripper when squeezed). The round segments and the fins are the
+    # visual geometry.
     for x in list(g):
         x["visual_only"] = True
         if x["type"] == "ellipsoid":
@@ -261,7 +261,7 @@ def paper_box():
 
 
 def blue_tube():
-    """The distractor of the robot trials: a blue tube (like a toothpaste tube) with a white cap."""
+    """The distractor of the robot trials: a blue tube (similar to a toothpaste tube) with a white cap."""
     blue = [0.18, 0.45, 0.88, 1.0]
     g = [_box((0, 0, 0.009), (0.016, 0.045, 0.009), rgba=blue),
          _box((0, -0.045, 0.004), (0.016, 0.006, 0.003), rgba=[0.9, 0.9, 0.9, 1.0]),

@@ -1,8 +1,8 @@
-"""One picture pair per exam category (sim/exam.py items, at their start pose): the wrist and the column pictures as
-the system gets them (the noise category's corruption on the column picture).
+"""One image pair per evaluation category (items of sim/exam.py, at their initial configuration): the wrist and the
+external image as received by the system (in the noise category with the corruption of the external image).
 
   MUJOCO_GL=egl python scripts/sim_exam_sheet.py OUT.png [--index 0] [--category plain --count 4]
-(--category: COUNT items of that category from INDEX on, instead of one item per category)
+(--category: COUNT items of this category from INDEX on, instead of one item per category)
 """
 import argparse
 import sys
@@ -18,7 +18,7 @@ from sim.noise import apply  # noqa: E402
 
 
 def items(category, index, count):
-    """COUNT items from INDEX on, without those that do not exist: some scenes cannot be exchanged left and right."""
+    """COUNT items from INDEX on, without those that do not exist: some scenes have no mirrored counterpart."""
     while count:
         try:
             item = exam.item(category, index)

@@ -94,7 +94,7 @@ class ScratchDinoFeatureBank:
         return (features if as_stored else features.float()), valid
 
     def pictures(self, kind, ids):
-        """17.166 picture memories (fcpg/v21_picture_memory.py features_for): these Archive endpoints' or
+        """17.166 image memories (fcpg/v21_picture_memory.py features_for): these Archive endpoints' or
         demonstration frames' rows through this bank, as load() reads a chain's (an int8 store's rows are multiplied
         on the bank's GPU, fcpg/v21_dequantize.py), as stored (float16) with their views' validity; the host
         source's own reading gives the same values on one CPU core, 4x slower (11/02, 17.170)."""

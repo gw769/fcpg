@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Demo 3 and the Archive development rows for LeWMs: the forecast errors (first 5 steps, all 40) on the development
 demonstration (fish episode 3) and on a fixed sample of the Archive development rows, the same rows and targets for
-every LeWM. A LeWM with memory_pictures=N reads fcpg/v21_picture_memory.py's memory of the last N pictures per camera
-of the row (demo 3: its own earlier frames; an Archive row: its recording's earlier pictures) at the stride given by
+every LeWM. A LeWM with memory_pictures=N reads fcpg/v21_picture_memory.py's memory of the last N images per camera
+of the row (demo 3: its own earlier frames; an Archive row: its recording's earlier images) at the stride given by
 V21_MEMORY_STRIDE (half-seconds, default 1: then its newest three are the chain's own three) and nothing lost; every
 other LeWM reads the chain's memory. A LeWM with the control-setting input is given the planner's setting off [0, 0].
 Usage (V21_ENCODER=dinov3_vitl16): python scripts/eval_v21_lewm_demo3.py RUN OUTPUT.json NAME=CHECKPOINT...

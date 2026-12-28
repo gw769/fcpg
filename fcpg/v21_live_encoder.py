@@ -1,4 +1,4 @@
-"""The model's picture tokens in a live service and its offline replays, as the model was trained on them.
+"""The model's image tokens in a live service and its offline replays, as the model was trained on them.
 
 fcpg/v21_encoder.ENCODER is the encoder of the process. DINOv2-S/14 (the default) is the service's own backbone
 (TrialOwner.dino, fcpg.prod_v18_1_training.extract_dinov2_tokens), as before 10/21. DINOv3-L/16 (V21_ENCODER=dinov3_vitl16;
@@ -51,7 +51,7 @@ def dinov3_int8_with_prefix(model, pictures, device, batch_size):
 
 class ModelTokens:
     """encode(rgb uint8 [n, 224, 224, 3] letterbox) -> float16 [n, PATCHES, DIM], the tokens this process's model reads.
-    With DINOv3-L, last_prefix keeps the same pictures' prefix tokens [n, 5, DIM] (float16) for the task-text finder."""
+    With DINOv3-L, last_prefix keeps the same images' prefix tokens [n, 5, DIM] (float16) for the task-text finder."""
 
     def __init__(self, device, *, dinov2=None, weights=L_WEIGHTS, batch_size=2):
         self.device, self.batch_size, self.encoder = device, int(batch_size), ENCODER

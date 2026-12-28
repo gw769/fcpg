@@ -1,10 +1,10 @@
-"""The simulated arm and cameras behind the robot code.
+"""The simulated arm and cameras below the robot code.
 
-Physics follows the clock the robot is given (sim/clock.py; the computer's own without one): every read, write and
-picture first advances the simulation to the time elapsed since the start, so the robot code's own waits and deadlines
-move the simulated servos as they move the real ones; while the code computes, the arm keeps following its last goal.
-Joint readings are quantized to servo ticks as the
-encoders are; pictures are 640 x 480 RGB through a JPEG round trip (the cameras deliver compressed frames).
+The physics follows the clock given to the robot (sim/clock.py; without one, that of the computer): every read, write
+and image capture first advances the simulation to the time elapsed since the start, so that the waits and deadlines of
+the robot code move the simulated servos as they move the real ones; while the code computes, the arm keeps tracking its
+last goal. Joint readings are quantized to servo ticks, as those of the encoders; images are 640 x 480 RGB after JPEG
+compression (the cameras deliver compressed frames).
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class SimRobot:
             self.env.set_goal(self.goal)
 
     def freeze(self):
-        """Goal := present position (the servo freeze the robot code uses to hold)."""
+        """Goal := present position (the servo hold used by the robot code)."""
         with self.lock:
             self._sync()
             q = self.env.readback()
@@ -70,7 +70,7 @@ class SimRobot:
         return rgb
 
     def truth(self):
-        """Ground truth for judging only (never a model input)."""
+        """Ground truth, for the success criterion only (never a model input)."""
         with self.lock:
             self._sync()
             fish, _ = self.env.pose("fish")

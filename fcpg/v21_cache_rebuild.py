@@ -22,7 +22,7 @@ def episode_job(job):
     if quality_version == REVIEWED_CAMERA_QUALITY_VERSION and review is None:
         raise ValueError('reviewed camera quality requires its exposure manifest')
     row, views, local = job['row'], job['views'], np.asarray(job['local'], np.int64)
-    decode = globals()[DECODERS[job.get('decode', 'in-order')]]   # the same pictures either way (tests/test_v21_skip_decode.py)
+    decode = globals()[DECODERS[job.get('decode', 'in-order')]]   # the same images either way (tests/test_v21_skip_decode.py)
     record = read_recording(row, views)
     if (local < 0).any() or (local >= len(record['time'])).any() or (np.diff(local) <= 0).any():
         raise ValueError('episode endpoint indices must be sorted unique')

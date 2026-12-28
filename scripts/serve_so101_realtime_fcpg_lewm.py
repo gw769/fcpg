@@ -6384,7 +6384,7 @@ def _print_grounding_dry_run(controller: Any, bridge: Any) -> int:
 
     # Write every planning view unconditionally. The frames are what any
     # subsequent diagnosis argues about, so capturing them is cheap insurance
-    # against having to re-run hardware to look at a picture.
+    # against having to re-run hardware to look at an image.
     _dump_planning_frames(plan)
 
     cfg = bridge._config

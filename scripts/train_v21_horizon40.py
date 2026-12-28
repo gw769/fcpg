@@ -261,7 +261,7 @@ def parser():
     p.add_argument('--seed', type=int, default=21004)
     p.add_argument('--response-pack', type=Path)
     p.add_argument('--robot-block-pack', type=Path,
-                   help="10/31: the robot's own completed blocks with their pictures (fcpg/v21_robot_block_pack.py, a "
+                   help="10/31: the robot's own completed blocks with their images (fcpg/v21_robot_block_pack.py, a "
                         'train split): --robot-block-rows of them in every LeWM update, beside the response pack')
     p.add_argument('--robot-block-rows', type=int, default=8)
     p.add_argument('--lewm-controller', action='store_true',
@@ -283,15 +283,15 @@ def parser():
                         'stage from the first update)')
     p.add_argument('--lewm-balanced-inputs', action='store_true',
                    help='17.160: the new full-patch LeWM reads every input on the scale of the others: a LayerNorm on '
-                        'the picture bank in every layer, (active command - joints) / increment, times / 4 s')
+                        'the image bank in every layer, (active command - joints) / increment, times / 4 s')
     p.add_argument('--lewm-command-symlog', action='store_true',
                    help="17.161: with --lewm-balanced-inputs, the command distance through DreamerV3's symlog "
                         '(sign(x) log(1 + |x|)): the 4-second queries\' distances shrink to the joints\' scale')
     p.add_argument('--lewm-sam-labels', type=Path,
-                   help='17.163: the SAM 3.1 label table of the Archive pictures (scripts/build_v21_sam_label_table.py) '
+                   help='17.163: the SAM 3.1 label table of the Archive images (scripts/build_v21_sam_label_table.py) '
                         'for --lewm-attention-weight and --lewm-label-head-weight')
     p.add_argument('--lewm-attention-weight', type=float, default=0.,
-                   help="17.163: weight of -log(the supervised heads' picture-attention mass on the SAM 3.1 object and "
+                   help="17.163: weight of -log(the supervised heads' image-attention mass on the SAM 3.1 object and "
                         'robot), Archive rows only (0 = none)')
     p.add_argument('--lewm-attention-heads', type=int, default=4,
                    help='17.163: heads per layer under the attention penalty (the first ones; 4 of 8)')
@@ -305,36 +305,36 @@ def parser():
     p.add_argument('--lewm-layers', type=int, default=4,
                    help='17.106: layers of the new full-patch LeWM (4 = the deployed LeWM)')
     p.add_argument('--lewm-patch-encoder-layers', type=int, default=0,
-                   help="17.164: self-attention layers of the new full-patch LeWM's own picture encoder over the frozen "
-                        'DINO patches of both cameras and all three pictures, before the queries read them (0 = none)')
+                   help="17.164: self-attention layers of the new full-patch LeWM's own image encoder over the frozen "
+                        'DINO patches of both cameras and all three images, before the queries read them (0 = none)')
     p.add_argument('--lewm-memory-pictures', type=int, default=0,
-                   help='17.166: the new full-patch LeWM reads the last N pictures of each camera (fcpg/v21_picture_'
+                   help='17.166: the new full-patch LeWM reads the last N images of each camera (fcpg/v21_picture_'
                         'memory.py), each pooled into --lewm-memory-tokens tokens, the newest in all its patches (0 = '
-                        'the chain\'s three pictures as before)')
+                        'the chain\'s three images as before)')
     p.add_argument('--lewm-memory-tokens', type=int, default=8,
-                   help='17.166: tokens per picture of the picture memory (RT-1: 8)')
+                   help='17.166: tokens per image of the image memory (RT-1: 8)')
     p.add_argument('--lewm-pose-position', action='store_true',
                    help='11/03: a concatenating LeWM (--lewm-concat-inputs) whose bank also joins each '
-                        'patch\'s position basis x its picture\'s joints as taken and their change since, so the joints '
-                        'as taken can weigh patches, not only whole pictures (fcpg/v21_full_patch_lewm.POSE_POSITION)')
+                        'patch\'s position basis x its image\'s joints as taken and their change since, so the joints '
+                        'as taken can weigh patches, not only whole images (fcpg/v21_full_patch_lewm.POSE_POSITION)')
     p.add_argument('--lewm-concat-inputs', action='store_true',
-                   help='the picture-memory LeWM concatenates '
+                   help='the image-memory LeWM concatenates '
                         'its inputs and the network that reads them reads them as they are: the pool [patch features, '
                         'position code, camera code], the query layers the bank\'s [token, joints at capture, joints '
                         'now, their change, age] and each step as [learned step query, step inputs, recent motion, '
                         'control setting] (Fig. 1 c), in place of added vectors and the FiLM')
     p.add_argument('--lewm-memory-strides', type=int, nargs='+', default=[1, 2, 3],
-                   help="17.166: training draws each row's picture cadence from these half-seconds (the robot's is ~1.2 s)")
+                   help="17.166: training draws each row's image cadence from these half-seconds (the robot's is ~1.2 s)")
     p.add_argument('--lewm-memory-drop', type=float, default=.5,
-                   help='17.166: the share of training rows that lose one camera for its newest pictures (view loss)')
+                   help='17.166: the share of training rows that lose one camera for its newest images (view loss)')
     p.add_argument('--lewm-memory-drop-seconds', type=float, default=5.,
-                   help='17.166: the longest view loss drawn, seconds (at least one picture)')
+                   help='17.166: the longest view loss drawn, seconds (at least one image)')
     p.add_argument('--lewm-memory-eval-stride', type=int, default=1,
                    help="17.166: the cadence of the run's own development evaluations (no view loss)")
     p.add_argument('--robot-memory-pack', type=Path,
-                   help='17.166: the --robot-block-pack blocks\' picture memories from their sessions\' streams '
-                        '(robot-pack/train-memory50.pt, build_robot_memory_packs_20261101.py); without it a picture-'
-                        'memory LeWM gets their snapshots\' three pictures')
+                   help='17.166: the --robot-block-pack blocks\' image memories from their sessions\' streams '
+                        '(robot-pack/train-memory50.pt, build_robot_memory_packs_20261101.py); without it an image-'
+                        'memory LeWM gets their snapshots\' three images')
     p.add_argument('--lewm-sigreg-weight', type=float, default=.02,
                    help='17.108: the SIGReg weight of a new full-patch LeWM (on its pre-final-LayerNorm queries, 1024 '
                         'projections); .02 = the deployed LeWM\'s, the original LeWM uses .09')
@@ -410,7 +410,7 @@ def parser():
                         'read-backs end ABOVE the recorded ones (the planner would believe the arm higher than it '
                         'will be); 0 changes nothing')
     p.add_argument('--carry-place-factor', type=float, default=1.,
-                   help='section 17.120: with --carry-forecast-weight, held rows that also see where the thing goes '
+                   help='section 17.120: with --carry-forecast-weight, held rows that also see where the object goes '
                         '(the place cue on) count this many times')
     p.add_argument('--lewm-archive-from', type=Path,
                    help='section 17.123, fresh --lewm-only --full-patch-lewm runs: the completed lewm_archive/final.pt '
@@ -730,8 +730,8 @@ def canonical_protocol(protocol):
     value['schedule'].setdefault('lewm_attention_weight', 0.)
     value['schedule'].setdefault('lewm_attention_heads', 4)
     value['schedule'].setdefault('lewm_label_head_weight', 0.)
-    value['schedule'].setdefault('lewm_patch_encoder_layers', 0)    # 17.164: runs from before the picture encoder
-    # 17.166: runs from before the picture memory
+    value['schedule'].setdefault('lewm_patch_encoder_layers', 0)    # 17.164: runs from before the image encoder
+    # 17.166: runs from before the image memory
     for key, default in (('lewm_memory_pictures', 0), ('lewm_memory_tokens', 8), ('lewm_memory_strides', [1, 2, 3]),
                          ('lewm_memory_drop', .5), ('lewm_memory_drop_seconds', 5.), ('lewm_memory_eval_stride', 1),
                          ('robot_memory_pack', None), ('lewm_concat_inputs', False), ('lewm_pose_position', False)):
@@ -1170,12 +1170,12 @@ def main(argv=None):
         raise ValueError('camera type experiment keeps Actor/FCPG frozen, IID sampling and parent scene heads')
     splits, population_report = prepare_training_splits(source, config, args.fish_train_episodes)
     camera_layout = apply_camera_layout(source, splits, args.camera_layout) if args.camera_layout is not None else None
-    memory_lookback = 0         # 17.166: endpoints before a row's first one its picture memories can reach
+    memory_lookback = 0         # 17.166: endpoints before a row's first one its image memories can reach
     if args.lewm_memory_pictures:
         from fcpg.v21_picture_memory import lookback_endpoints
         memory_lookback = lookback_endpoints(args.lewm_memory_pictures, args.lewm_memory_strides,
                                              args.lewm_memory_drop_seconds, args.lewm_memory_eval_stride)
-    sam_labels = None           # 17.163: SAM 3.1 labels of the Archive pictures, on the DINO cache's own rows
+    sam_labels = None           # 17.163: SAM 3.1 labels of the Archive images, on the DINO cache's own rows
     if args.lewm_sam_labels is not None:
         from fcpg.v21_sam_labels import SamLabelTable
         sam_labels = SamLabelTable(args.lewm_sam_labels, source.archive_dino)
@@ -1345,13 +1345,13 @@ def main(argv=None):
     initial_hashes = {name: state_hash(core.state_dict(), name+'.') for name in ('reader', 'actor', 'lewm')}
     robot_blocks = None
     if args.robot_block_pack is not None:
-        # 10/31: the robot's own completed blocks with their pictures (fcpg/v21_robot_block_pack.py)
+        # 10/31: the robot's own completed blocks with their images (fcpg/v21_robot_block_pack.py)
         from fcpg.v21_robot_block_pack import RobotBlocks
         robot_blocks = RobotBlocks(torch.load(args.robot_block_pack, map_location='cpu', weights_only=False), device,
                                    None, arm_p=None if args.robot_arm_p is None else json.loads(args.robot_arm_p.read_text()))
     robot_memory = None
     if args.robot_memory_pack is not None:
-        # 17.166: those blocks' picture memories, from their sessions' streams (build_robot_memory_packs_20261101.py)
+        # 17.166: those blocks' image memories, from their sessions' streams (build_robot_memory_packs_20261101.py)
         from fcpg.v21_picture_memory import RobotPictureMemory
         index = torch.load(args.robot_memory_pack, map_location='cpu', weights_only=False)
         if (robot_blocks is None or index.get('split') != 'train' or index.get('blocks') != robot_blocks.size
@@ -1684,7 +1684,7 @@ def main(argv=None):
     response_data = load_response_pack(args.response_pack, device)
     response_rng = np.random.default_rng(args.seed + 900)
     robot_rng = np.random.default_rng(args.seed + 950)        # 10/31: the robot blocks' draws, their own generator
-    memory_rng = np.random.default_rng(args.seed + 1100)      # 17.166: picture-memory strides and view loss
+    memory_rng = np.random.default_rng(args.seed + 1100)      # 17.166: image-memory strides and view loss
     memory_counts = dict(rows=0, pictures=0, rows_losing_a_view=0)
     demo_rng = np.random.default_rng(args.seed + 960)         # 17.154: the Archive stage's demonstration rows
     started = time.monotonic()
@@ -1698,7 +1698,7 @@ def main(argv=None):
     training_variant = 0
 
     def lewm_pictures(state):
-        """The LeWM's picture inputs of a prepared state."""
+        """The LeWM's image inputs of a prepared state."""
         kwargs = dict(patches=state.memory.features, patch_valid=state.memory.valid, memory=state.memory,
                       now_time=state.time)
         if args.lewm_controller:
@@ -1706,10 +1706,10 @@ def main(argv=None):
         return kwargs
 
     def with_picture_memory(kind, rows, h, state, *, evaluation, window):
-        """17.166: the state with the LeWM's memory of the last N pictures per camera in place of the chain's three
+        """17.166: the state with the LeWM's memory of the last N images per camera in place of the chain's three
         (fcpg/v21_picture_memory.py): training rows draw their stride and view loss (memory_rng), evaluations use the
-        evaluation stride and see every picture; Archive pictures come from the window pool when the rows have one,
-        every other picture through the feature bank (17.170: the same values as the CPU source's reading)."""
+        evaluation stride and see every image; Archive images come from the window pool when the rows have one,
+        every other image through the feature bank (17.170: the same values as the CPU source's reading)."""
         from fcpg.v21_picture_memory import archive_picture_memory, fish_picture_memory, view_loss_drops
         n, b = args.lewm_memory_pictures, len(rows)
         if evaluation:
@@ -1733,8 +1733,8 @@ def main(argv=None):
         return replace(state, memory=memory)
 
     def sam_targets(rows, chain, state, h):
-        """17.163: the SAM 3.1 labels of these Archive rows' pictures (fcpg/v21_sam_labels.py chain_targets: the
-        chain's endpoints checked by their capture times, the camera layout, each bank picture by its capture time)."""
+        """17.163: the SAM 3.1 labels of these Archive rows' images (fcpg/v21_sam_labels.py chain_targets: the
+        chain's endpoints checked by their capture times, the camera layout, each bank image by its capture time)."""
         from fcpg.v21_sam_labels import chain_targets
         labels = chain_targets(source, sam_labels, rows, chain, state.memory, h, args.lewm_attention_heads)
         label_counts['rows'] += len(rows)
@@ -1762,7 +1762,7 @@ def main(argv=None):
         return total
 
     def prepare_host(kind, rows, h):
-        """17.106: prepare()'s CPU part, (rows with a label, their labels, their chain without pictures), or
+        """17.106: prepare()'s CPU part, (rows with a label, their labels, their chain without images), or
         (rows, None, None) when none has a label; built one batch ahead in a separate process (window reading)."""
         available = horizon_metadata(source, rows, kind, h)[-1][:, 0]
         rows = rows[available]
@@ -1801,7 +1801,7 @@ def main(argv=None):
             targets = targets_on_device(horizon_targets(source, rows, kind, h))
         if images and feature_bank is not None:
             host = source.chain(rows, kind, images=False) if host is None else host
-            # 17.173: the pictures stay float16 as stored (their float32 copies held the same values) in the chain and
+            # 17.173: the images stay float16 as stored (their float32 copies held the same values) in the chain and
             # the memory; the LeWM and FCPG's reader convert them where they read them
             features, checked = (feature_bank.load(rows, kind, context_frames=h+1, as_stored=True) if window is None
                                  else window.features(rows, h+1, as_stored=True))
@@ -2157,7 +2157,7 @@ def main(argv=None):
                 groups_for_stage = one_ahead(archive_windows(groups_for_stage, splits['train']['archive'],
                                                              args.window_readers))
                 window_features = WindowFeatures(source, device, readers=args.window_readers)
-                window_features.lookback = memory_lookback          # 17.166: 0 without a picture memory
+                window_features.lookback = memory_lookback          # 17.166: 0 without an image memory
                 window_features.start_readers()
                 _BUILDING['prepare'] = prepare_host
                 builder = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('fork'),
@@ -2226,7 +2226,7 @@ def main(argv=None):
                             window_features.admit(key, window_rows)
                         window_features.prefetch(following)       # the disk always reads the next windows
                         if not window_checked and built[1] is not None:
-                            # once per run: the window's pictures are the row cache's, bit for bit
+                            # once per run: the window's images are the row cache's, bit for bit
                             mine, mine_valid = window_features.features(built[0], h+1)
                             reference, reference_valid = feature_bank.load(built[0], 'archive', context_frames=h+1)
                             if not torch.equal(mine, reference) or not np.array_equal(mine_valid, reference_valid):
@@ -2400,7 +2400,7 @@ def main(argv=None):
                     if lewm_stage and robot_blocks is not None and not (
                             stage == 'lewm_fish' and args.lewm_fish_demos_only) and not (
                             stage == 'lewm_archive' and args.robot_blocks_fish_only):     # 17.155
-                        # 10/31: the robot's own blocks with their pictures, beside the response pack
+                        # 10/31: the robot's own blocks with their images, beside the response pack
                         from scripts.train_v21_local_response_repair import response_loss
                         picked = robot_rng.integers(robot_blocks.size, size=args.robot_block_rows)
                         q, trace, history, qt, actual, memory, now, _ = robot_blocks.batch(picked)
@@ -2413,7 +2413,7 @@ def main(argv=None):
                             lost[np.flatnonzero(lose), camera[lose]] = memory_rng.uniform(
                                 .5, args.lewm_memory_drop_seconds, b)[lose]
                             memory = robot_memory.memory(picked, now, args.lewm_memory_pictures, lost)
-                        elif args.lewm_memory_pictures:    # 17.166: the snapshot's three pictures, newest slots
+                        elif args.lewm_memory_pictures:    # 17.166: the snapshot's three images, newest slots
                             from fcpg.v21_picture_memory import from_visual_memory
                             memory = from_visual_memory(memory, args.lewm_memory_pictures)
                         with compute_context(device, args.precision):
@@ -2510,7 +2510,7 @@ def main(argv=None):
             reloaded = reloaded.to(device).eval()
             with torch.no_grad(), development_mode(core):
                 sample_domain = 'fish' if len(splits['development']['fish']) else 'archive'
-                # 17.166: a picture-memory LeWM reads LeWM inputs only (the chain's state machine forecasts with three)
+                # 17.166: an image-memory LeWM reads LeWM inputs only (the chain's state machine forecasts with three)
                 sample = prepare(sample_domain, splits['development'][sample_domain][:2], 2, True,
                                  lewm_inputs_only=bool(args.lewm_memory_pictures))
                 if sample is None:

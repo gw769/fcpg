@@ -1,12 +1,13 @@
-"""All networks behind one socket. Every simulated arm (exam.py) opens a connection and asks; questions that wait at
-the same time are answered together.
+"""Inference server: all networks behind one socket. Every simulation worker (exam.py) opens a connection and sends
+requests; requests pending at the same time are processed as one batch.
 
-usage: DINOV3=FOLDER_OF_THE_PICTURE_CODER python serve.py SOCKET --models FOLDER
+usage: DINOV3=FOLDER_OF_THE_IMAGE_ENCODER python serve.py SOCKET --models FOLDER
 
-A question is a dict. kind: act (default) = the Actor's next forty commands, from both pictures, the joints, and what
-happened since the last question; find = the thing to pick up in the wrist picture; place = how far the held thing is
-from its place; forecast = where the joints will be after some commands; which = the task that fits a sentence and the
-first pictures. What an arm has seen and done is kept here, for as long as its connection is open."""
+A request is a dict. kind: act (default) = the next forty commands of the Actor, from both images, the joint positions,
+and the motion since the last request; find = the target object in the wrist image; place = the offset of the grasped
+object from its goal position; forecast = the joint positions after given commands; which = the task matching an
+instruction and the first images. The observation history of a worker is stored here as long as its connection is open.
+"""
 import argparse
 import os
 import queue
@@ -25,7 +26,7 @@ BF16 = dict(device_type="cuda", dtype=torch.bfloat16, cache_enabled=False)
 
 
 def in_parts(work, asks, most=10**9):
-    """work(asks), in halves if there are too many of them or the card is full"""
+    """work(requests), in halves if there are too many of them or if the GPU memory is exhausted"""
     if len(asks) <= most:
         try:
             return list(work(asks))
@@ -56,11 +57,11 @@ class Networks:
         self.encoder = vision.Encoder(device)
 
     def patches(self, pictures):
-        """uint8 [N, 240, 320, 3] -> [N, 300, 1024], rounded as in the training data"""
+        """uint8 [N, 240, 320, 3] -> [N, 300, 1024], quantized as in the training data"""
         return vision.unpack(*vision.pack(torch.stack(in_parts(lambda p: self.encoder(np.stack(p)), list(pictures)))))
 
     def past(self, arms, n):
-        """what the last n finished half seconds of these arms were"""
+        """the last n completed action segments of these arms"""
         def stack(name, k, *rest):
             if not k:
                 return torch.zeros(len(arms), 0, *rest, device=self.device)
@@ -94,7 +95,7 @@ class Networks:
 
     @torch.no_grad()
     def forecast(self, asks):
-        """The arms can have different numbers of half seconds behind them and of plans to ask about."""
+        """The arms may differ in the number of completed action segments and of candidate plans."""
         out = {}
         for n in {len(self.arms[arm]["commands"]) for arm, _ in asks}:
             mine = [(arm, a["commands"]) for arm, a in asks if len(self.arms[arm]["commands"]) == n]
@@ -109,7 +110,7 @@ class Networks:
         return [out[arm] for arm, _ in asks]
 
     def wrist(self, asks):
-        """the newest wrist pictures of these arms and the numbers of their tasks"""
+        """the newest wrist images of these arms and their task indices"""
         pictures = torch.stack([self.arms[arm]["pictures"][-1][0] for arm, _ in asks])
         return pictures, torch.tensor([a["task"] for _, a in asks], device=self.device)
 
@@ -122,13 +123,13 @@ class Networks:
 
     @torch.no_grad()
     def place(self, asks):
-        """-> [is something in the hand, to the right, up, above (m), expected error (m)]"""
+        """-> [object grasped, offset to the right, up, above (m), expected error (m)]"""
         y = self.placing(*self.wrist(asks))
         return list(torch.cat((torch.sigmoid(y[:, :1]), y[:, 1:4] / 10, y[:, 4:].exp() / 10), 1).cpu().numpy())
 
     @torch.no_grad()
     def which(self, asks):
-        """-> the task for which (how well the words fit) x (how well the pictures fit) is largest"""
+        """-> the task with the largest product (score of the instruction) x (score of the images)"""
         both = self.patches(np.concatenate([a["pictures"] for _, a in asks])).unflatten(0, (len(asks), 2))
         seen = np.maximum(words.shares(self.in_view(both)).cpu().numpy(), words.LEAST)
         said = np.array([a["words"] for _, a in asks], np.float64) + 1e-6
@@ -136,7 +137,7 @@ class Networks:
 
 
 def open_door(path):
-    """The file of a socket stays behind when a server is stopped. One that nobody answers at is taken away."""
+    """The file of a socket remains when a server is stopped. A stale file, at which no server answers, is removed."""
     if os.path.exists(path):
         try:
             Client(path, family="AF_UNIX").close()
@@ -151,7 +152,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("socket")
     ap.add_argument("--models", required=True)
-    ap.add_argument("--most", type=int, default=32, help="questions answered together")
+    ap.add_argument("--most", type=int, default=32, help="maximum batch size")
     args = ap.parse_args()
     networks = Networks(args.models)
     waiting = queue.Queue()

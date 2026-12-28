@@ -1,8 +1,9 @@
-"""Our robot's cameras from its existing calibration files (read, not re-measured).
+"""The cameras of our robot, from its existing calibration files (read, not measured again).
 
-Column camera: v21-column-self-calibration-v1 (the file the robot service's --alignment-box-solid reads): params = Rodrigues rotation (3), translation (3) of the base frame into
-the OpenCV camera frame (x right, y down, z forward), log focal length in pixels at 320 x 240; principal point at the
-centre. Its camera centre (-R^T t) and optical axis (R^T z) are stored beside the params and are checked here.
+External camera ("column camera"): v21-column-self-calibration-v1 (the file read by --alignment-box-solid of the robot
+service): params = Rodrigues rotation (3), translation (3) of the base frame into the OpenCV camera frame (x right, y
+down, z forward), log focal length in pixels at 320 x 240; principal point at the centre. Its camera centre (-R^T t) and
+optical axis (R^T z) are stored beside the params and are checked here.
 """
 from __future__ import annotations
 

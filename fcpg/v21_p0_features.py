@@ -1,7 +1,7 @@
 """Frozen DINO rows of the 1.2M archive index (P0: block endpoints H0-H4, both camera slots).
 
-The old 320k pictures come from their original uncompressed ``tokens.npy`` or, in the merged store, from the
-``reused`` lossless blocks of the same rows; the 1,219,598 fresh pictures live in lossless byte-shuffle zstd1 blocks of
+The old 320k images come from their original uncompressed ``tokens.npy`` or, in the merged store, from the
+``reused`` lossless blocks of the same rows; the 1,219,598 fresh images live in lossless byte-shuffle zstd1 blocks of
 64 (scripts/build_v21_fresh_endpoint_features.py). A partition folder written by
 scripts/build_v21_1p2m_training_roots.py holds the usual metadata arrays plus ``token-sources.npz``; this module
 serves its ``tokens`` as one read-only [rows, 2, 256, 384] float16 array, so V21Sources, the feature bank and the
@@ -20,7 +20,7 @@ ascending order (one stream on the disk) while the decode threads decode, and ev
 recorded crc32. The values are the same as from the block files. A copy made by scripts/split_v21_packed_store.py keeps
 that file in parts on several disks (manifest ``parts``, each a run of whole blocks); a block is read from its part.
 Section 17.90: an int8 partition may name further block-file sets in token_storage.more_blocks ([{blocks, rows}],
-token kinds 2, 3, ...: the pictures of the recordings each later extension of the Archive added); they are read like
+token kinds 2, 3, ...: the images of the recordings each later extension of the Archive added); they are read like
 the old block set. Partitions without more_blocks read exactly as before.
 ``quantized(rows)`` (int8 stores, section 17.65) returns the stored int8 values and fp16 scales without the float16
 conversion, which is the slow part on the CPU (about 0.1 s per block, and it hardly runs in parallel on our machine); the
@@ -140,7 +140,7 @@ class CombinedP0Tokens:
         with np.load(root / TOKEN_SOURCES, allow_pickle=False) as sources:
             self.kind = np.asarray(sources['kind'], np.uint8)
             self.source_row = np.asarray(sources['source_row'], np.int64)
-        # Old pictures: the original uncompressed tokens.npy, or (merged store) the `reused` lossless blocks of the
+        # Old images: the original uncompressed tokens.npy, or (merged store) the `reused` lossless blocks of the
         # same rows in the same parent order (scripts/build_v21_reused_lossless_features.py).
         self.old_root = Path(storage['old_blocks']) if storage.get('old_blocks') or self.int8 else None
         self.old = None if self.old_root else np.load(storage['old_tokens'], mmap_mode='r')

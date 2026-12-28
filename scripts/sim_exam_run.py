@@ -1,9 +1,10 @@
-"""Run exam items (sim/exam.py) with both systems: control (the full system) and shadow (the Actor alone), the same
-scene, start, instruction, picture noise and CEM seed. One line per (item, mode) in OUT/results.jsonl (outcome, the
-fish in the box after the trial, blocks, time, the item's perturbation); the block rows in OUT/rows/. Lines already
-there are skipped, so a stopped run starts again where it was. For the new_things groups the system first sees two
-scripted demonstrations with the item's thing and container (sim/demonstrations.py; some minutes on a processor) and
-keeps what it measured in OUT/references/.
+"""Runs evaluation items (sim/exam.py) with both systems: control (the full system) and shadow (the Actor alone), with
+the same scene, initial configuration, instruction, sensor noise and CEM seed. One line per (item, mode) in
+OUT/results.jsonl (outcome, whether the object is in the container after the trial, action segments, run time, the
+perturbation of the item); the records of the segments in OUT/rows/. Existing lines are skipped, so an interrupted
+run can be resumed. For the new_things categories the system first receives two scripted demonstrations with the
+object and the container of the item (sim/demonstrations.py; some minutes on a CPU) and stores the measured reference
+file in OUT/references/.
 
   MUJOCO_GL=egl python scripts/sim_exam_run.py OUT --categories plain --indices 0 10 [--modes control shadow] [--shard 0/1]
   (--indices FIRST STOP: items FIRST..STOP-1 of each category; --shard k/n: every n-th item from the k-th)
@@ -33,7 +34,7 @@ def done_keys(path):
         for line in path.read_text().splitlines():
             try:
                 r = json.loads(line)
-            except json.JSONDecodeError:                # a line cut off when the run was stopped
+            except json.JSONDecodeError:                # an incomplete line from an interrupted run
                 continue
             keys.add((r["category"], r["index"], r["mode"]))
     return keys
@@ -56,38 +57,46 @@ def main():
     ap.add_argument("--indices", type=int, nargs=2, required=True)
     ap.add_argument("--modes", nargs="+", default=["control", "shadow"])
     ap.add_argument("--shard", default="0/1")
-    ap.add_argument("--device", default="cuda:0", help="cpu works too, at about two minutes a trial")
+    ap.add_argument("--device", default="cuda:0", help="cpu is possible as well, at about two minutes per trial")
     ap.add_argument("--dark-from", type=float, default=None, metavar="MM",
-                    help="the wrist camera goes dark when the jaws come this near the fish, and stays dark")
+                    help="late onset: the wrist camera fails when the gripper is within this distance (mm) of the "
+                         "object, to the end of the trial, and its image memory is cleared")
     ap.add_argument("--kept-still", action="store_true",
-                    help="while the wrist camera is dark, keep the fish's last place in its picture instead of carrying "
-                         "it along by the joints")
+                    help="ablation, with --dark-from: the last object position in the wrist image is not propagated "
+                         "by proprioception")
     ap.add_argument("--cover", choices=("wrist", "external", "both"), default=None,
-                    help="cover the lens of these cameras after the first block; what they saw before stays remembered")
+                    help="occlude these cameras after the first action segment (early onset); images stored before "
+                         "remain in memory")
     ap.add_argument("--cover-from", type=float, default=None, metavar="MM",
-                    help="cover them only when the jaws come this near the thing to pick up")
+                    help="late onset: occlude them only when the gripper is within this distance (mm) of the target "
+                         "object")
     ap.add_argument("--cover-seconds", type=float, default=None, metavar="S",
-                    help="take the cover off again after this time (default: it stays)")
+                    help="duration of the occlusion (default: to the end of the trial)")
     ap.add_argument("--camera-moves-every", type=float, default=None, metavar="S",
-                    help="after the first block and then every S seconds of the robot's time, the external camera suddenly "
-                         "stands somewhere else")
+                    help="displace the external camera to a new viewpoint after the first action segment and then "
+                         "every S seconds of robot time")
+    ap.add_argument("--random-motion", type=float, default=None, metavar="S",
+                    help="prolonged occlusion: interrupt the task after the first action segment by S seconds of "
+                         "random joint motion; with --cover, the cameras are occluded meanwhile and to the end of the "
+                         "trial")
     ap.add_argument("--no-world-model", action="store_true",
-                    help="plan as if the arm followed every command, without the LeWM's forecast")
+                    help="ablation: assume perfect tracking of all commands instead of using the prediction of the "
+                         "LeWM")
     ap.add_argument("--stored-camera", action="store_true",
-                    help="take the external camera to stand where our robot's stands, instead of comparing inside its "
-                         "pictures")
+                    help="assume the external camera at the calibrated pose of our robot's camera instead of using "
+                         "the end-effector projection network")
     ap.add_argument("--one-finder", action="store_true",
-                    help="find the things in the external pictures with the wrist camera's object finder, instead of the "
-                         "one trained further on pictures from all sides")
+                    help="localize the objects in the external image with the network of the wrist camera instead of "
+                         "the one fine-tuned for the external camera")
     ap.add_argument("--items", nargs="+", default=None, metavar="CATEGORY:INDEX",
                     help="only these items (of --categories and --indices), e.g. plain:5 noise:12")
     ap.add_argument("--shown-instead", type=int, default=0, metavar="N",
-                    help="a control for the new_things groups: show the demonstrations of the N-th next item, another thing "
-                         "and another container, instead of the item's own")
+                    help="control for the new_things categories: use the demonstrations of the N-th next item, with a "
+                         "different object and container")
     ap.add_argument("--invisible", action="store_true",
-                    help="a control: the thing to pick up is there, but no camera sees it")
+                    help="control: the target object is present but not rendered in any camera image")
     ap.add_argument("--references", default=None, metavar="FOLDER",
-                    help="where the new_things groups keep and look for their reference files (default: OUT/references)")
+                    help="folder of the reference files of the new_things categories (default: OUT/references)")
     args = ap.parse_args()
     cover = (None if args.cover is None else
              dict(cameras=args.cover, start_mm=args.cover_from, seconds=args.cover_seconds))
@@ -111,7 +120,7 @@ def main():
     system = System(out / f"service-{os.getpid()}", device=args.device, world_model=not args.no_world_model,
                     dark_from_mm=args.dark_from, kept_still=args.kept_still, cover=cover,
                     camera_moves_every=args.camera_moves_every, stored_camera=args.stored_camera,
-                    one_finder=args.one_finder)
+                    one_finder=args.one_finder, random_motion=args.random_motion)
     print(f"system loaded in {time.time() - t0:.1f} s", flush=True)
     version = code_version()
     for c, i in jobs:
@@ -126,7 +135,7 @@ def main():
             system.use_references(references)
             if args.invisible:
                 it["scene"] = exam.invisible(it["scene"])
-        except Exception as exc:                        # cannot be laid out or shown: recorded, the run goes on
+        except Exception as exc:                        # no valid layout or demonstrations: recorded, the run continues
             for m in modes:
                 with results.open("a") as f:
                     f.write(json.dumps(dict(category=c, index=i, mode=m, fish_in_box=False, blocks=0, seconds=0.0,
@@ -135,7 +144,7 @@ def main():
         run = it["run"]
         try:
             system.set_task(run["task"])
-        except Exception as exc:                        # the service refuses the words: no trial for either system
+        except Exception as exc:                       # the service rejects the instruction: no trial for either system
             for m in modes:
                 line = dict(category=c, index=i, mode=m, outcome=f"refused:{type(exc).__name__}: {exc}",
                             fish_in_box=False, blocks=0, seconds=0.0, placement=it["placement"], box=it["box"],
@@ -148,11 +157,16 @@ def main():
             try:
                 res = system.run_trial(m, it["scene"], run["seed"], log=lambda row: None, start=run["start"],
                                        noise=run["noise"])
-            except Exception as exc:                    # recorded, as the service records an execution error
+            except Exception as exc:                    # recorded as the service records an execution error
                 res = dict(outcome=f"driver_error:{type(exc).__name__}: {exc}", fish_in_box=False, blocks=0, rows=[],
                            truth=None)
             seconds = time.time() - started
             (out / "rows" / f"{c}-{i:03d}-{m}.json").write_text(json.dumps(res.get("rows", []), default=str))
+            motion = res.get("motion")
+            if motion is not None:
+                (out / "motion").mkdir(exist_ok=True)
+                (out / "motion" / f"{c}-{i:03d}-{m}.json").write_text(json.dumps(motion))
+                motion = dict(motion, blocks=len(motion["blocks"]))
             line = dict(category=c, index=i, mode=m, outcome=res["outcome"], fish_in_box=bool(res["fish_in_box"]),
                         blocks=res["blocks"], seconds=round(seconds, 1), placement=it["placement"], box=it["box"],
                         perturbation=it["perturbation"], task=run["task"], start=run["start"], noise=run["noise"],
@@ -160,8 +174,8 @@ def main():
                         world_model=not args.no_world_model, dark_from_mm=args.dark_from,
                         kept_still=args.kept_still, cover=cover, shown_instead=args.shown_instead,
                         camera_moves_every=args.camera_moves_every, stored_camera=args.stored_camera,
-                        one_finder=args.one_finder,
-                        invisible=args.invisible, code=version)
+                        one_finder=args.one_finder, invisible=args.invisible, random_motion=motion,
+                        occluded_s=res.get("occluded_s"), code=version)
             with results.open("a") as f:
                 f.write(json.dumps(line, default=str) + "\n")
             print(f"{c} {i} {m}: {res['outcome']}, fish in box {res['fish_in_box']}, {res['blocks']} blocks, "

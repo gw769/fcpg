@@ -1,22 +1,25 @@
-"""The robot system of this repository driven from the simulation.
+"""The robot system of this repository in closed loop with the simulation.
 
-The robot's own code runs unchanged: TrialOwner (runtime, picture capture, DINOv3-L features, object finders, table
-gate), V21TransactionBridge (10 Hz commands, follow, holds) and AlignmentCEMAdapter (Actor proposal, world model
-forecasts, CEM, grip latch). Only what lies below TrialOwner is replaced: the servo bus and the cameras (SimIO over
-sim.robot.SimRobot), the hardware lease, the two bus-register proofs of the hold rules, which are emulated with the same
-decisions, and the time (sim/clock.py).
+The robot's own code runs unchanged: TrialOwner (runtime, image capture, DINOv3-L features, object localization
+networks, table clearance check), V21TransactionBridge (10 Hz command stream, tracking, holds) and AlignmentCEMAdapter
+(Actor proposal, predictions of the LeWM, CEM, grasp latch). Only the layers below TrialOwner are replaced: the servo
+bus and the cameras (SimIO over sim.robot.SimRobot), the hardware lease, the two bus-register proofs of the hold rules,
+which are emulated with the same decisions, and the time (sim/clock.py).
 
-control = the full system; shadow = the Actor alone drives arm and jaws (the CEM and the latch only record).
-System(world_model=False) plans as if the arm followed every command, without the world model's forecast.
-System(stored_camera=True) takes the external camera to stand where our robot's stands (sim/realcams.py), instead of
-comparing inside its pictures (fcpg/v21_hand_forecast.py); System(one_finder=True) finds the things in those pictures with
-the wrist camera's object finder, instead of the external camera's own.
-System(dark_from_mm=60) switches the wrist camera off near the fish (sim/blackout.py); with kept_still=True the planner then
-keeps the fish's last place in that picture as it was, instead of carrying it along by the joints.
-System(cover=...) covers the lens of one camera or of both during a trial (sim/cover.py), System(camera_moves_every=5.)
-lets the external camera suddenly stand somewhere else every 5 seconds (sim/moving_camera.py).
-use_references() gives it another thing to pick up and another container (sim/demonstrations.py).
-The weights and calibration files are not in this repository: fcpg/model_files.py says where they go.
+control = the full system; shadow = the Actor alone commands arm and gripper (CEM and latch only record).
+System(world_model=False): the planner assumes perfect tracking of all commands instead of using the prediction of the
+LeWM.
+System(stored_camera=True): the external camera is assumed at the pose of our robot's camera (sim/realcams.py), instead
+of planning in the coordinates of its image (fcpg/v21_hand_forecast.py); System(one_finder=True): the objects in this
+image are localized by the network of the wrist camera instead of the one fine-tuned for the external camera.
+System(dark_from_mm=60): loss of the wrist camera near the object (sim/blackout.py); with kept_still=True, the last
+object position in the wrist image is not propagated by proprioception.
+System(cover=...): occlusion of one or both cameras during a trial (sim/cover.py); System(camera_moves_every=5.): the
+external camera is displaced to a new viewpoint every 5 seconds (sim/moving_camera.py).
+System(random_motion=60.): the task is interrupted after the first action segment by 60 seconds of random joint motion;
+with cover=..., the occlusion lasts one minute longer than the task (sim/prolonged_occlusion.py).
+use_references() selects another object and container (sim/demonstrations.py).
+The weights and calibration files are not part of this repository, see fcpg/model_files.py.
 """
 from __future__ import annotations
 
@@ -36,12 +39,12 @@ from .clock import SECONDS, Clock, run_on
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "Pick up the red fish toy and place it in the cardboard box"
 MAX_BLOCKS = 32
-SERVICE = dict(clearance_floor_mm=-10.0, normal_follow_budget_s=0.4, maximum_lateness_s=0.2)    # as the robot's launcher
-MAX_ROLL_OFFSET = 40.                           # units; the robot service keeps to 20
+SERVICE = dict(clearance_floor_mm=-10.0, normal_follow_budget_s=0.4, maximum_lateness_s=0.2)  # as on the robot
+MAX_ROLL_OFFSET = 40.                           # units; the robot service uses 20
 
 
 def import_release():
-    """Environment and imports as the robot service has them (before any fcpg import)."""
+    """Environment and imports as in the robot service (before any fcpg import)."""
     os.environ.setdefault("V21_ENCODER", "dinov3_vitl16")
     os.environ.setdefault("V21_DINOV2", "off")
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -59,8 +62,8 @@ def import_release():
 
 
 def repeatable():
-    """The same numbers on every run: exact kernels and one kind of attention. On a GPU a cumulative sum has no exact
-    kernel, so its last digits may still differ between runs."""
+    """Deterministic results: deterministic kernels and a single attention implementation. On a GPU a cumulative sum has
+    no deterministic kernel, so its last digits may still differ between runs."""
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import torch
     torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic = False, True
@@ -82,7 +85,7 @@ def seed_everything(seed):
 
 
 class SimIO:
-    """The V177HardwareSO101IO surface TrialOwner uses, over a SimRobot."""
+    """The interface of V177HardwareSO101IO that TrialOwner uses, on top of a SimRobot."""
     settle_position_tolerance, settle_step_tolerance, settle_samples = 3.0, 0.25, 3
     follower = None
 
@@ -91,7 +94,7 @@ class SimIO:
         self.lower, self.upper = lower, upper
         self.camera_lock = threading.Lock()
         self._last_raw_frames = {}
-        self.noise = None                    # (k, rng): the exam's sensor noise on the column picture (sim/noise.py)
+        self.noise = None                    # (k, rng): sensor noise on the external image (sim/noise.py)
         self.blackout = None                 # sim/blackout.py
         self.cover = None                    # sim/cover.py
         self.moving_camera = None            # sim/moving_camera.py
@@ -136,7 +139,7 @@ def make_owner_class(R):
     from . import so101
 
     class SimOwner(R.canary.TrialOwner):
-        shim = target = None                 # the finders' records and the Actor's target input (System)
+        shim = target = None                 # the localization results and the target input of the Actor (System)
 
         def __init__(self, root, output, task, device, robot, clock):
             super().__init__(root, output, task, device, open_hardware=False, **SERVICE)
@@ -162,7 +165,8 @@ def make_owner_class(R):
                 maximum_lateness_s=SERVICE["maximum_lateness_s"])
 
         def capture(self):
-            """The robot's capture, with the Actor's target input from the finders' records of these pictures."""
+            """The image capture of the robot, with the target input of the Actor from the localization results of these
+            images."""
             blackout = self.io.blackout
             for change in (blackout, self.io.cover, self.io.moving_camera):
                 if change is not None:
@@ -179,7 +183,7 @@ def make_owner_class(R):
             return self.last_endpoint
 
         def _halt(self):
-            """verified_hold: the servos freeze at the measured pose, and the arm comes to rest."""
+            """verified_hold: the servos hold the measured pose, and the arm comes to rest."""
             robot = self.io.robot
             frozen = np.asarray(robot.freeze(), np.float32)
             self.bridge.wait(so101.COMMAND_DELAY_S)
@@ -198,8 +202,8 @@ def make_owner_class(R):
             return self.last_hold_record
 
         def _completion_hold(self, goal, follow, q5):
-            """completed_command_hold's decision (fcpg/v21_hardware_state.py) without the bus registers:
-            keep the fifth goal when the follow was quiet and near it, else freeze at the present pose."""
+            """The decision of completed_command_hold (fcpg/v21_hardware_state.py) without the bus registers: keep the
+            fifth goal if the tracking was quiet and close to it, otherwise hold the present pose."""
             io = self.io
             goal = np.asarray(goal, np.float64)
             try:
@@ -233,7 +237,7 @@ def make_owner_class(R):
 
 def make_shim_class(R):
     class ServiceShim:
-        """The V21LiveService attributes the finders and the CEM adapter read."""
+        """The attributes of V21LiveService that the localization networks and the CEM adapter read."""
         _install_object_finder = R.V21LiveService._install_object_finder
         _learned_targets = R.V21LiveService._learned_targets
         _holding_now = R.V21LiveService._holding_now
@@ -268,17 +272,17 @@ def make_shim_class(R):
 
 
 def _forget(thing):
-    """Drop an object's records of what it did last (its last_... attributes)."""
+    """Clears the records an object keeps of its last actions (its last_... attributes)."""
     for name, value in list(vars(thing).items()):
         if name.startswith("last_"):
             setattr(thing, name, type(value)() if isinstance(value, (dict, list)) else None)
 
 
 class System:
-    """Loaded once (models, finders); one SimRobot per trial."""
+    """Loaded once (models, localization networks); one SimRobot per trial."""
 
     def __init__(self, output, device="cuda:0", *, world_model=True, dark_from_mm=None, kept_still=False,
-                 cover=None, camera_moves_every=None, stored_camera=False, one_finder=False):
+                 cover=None, camera_moves_every=None, stored_camera=False, one_finder=False, random_motion=None):
         import numpy as np
         self.np = np
         repeatable()
@@ -326,13 +330,17 @@ class System:
         if camera_moves_every is not None:
             from .moving_camera import MovingCamera
             self.owner.io.moving_camera = MovingCamera(self.owner, camera_moves_every)
+        self.random_motion = None
+        if random_motion is not None:
+            from .prolonged_occlusion import RandomMotion
+            self.random_motion = RandomMotion(self.owner, random_motion)
 
     def use_references(self, path):
-        """What to pick up and where to put it, for the next trials: the reference file of two demonstrations
+        """Target object and container of the following trials: the reference file of two demonstrations
         (models/object-finder-references.npz, or one of sim/demonstrations.py)."""
         files = self.R.model_files
         with self.np.load(path, allow_pickle=False) as z:
-            hold = path if "report" in z.files else files.HOLD_REFERENCE       # where the held thing is in the wrist picture
+            hold = path if "report" in z.files else files.HOLD_REFERENCE       # grasped object in the wrist image
         self.shim.object_finder = self.shim._install_object_finder(dict(
             kind="learned", model=files.FINDER, column_model=files.FINDER, box_model=files.FINDER,
             external_model=self.external_finder,
@@ -340,8 +348,8 @@ class System:
             require_geometry=True, require_closing_band=True, require_wall_height=True))
 
     def _table_gate(self, gate):
-        """The robot's table gate with the joints as its encoders measure them, and the table where the fingertips touch it
-        in that frame."""
+        """The table clearance check of the robot with the joints as measured by its encoders, and the table at the
+        height at which the fingertips touch it in that frame."""
         np, R = self.np, self.R
         camera = R.cem.load_column_camera(R.model_files.ARM_AND_TABLE)
         kinematics = R.established.SO101MuJoCoKinematics(R.established.DEFAULT_KINEMATICS_MODEL)
@@ -354,7 +362,8 @@ class System:
         return dataclasses.replace(gate, kinematics=kinematics, table_z_mm=round(camera.table_z * 1000., 3))
 
     def external_cameras(self, pictures, states):
-        """The planner's picture functions for recorded external pictures (letterbox224), each taken at its joint reading."""
+        """The image functions of the planner for recorded external images (letterbox224), each with the joint reading
+        at capture time."""
         from fcpg.v21_hand_forecast import in_picture
         arm = self.R.cem.load_column_camera(self.arm_and_table)
         if self.hand_forecast is None:
@@ -364,9 +373,9 @@ class System:
                 for tokens, q in zip(self.owner.model_tokens.encode(pictures), states)]
 
     def set_task(self, text):
-        """The instruction for the next trials (the exam's language category): the runtime's token ids (the robot
-        service refuses words the package's vocabulary lacks: TrialOwner's check). The finders know the fish and the box
-        from the demonstrations, not from the words."""
+        """The instruction of the following trials (the language category): the token ids of the runtime (the robot
+        service refuses words outside the vocabulary of the package: the check of TrialOwner). The localization
+        networks identify the fish and the box by the demonstrations, not by the instruction."""
         if text == self.task:
             return
         from fcpg.v21_data import TaskVocabulary
@@ -383,7 +392,7 @@ class System:
         return column_from_calibration()
 
     def _home(self):
-        """HOME, with the jaws open as far as the thing to pick up needs (the fish: as they are there)."""
+        """HOME, with the gripper opened as far as the target object requires (the fish: unchanged)."""
         q = self.tasks.HOME.copy()
         q[5] = max(q[5], self.R.cem.opens_to((self.shim.task_geometry or {}).get("grasp_jaw_reading")))
         return q
@@ -411,7 +420,7 @@ class System:
         return a
 
     def _start_fresh(self):
-        """Nothing of one trial reaches the next: its pictures, readings and records go, and the clock starts again."""
+        """Reset between trials: images, readings and records are cleared, and the clock restarts."""
         R, owner, runtime = self.R, self.owner, self.owner.runtime
         self.clock.restart()
         finders = [self.shim.object_finder[name] for name in ("encoder", "column", "box")]
@@ -434,9 +443,10 @@ class System:
         runtime.core.reader._projection_cache = None
 
     def _go_back_up(self, robot, blocks, camera):
-        """After it let go the arm goes back up the way it came down, to its highest point, one block's way per second, the
-        jaws as open as they are: what counts as put into the box has to stay there without a finger at it. (Opening the
-        jaws moves their middle by a few millimetres: a way down of less than 10 mm is no way down.)"""
+        """After the release the arm retreats along its path of descent to the highest point, one segment's path per
+        second, with the gripper opening unchanged: a placement is successful only if the object stays in the
+        container without finger contact. (Opening the gripper displaces the fingertip midpoint by a few millimetres:
+        less than 10 mm does not count as a descent.)"""
         np = self.np
         ways = [np.asarray(b["truth"]["q"], float) for b in blocks]
         height = 1000.0 * np.asarray(camera.jaw(np.stack(ways)))[:, 2]
@@ -453,9 +463,9 @@ class System:
             now = to
 
     def run_trial(self, mode, scene, seed, log=print, save_inputs=False, start=None, noise=None, max_blocks=None):
-        """One trial from HOME (or `start`, units): up to 32 blocks, ends on released_over_box or the budget.
-        noise: LIBERO-plus's corruption number (1-50) for the column picture. -> result dict. Each block row keeps the
-        adapter's record (`cem`, without the CEM's per-round costs)."""
+        """One trial from HOME (or `start`, units): up to 32 action segments, ends with released_over_box or when the
+        budget is exhausted. noise: corruption number of LIBERO-plus (1-50) for the external image. -> result dict.
+        The record of every segment contains that of the adapter (`cem`, without the costs of the CEM iterations)."""
         import torch
         np, owner, shim, blackout, cover = self.np, self.owner, self.shim, self.owner.io.blackout, self.owner.io.cover
         self._start_fresh()
@@ -481,8 +491,11 @@ class System:
         q = np.asarray(robot.read_q())
         if np.abs(q - start).max() > 3.0:
             raise RuntimeError(f"not at the start pose before the trial: {q.tolist()}")
-        blocks, outcome, error, started = [], "budget_exhausted", None, self.clock()
+        from .prolonged_occlusion import prediction_error
+        blocks, outcome, error, started, motion = [], "budget_exhausted", None, self.clock(), None
         for block in range(1, (MAX_BLOCKS if max_blocks is None else max_blocks) + 1):
+            if block == 2 and self.random_motion is not None:
+                motion = self.random_motion.run(seed)
             look_again = blackout is not None and blackout.begin(block)
             owner.stop_event.clear()
             plan = (owner.bridge.plan if block == 1 or look_again else owner.bridge.plan_from_completed_observation)
@@ -510,16 +523,18 @@ class System:
                        latch=latch.get("event"), holding=latch.get("holding"), truth=robot.truth(),
                        wrist_camera_dark=blackout is not None and blackout.dark,
                        covered=[] if cover is None else [v for v in cover.cameras if cover.hides(v)],
-                       camera_moves=0 if owner.io.moving_camera is None else owner.io.moving_camera.moves, cem=record)
+                       camera_moves=0 if owner.io.moving_camera is None else owner.io.moving_camera.moves,
+                       prediction=prediction_error(result, owner.kinematics), cem=record)
             blocks.append(row)
             log(row)
             if record.get("released_over_box"):
                 outcome = "released_over_box"
                 break
         owner.bridge.stop()
+        occluded_s = None if cover is None or cover.since is None else round(self.clock() - cover.since, 1)
         if outcome == "released_over_box":
             self._go_back_up(robot, blocks, adapter.column_camera)
-        self.clock.sleep(2.0)                                # let the fish settle
+        self.clock.sleep(2.0)                                # until the object is at rest
         truth = robot.truth()
         return dict(mode=mode, seed=seed, outcome=outcome, error=error, blocks=len(blocks),
-                    fish_in_box=truth["fish_in_box"], truth=truth, rows=blocks)
+                    fish_in_box=truth["fish_in_box"], truth=truth, rows=blocks, motion=motion, occluded_s=occluded_s)

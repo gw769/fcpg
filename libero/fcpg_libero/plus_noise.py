@@ -1,9 +1,11 @@
-"""LIBERO-plus's sensor noise for a picture that is wider than high.
+"""The sensor noise of LIBERO-plus for images that are not square.
 
-LIBERO-plus draws its noise into pictures of 256 x 256. Ours have 640 x 480, where the same noise would be much finer,
-and go to the networks as 320 x 240: so that small picture gets the noise, with LIBERO-plus's own functions and
-strengths. Two of its helpers take every picture for a square and are replaced: the crop of the zoom blur and the size
-of the fog's cloud. LIBERO-plus has to be installed in place of LIBERO; nothing of it is contained here."""
+LIBERO-plus corrupts images of 256 x 256 pixels. Our cameras render 640 x 480, where the same corruptions would have a
+much finer scale, and the networks receive 320 x 240: the corruption is therefore applied to the 320 x 240 image, with
+the functions and severities of LIBERO-plus. Two of its helper functions assume square images and are replaced: the crop
+of the zoom blur and the size of the fog pattern. LIBERO-plus has to be installed in place of LIBERO; none of its code
+is contained here.
+"""
 import json
 from pathlib import Path
 
@@ -22,8 +24,8 @@ def crop_and_enlarge(picture, factor):
 
 
 def add_noise(picture, k):
-    """k is LIBERO-plus's number: 1-10 motion blur, 11-20 Gaussian blur, 21-30 zoom blur, 31-40 fog, 41-50 glass blur,
-    each from weak to strong"""
+    """k is the corruption number of LIBERO-plus: 1-10 motion blur, 11-20 Gaussian blur, 21-30 zoom blur, 31-40 fog,
+    41-50 glass blur, each with increasing severity"""
     from libero.libero.envs import env_wrapper as plus
     from PIL import Image
     kind, strength = divmod(k - 1, 10)
@@ -38,7 +40,7 @@ def add_noise(picture, k):
 
 
 def kinds_of_change():
-    """{(suite, name of the task): what was changed}, from LIBERO-plus's own list"""
+    """{(suite, name of the task): perturbation category}, from the task list of LIBERO-plus"""
     from libero.libero import benchmark
     table = json.loads((Path(benchmark.__file__).parent / "task_classification.json").read_text())
     return {(suite, r["name"]): r["category"] for suite, rows in table.items() for r in rows}

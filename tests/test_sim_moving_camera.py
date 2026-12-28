@@ -1,4 +1,4 @@
-"""sim/moving_camera.py: when the external camera moves during a trial, and that it still sees what matters."""
+"""sim/moving_camera.py: times at which the external camera is displaced, and visibility of object and container."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,7 +54,7 @@ def test_the_camera_moves_after_the_first_block_and_then_again_and_again(env):
 def test_it_sees_the_thing_and_the_container_from_every_place(env):
     owner = stand_in(env)
     owner.runtime.executing = True
-    moving = MovingCamera(owner, 0.)                          # 0: before every picture
+    moving = MovingCamera(owner, 0.)                          # 0: before every image
     for _ in range(20):
         moving.before_capture()
         assert exam._in_picture(seen_from(env), [env.pose("fish")[0], env.pose("box")[0]], margin=20)

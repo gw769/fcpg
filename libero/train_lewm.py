@@ -1,11 +1,13 @@
-"""Trains the world model (LeWM) from random weights.
+"""Training of the world model (LeWM) from random initialization.
 
 usage: python train_lewm.py --data FOLDER [FOLDER ...] --settings models/lewm.pt --out FOLDER
 
-It learns where the joints really are after each of the next forty commands, from the same recorded episodes as the
-Actor, its own arm's mistakes included. The released one: 40,000 steps of 64 moments from 12,000 episodes, an hour and
-a half on one A100. SIGReg keeps what the last layer says about different moments spread like a normal distribution,
-so that it cannot become the same for all of them (LeJEPA, arXiv 2511.08544; LeWM, arXiv 2603.19312)."""
+The LeWM learns to predict the actual joint positions after each of the next forty commands, from the same recorded
+episodes as the Actor, including the erroneous motions they contain. The released model: 40,000 steps with a batch size
+of 64, on 12,000 episodes and 1,989 with obstacles, 1.5 hours on one A100. SIGReg keeps the distribution of the
+last-layer embeddings close to an isotropic normal distribution, which prevents representation collapse (LeJEPA, arXiv
+2511.08544; LeWM, arXiv 2603.19312).
+"""
 import argparse
 import queue
 import time
@@ -22,8 +24,8 @@ BF16 = dict(device_type="cuda", dtype=torch.bfloat16, cache_enabled=False)
 
 
 def sigreg(x, directions=8192, knots=17):
-    """x [B, K, D] -> how far the B vectors of every command are from a standard normal distribution: along random
-    directions the mean of exp(itx) is compared with exp(-t^2 / 2)"""
+    """x [B, K, D] -> deviation of the B embeddings of every command from a standard normal distribution: along random
+    projections, the empirical characteristic function, the mean of exp(itx), is compared with exp(-t^2 / 2)"""
     t = torch.linspace(0, 3, knots, device=x.device)
     normal, weight = torch.exp(-t**2 / 2), torch.full_like(t, 2 * 3 / (knots - 1))
     weight[[0, -1]] /= 2
@@ -41,9 +43,9 @@ def loss_of(path, sure, after, there, step):
 
 @torch.no_grad()
 def errors(lewm, episodes, chosen, moments=1024):
-    """In episodes that are kept apart, for LeWM and for the guess that every command is reached: the arm's error over
-    the next 5 and all 40 commands (in usual steps), and the jaw's error when it holds something that keeps it open by
-    more than 5 mm."""
+    """On held-out episodes, for the LeWM and under the perfect-tracking assumption: the error of the arm over the next
+    5 and all 40 commands (in units of the typical increment), and the error of the gripper while a grasped object
+    keeps it open by more than 5 mm."""
     rng, sums, first = np.random.default_rng(5), {}, {}
     chosen = chosen[rng.permutation(len(chosen))[:120]]
     card = Card(episodes, int(sum(episodes.length[e] // BLOCK + 1 for e in chosen)))
@@ -78,7 +80,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", nargs="+", required=True)
     ap.add_argument("--settings", required=True,
-        help="a model file: its joint ranges and usual steps are taken, not its weights")
+        help="a model file that provides the joint ranges and typical increments, not the weights")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=40_000)
     ap.add_argument("--batch", type=int, default=64)
@@ -93,7 +95,7 @@ def main():
     settings = torch.load(args.settings, map_location="cpu", weights_only=True)["settings"]
     settings = {k: settings[k] for k in ("lower", "upper", "step")}
     episodes = Episodes(args.data, Words(()))
-    # what the arm does after a mistake is as good to learn from
+    # the motion after an error is equally useful for training
     episodes.on_card["begin"].zero_()
     episodes.on_card["good"].fill_(True)
     torch.manual_seed(args.seed)

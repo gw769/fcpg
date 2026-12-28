@@ -1,4 +1,4 @@
-"""Training overhaul doc section 17.64: the pictures the policy was trained on, made from the robot's camera frames.
+"""Training overhaul doc section 17.64: the images the policy was trained on, made from the robot's camera frames.
 
 The Actor and the LeWM learned from recordings: the fish demonstrations are libx264 video (crf 30, a keyframe every 2
 frames, yuv420p, 640x480 at 30 fps; recorded with the lerobot environment's ffmpeg, x264 core 165) decoded for training
@@ -10,9 +10,9 @@ encoder with the demonstrations' x264 settings (a keyframe, then a static P fram
 training decodes (same binaries, same options, one thread each). That is the compression gap measurement's "key"
 variant, except that each frame is encoded on its own: x264's look-ahead lets a keyframe depend on the frames after it,
 so a frame's look would depend on the other camera's frame in the same call (all-l-20261022/recording-look-debug).
-A DINOv3-L service gives the policy (Actor, LeWM: the endpoint observation) the tokens of these pictures and keeps the
+A DINOv3-L service gives the policy (Actor, LeWM: the endpoint observation) the tokens of these images and keeps the
 live letterbox's tokens for the learned finders and judges (TrialOwner.last_model_tokens), part of whose training
-pictures were raw robot photos; V21_RECORDING_LOOK=off gives the policy the live letterbox as before.
+images were raw robot photos; V21_RECORDING_LOOK=off gives the policy the live letterbox as before.
 """
 from __future__ import annotations
 

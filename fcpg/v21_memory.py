@@ -14,9 +14,9 @@ from .v21_compiled import region
 from .v21_encoder import DIM, PATCHES, patch_xy        # DINOv2-S 256 x 384, DINOv3-L 196 x 1024 (V21_ENCODER)
 
 ADDRESS = 27        # concat_inputs: the read address as the keys read it (joints at capture, their change since,
-                    # recent travel and error, log age, camera); the patch position comes with the picture
+                    # recent travel and error, log age, camera); the patch position comes with the image
 POSE_POSITION = 72  # pose_position (11/03): each patch's position basis (x, y, sin and cos of pi x and pi y: 6) times
-                    # its picture's joints at capture and their change since (12), joined to the keys
+                    # its image's joints at capture and their change since (12), joined to the keys
 
 
 def pose_position_basis():
@@ -27,10 +27,10 @@ def pose_position_basis():
 
 def pose_position(metadata):
     """Per-patch metadata [..., ADDRESS + 2] (the read address, then the patch position) -> [..., POSE_POSITION]: the
-    patch's position basis times its picture's joints at capture and their change since, zero where the metadata is.
-    In a key read by one linear layer, the read address alone adds the same amount to every patch of a picture, so the
-    joints at capture could only weigh whole pictures (11/03: swapping them moved the release Actor's commands 0.0000);
-    these products let them move where in a picture the reader looks."""
+    patch's position basis times its image's joints at capture and their change since, zero where the metadata is.
+    In a key read by one linear layer, the read address alone adds the same amount to every patch of an image, so the
+    joints at capture could only weigh whole images (11/03: swapping them moved the release Actor's commands 0.0000);
+    these products let them move where in an image the reader looks."""
     xy = metadata[..., ADDRESS:ADDRESS + 2]
     basis = torch.cat((xy, torch.sin(math.pi * xy), torch.cos(math.pi * xy)), -1)
     return (basis[..., :, None] * metadata[..., None, :12]).flatten(-2)
@@ -64,13 +64,13 @@ def clock(name, value, shape):
 # (fcpg/v21_compiled.py); the same values (they only compare, select and move values).
 @region
 def _pictures_finite(features, mask):
-    """finite_where()'s condition for [B,2,PATCHES,DIM] pictures and a [B,2] mask."""
+    """finite_where()'s condition for [B,2,PATCHES,DIM] images and a [B,2] mask."""
     return (torch.isfinite(features) | ~mask[..., None, None]).all()
 
 
 @region
 def _changed(features, memory_features, q, memory_q):
-    """[B,2]: the exposure's pictures or pose differ from the newest ones in the memory."""
+    """[B,2]: the exposure's images or pose differ from the newest ones in the memory."""
     return ((features.to(memory_features) != memory_features).flatten(2).any(-1)
             | (q.to(memory_q) != memory_q).any(-1))
 
@@ -189,7 +189,7 @@ class VisualMemory:
             with torch.inference_mode(False), torch.no_grad():
                 new = new.to(old).detach()
                 select = inserted.reshape(b, 2, *([1] * (old.ndim - 2)))
-                # compiled for the pictures only (section 17.84); the small pose, clock and flag tensors stay as they are;
+                # compiled for the images only (section 17.84); the small pose, clock and flag tensors stay as they are;
                 # outside the compiled regions every tensor is shifted without the extra copy (17.173)
                 return (_shifted_in if old.ndim == 5 and v21_compiled.active() else _shift)(old, new, select)
         indices = getattr(self, 'readback_indices', None)
@@ -218,7 +218,7 @@ class ReadLayer(nn.Module):
         # of 588 patches per query and head, at 4 about 5)
         self.attention_scale = float(attention_scale)
         # concat (V21Config.concat_inputs): the layer reads everything as it is, with no network of its own before it:
-        # its keys project [picture features, patch position, read address], its values [picture features, patch
+        # its keys project [image features, patch position, read address], its values [image features, patch
         # position] and, with joints, its queries [query, current joints]
         self.concat = concat
         self.q_norm = nn.LayerNorm(192)
@@ -298,8 +298,8 @@ class ReadbackMemoryReader(nn.Module):
             raise ValueError("history_address and jaw_address must be explicit booleans")
         if not jaw_address and history_address:
             raise ValueError("the recent travel statistics carry the jaw; jaw_address=False needs history_address=False")
-        # concat (V21Config.concat_inputs, Fig. 1 b): no network before the layers: they read [picture features, patch
-        # position] (values), [picture features, patch position, read address] (keys) and, with pose_queries, [learned
+        # concat (V21Config.concat_inputs, Fig. 1 b): no network before the layers: they read [image features, patch
+        # position] (values), [image features, patch position, read address] (keys) and, with pose_queries, [learned
         # query, current joints] (queries) as they are
         if type(concat) is not bool or (concat and task_vocabulary is not None):
             raise ValueError("concat is an explicit boolean, and a concatenating reader reads no task words")
@@ -314,7 +314,7 @@ class ReadbackMemoryReader(nn.Module):
         if not concat:
             self.address = nn.Sequential(nn.Linear(29, 64), nn.GELU(), nn.Linear(64, 192))
         self.reads_joints = concat and pose_queries and task_vocabulary is None
-        # pose_position (V21Config.pose_position, 11/03): the keys also read each patch's position x its picture's joints
+        # pose_position (V21Config.pose_position, 11/03): the keys also read each patch's position x its image's joints
         if type(pose_position) is not bool or (pose_position and not concat):
             raise ValueError("pose_position is an explicit boolean and needs the concatenating reader")
         self.pose_position = pose_position
@@ -334,7 +334,7 @@ class ReadbackMemoryReader(nn.Module):
             # V21Config.task_text=False: the read queries follow the current joints, not the task words
             self.pose_queries = nn.Sequential(nn.Linear(6, 192), nn.GELU(), nn.Linear(192, 2 * queries * 192))
         self._projection_cache = None
-        # section 17.84: 1 = only the first (wrist) view can ever hold a picture (V21Config.wrist_only; the core sets it),
+        # section 17.84: 1 = only the first (wrist) view can ever hold an image (V21Config.wrist_only; the core sets it),
         # so a compiled training read skips the other view, whose read is zero anyway
         self.views = 2
 
@@ -393,7 +393,7 @@ class ReadbackMemoryReader(nn.Module):
         concat = getattr(self, 'concat', False)
 
         def project(features):
-            if concat:          # the pictures as the layers read them: [features, patch position]
+            if concat:          # the images as the layers read them: [features, patch position]
                 x = features.reshape(b * 2, 3 * PATCHES, DIM).to(self.queries)
                 xy = self.patch_xy.to(x).repeat(3, 1)[None].expand(len(x), -1, -1) * getattr(self, 'position_scale', 1.)
                 return torch.cat((F.layer_norm(x, (DIM,)), xy), -1)
@@ -401,7 +401,7 @@ class ReadbackMemoryReader(nn.Module):
             return self.feature_projection(F.layer_norm(x, (DIM,)))
 
         if getattr(self, 'checkpoint_projection', False) and torch.is_grad_enabled():
-            # section 17.80 (Actor trainer --checkpoint-reader): the float32 pictures and their normalised copy are
+            # section 17.80 (Actor trainer --checkpoint-reader): the float32 images and their normalised copy are
             # made again in the backward pass instead of being kept (the same values and gradients, less memory)
             x = checkpoint(project, memory.features, use_reentrant=False, preserve_rng_state=False)
         else:
@@ -444,7 +444,7 @@ class ReadbackMemoryReader(nn.Module):
     def forward(self, memory, actual_q, now, history, *, address_mode=None, task_ids=None):
         b = len(memory.features)
         meta = self.frame_metadata(memory, actual_q, now, history)[..., :27]
-        if not deferring() and not memory.available.any():   # section 17.82: deferred, rows without a picture
+        if not deferring() and not memory.available.any():   # section 17.82: deferred, rows without an image
             return actual_q.new_zeros(b, 2, self.queries_per_view, 192)    # are zeroed by the layers instead
         mode = self.mode if address_mode is None else address_mode
         if mode not in ("readback", "temporal"):
@@ -469,14 +469,14 @@ class ReadbackMemoryReader(nn.Module):
                     fail_if(memory.valid[:, 1].any(), 'a wrist-only memory holds a picture of the other view')
                 read = self._read(memory.features[:, :1], memory.valid[:, :1], meta[:, :1], query[:, :1],
                                   self._joints(actual_q, 1))
-                return torch.cat((read, torch.zeros_like(read)), 1)    # what the layers give a view without pictures
+                return torch.cat((read, torch.zeros_like(read)), 1)    # what the layers give a view without images
             return self._read(memory.features, memory.valid, meta, query, self._joints(actual_q, 2))
         meta = meta[..., None, :].expand(-1, -1, -1, PATCHES, -1)
         xy = self.patch_xy[None, None, None].expand(b, 2, 3, -1, -1)
         metadata = torch.cat((meta.to(xy), xy), -1).reshape(b * 2, 3 * PATCHES, 29)
         metadata = torch.where(memory.valid.reshape(b * 2, 3).repeat_interleave(PATCHES, 1)[..., None],
                                metadata, torch.zeros_like(metadata))
-        if getattr(self, 'concat', False):     # the read address as it is (the patch position comes with the picture)
+        if getattr(self, 'concat', False):     # the read address as it is (the patch position comes with the image)
             bias = metadata[..., :ADDRESS]
             if getattr(self, 'pose_position', False):
                 bias = torch.cat((bias, pose_position(metadata)), -1)

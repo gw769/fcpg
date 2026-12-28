@@ -1,12 +1,12 @@
-"""Sensor noise on the external picture: k = 1-10 motion blur, 11-20 gaussian blur, 21-30 zoom blur, 31-40 fog, 41-50
-glass blur, ten levels each, numbered as in LIBERO-plus (github.com/sylvestf/LIBERO-plus) and applied to the 320 x 240
-picture, the size whose pixel scale is near the 256 x 256 LIBERO-plus corrupts.
+"""Sensor noise on the external image: k = 1-10 motion blur, 11-20 gaussian blur, 21-30 zoom blur, 31-40 fog, 41-50
+glass blur, ten levels each, numbered as in LIBERO-plus (github.com/sylvestf/LIBERO-plus) and applied to the 320 x
+240 image, whose pixel scale is close to that of the 256 x 256 images corrupted by LIBERO-plus.
 
 Gaussian blur, zoom blur, fog and glass blur are adapted from ImageNet-C (Hendrycks and Dietterich,
-github.com/hendrycks/robustness, Apache License 2.0). Changes: ten levels instead of five; zoom blur's crop is
-rectangular; fog's cloud is made at 256 x 256 and resized; motion blur is a one-sided Gaussian line kernel at a random
-angle instead of the Wand blur, which needs ImageMagick; glass blur's pixel shuffle copies every pixel from a random
-neighbour at once instead of one after the other.
+github.com/hendrycks/robustness, Apache License 2.0). Changes: ten levels instead of five; the crop of the zoom blur is
+rectangular; the fog pattern is generated at 256 x 256 and resized; motion blur is a one-sided Gaussian line kernel at a
+random angle instead of the Wand blur, which needs ImageMagick; the pixel shuffle of the glass blur copies every pixel
+from a random neighbour at once instead of sequentially.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ WORK = (320, 240)
 
 
 def apply(img, k, rng=None):
-    """img [H, W, 3] uint8 RGB (any size: worked at 320 x 240, returned at its own size); k = 1..50."""
+    """img [H, W, 3] uint8 RGB (any size: processed at 320 x 240, returned at its own size); k = 1..50."""
     from PIL import Image
     rng = np.random.default_rng() if rng is None else rng
     kind, severity = divmod(int(k) - 1, 10)
@@ -42,7 +42,7 @@ def motion_blur(x, severity, rng):
     for ti, wi in zip(t, weight):
         sx, sy = int(round(ti * dx)), int(round(ti * dy))
         shifted = np.roll(np.roll(x, sy, axis=0), sx, axis=1)
-        # edges repeat the border, as a blur does at the picture's edge
+        # edges repeat the border, as a blur does at the edge of the image
         if sy > 0:
             shifted[:sy] = x[:1]
         elif sy < 0:

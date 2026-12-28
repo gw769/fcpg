@@ -1,16 +1,18 @@
-"""The planner beside one simulated arm: a small cross-entropy search over shifts of the hand.
+"""The planner of one simulated arm: a cross-entropy method (CEM) over displacements of the gripper.
 
-Picking up. The finder says where in the wrist picture the thing is and how deep. The Actor's next five commands and
-shifted copies of them go through LeWM, which says where the joints will really be. From these joints the arm's own
-geometry says where the thing will then be in the picture. The copy that brings it nearest to where it has to be
-between the fingers is carried out, and the jaw stays open as long as the thing would not be there.
+Grasping. The object localization network provides position and depth of the target object in the wrist image. The
+Actor's next five commands and displaced copies of them are passed through the LeWM, which predicts the resulting joint
+positions; from these, forward kinematics yields the position of the object in the wrist image. The candidate that
+brings the object closest to the grasp position between the fingers is executed, and the gripper remains open as long as
+the object would not be there.
 
-Putting down. A second network says how far the held thing is from its place. The same search brings it there, and the
-jaw stays shut as long as the thing would come down outside.
+Placement. A second network estimates the offset of the grasped object from its goal position. The same search reduces
+this offset, and the gripper remains closed as long as the object would be released outside the goal region.
 
-When nothing is seen, or while the arm is still on its way, the Actor's commands are carried out as they are. Nothing
-is read from the simulator but the joints and the arm's model; where a thing has to be between the fingers and how far
-from its place it may come down (planner.json) was measured once on LIBERO's demonstrations and scene files."""
+Without a detection, or while the arm is still approaching, the commands of the Actor are executed unchanged. Only the
+joint positions and the kinematic model of the arm are read from the simulator; the grasp position between the fingers
+and the placement tolerances (planner.json) were measured once on the LIBERO demonstrations and scene files.
+"""
 import json
 from multiprocessing.connection import Client
 from pathlib import Path
@@ -20,12 +22,12 @@ import numpy as np
 
 from .control import OPEN, TIP
 
-WIDTH, HEIGHT = 640, 480                   # the finder's answers are pixels of a wrist picture of this size
+WIDTH, HEIGHT = 640, 480                   # the localization refers to a wrist image of this size
 POPULATION, ELITES, ROUNDS = 32, 8, 3
-# readings of the forecast: when the jaw shuts, and when the arm looks again
+# time steps of the prediction: closing of the gripper, and the next observation
 CHECK = 3
 END = 5
-RAMP = np.array((0.2, 0.4, 0.6, 0.8, 1.0))  # a shift comes in over the five commands
+RAMP = np.array((0.2, 0.4, 0.6, 0.8, 1.0))  # a displacement is applied gradually over the five commands
 
 
 class Line:
@@ -40,7 +42,7 @@ class Line:
 
 
 class Hand:
-    """The wrist camera and the point between the fingers, worked out from the arm's model and its joints."""
+    """The wrist camera and the fingertip midpoint, computed from the kinematic model and the joint positions."""
 
     def __init__(self, sim):
         m = self.model = sim.model._model
@@ -63,12 +65,12 @@ class Hand:
         return self.pixel(self.now, self.now.site_xpos[self.tip])
 
     def point(self, pixel, depth):
-        """a pixel of the wrist picture and its depth -> the point in the room"""
+        """a pixel of the wrist image and its depth -> the 3D point"""
         ray = np.array(((pixel[0] - WIDTH / 2) / self.focal, -(pixel[1] - HEIGHT / 2) / self.focal, -1.0))
         return self.now.cam_xpos[self.camera] + depth * self.now.cam_xmat[self.camera].reshape(3, 3) @ ray
 
     def later(self, postures, point):
-        """[n, 7] postures of the arm -> [n, 2]: where a fixed point in the room is in the wrist picture of each"""
+        """[n, 7] arm configurations -> [n, 2]: position of a fixed 3D point in the wrist image of each"""
         d, out = self.scratch, np.full((len(postures), 2), 1e6)            # far away: behind the camera
         d.qpos[:] = self.now.qpos
         for k, q in enumerate(postures):
@@ -81,8 +83,8 @@ class Hand:
         return out
 
     def picture_response(self, q, point, step=1e-3):
-        """[2, 7]: how far a fixed point moves in the wrist picture (pixels) per radian of every joint; None if it is
-        behind the camera"""
+        """[2, 7]: image Jacobian of a fixed 3D point in the wrist image (pixels per radian of every joint); None if the
+        point is behind the camera"""
         d, out = self.scratch, np.zeros((2, 7))
         d.qpos[:] = self.now.qpos
         d.qpos[self.qpos] = q
@@ -100,8 +102,8 @@ class Hand:
         return out
 
     def shifts(self, q):
-        """-> [2, 7] how far the hand moves over the table (m) per radian of every joint, and [7, 2] the joints'
-        change that moves it by one metre along x and y while height and orientation stay"""
+        """-> [2, 7] Jacobian of the horizontal hand position (m per radian of every joint), and [7, 2] the joint
+        displacement that moves the gripper by one metre along x and y at constant height and orientation"""
         d = self.scratch
         d.qpos[:] = self.now.qpos
         d.qpos[self.qpos] = q
@@ -114,7 +116,7 @@ class Hand:
 
 
 def picture_axes(camera_orientation):
-    """The directions "right" and "up" of a picture taken from above, flat on the table -> [2, 2], rows."""
+    """The directions "right" and "up" of an image taken from above, projected onto the table -> [2, 2], rows."""
     x = camera_orientation.reshape(3, 3)[:2, 0]
     x = x / max(float(np.linalg.norm(x)), 1e-6)
     return np.array((x, (-x[1], x[0])))
@@ -130,22 +132,22 @@ class Planner:
         return Episode(self, sim, task)
 
     def forecast(self, q, commands):
-        """commands [n, 5, 8] -> where the joints will be, now and after each command [n, 6, 8]"""
+        """commands [n, 5, 8] -> predicted joint positions, now and after each command [n, 6, 8]"""
         if self.use_lewm:
             return np.asarray(self.line(kind="forecast", commands=commands.astype(np.float32)), np.float64)
         here = np.repeat(q.astype(np.float32)[None, None], len(commands), 0)
         return np.concatenate((here, commands.astype(np.float32)), 1).astype(np.float64)
 
     def shifted(self, proposal, change):
-        """the proposal with a change of the joints that comes in little by little: [n, 7] -> [n, 5, 8]"""
+        """the proposal with a gradually increasing joint displacement: [n, 7] -> [n, 5, 8]"""
         out = np.repeat(proposal[None], len(change), 0)
         out[:, :, :7] += RAMP[None, :, None] * change[:, None]
         return np.clip(out, self.lower, self.upper)
 
 
 class Episode:
-    """One episode's planner: planner(q [8], the Actor's commands [n, 8], last jaw command) -> the five commands to
-    carry out"""
+    """The planner of one episode: planner(q [8], the Actor's commands [n, 8], last gripper command) -> the five
+    commands to execute"""
 
     def __init__(self, planner, sim, task):
         c = planner.settings
@@ -162,8 +164,8 @@ class Episode:
         return chosen
 
     def search(self, q, proposal, move, mean, cost):
-        """Shifts of the hand by up to `most` metres: 3 rounds of 32, each round around the best 8 of the last. ->
-        commands, their forecasts and costs; the first row is the proposal itself"""
+        """Gripper displacements of up to `most` metres: 3 iterations of 32 samples, each centred on the 8 best of
+        the previous one. -> commands, their predictions and costs; the first row is the proposal itself"""
         most = self.c["most_m"]
         mean = np.clip(mean, -most, most)
         spread = np.maximum(np.abs(mean) / 2, most / 6)
@@ -192,10 +194,10 @@ class Episode:
         response = self.hand.picture_response(q[:7], point)
         if response is None:
             return proposal
-        # the thing in the picture, seen from between the fingers
+        # position of the object in the image relative to the fingertip midpoint
         here = found["centre"] - middle
         goal = np.array(self.things[self.kind])
-        # the hand holds just as well when it is turned by half a turn
+        # the grasp is invariant to a rotation of the gripper by half a turn
         goal[0] = np.copysign(goal[0], here[0])
         _, move = self.hand.shifts(q[:7])
         there = lambda path, k: self.hand.later(path[:, k, :7], point) - middle

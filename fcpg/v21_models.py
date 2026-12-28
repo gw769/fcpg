@@ -304,7 +304,7 @@ class V21Actor(_PositionModule):
         self.gripper_relative = gripper_relative
         # section 17.46: an extra output that predicts the absolute jaw command ("range centre + output x half range")
         # from the same features, trained beside the relative one and never used as a command. It keeps the pressure
-        # an absolute jaw puts on reading the jaws in the wrist picture (17.43-17.44: K6 lost half of H1b's sight steering).
+        # an absolute jaw puts on reading the jaws in the wrist image (17.43-17.44: K6 lost half of H1b's sight steering).
         if type(gripper_absolute_aux) is not bool or (gripper_absolute_aux and not gripper_relative):
             raise ValueError('gripper_absolute_aux is an explicit boolean and needs gripper_relative')
         self.gripper_absolute_aux = gripper_absolute_aux
@@ -326,7 +326,7 @@ class V21Actor(_PositionModule):
             raise ValueError('object_on_pose is an explicit boolean and needs the object token')
         self.object_on_pose = object_on_pose
         # docs/V21_FCPG_ACTOR_TRAINING_OVERHAUL_20261012.md section 17: where the object goes (the registered drop zone
-        # seen in the wrist picture) against the jaws, the same 8 numbers, its own projection with zero output init,
+        # seen in the wrist image) against the jaws, the same 8 numbers, its own projection with zero output init,
         # ADDED to the pose token and only while seen. Not a token of its own: even a zero token takes attention from
         # the others once LayerNorm and attention biases are trained, so a warm start would not be the plain model.
         if type(place_relative) is not bool or (place_relative and not self.uses_object_relative):

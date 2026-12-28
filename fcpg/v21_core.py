@@ -44,7 +44,7 @@ def current_place_cue(observation, q):
 
 def current_goal_cue(observation, q):
     """The place goal against the jaws now (fcpg/v21_place_goal.py; training overhaul doc section 17.7). Geometry, not a
-    picture: kept when a camera delivery is missing; zeros without an observation, like the other current cues."""
+    image: kept when a camera delivery is missing; zeros without an observation, like the other current cues."""
     empty = q.new_zeros(len(q), 8)
     value = None if observation is None else getattr(observation, 'place_goal', None)
     if value is None:
@@ -95,7 +95,7 @@ class V21Config:
     # same doc, section 17.7 (the B route); the default keeps every earlier model unchanged
     place_goal: bool = False        # True: the Actor also reads the place goal against its jaws in the arm's polar frame
                                     # (fcpg/v21_place_goal.py), added to the pose token while available
-    # the frozen picture encoder (fcpg/v21_encoder.py); the default keeps
+    # the frozen image encoder (fcpg/v21_encoder.py); the default keeps
     # every earlier model unchanged, and a core is only built in a process running the same encoder (V21_ENCODER)
     encoder: str = "dinov2_vits14"
     # same doc, section 17.75; the default keeps every earlier model unchanged
@@ -103,7 +103,7 @@ class V21Config:
                                     # other in both directions, dropout 0.1 in every Actor layer
     # same doc, section 17.113; the default keeps every earlier model
     world_head: bool = False        # True: a world head (fcpg/v21_world_head.py) predicts, from the reader's wrist tokens,
-                                    # the pose and a block of commands, the wrist picture's change and the read-backs
+                                    # the pose and a block of commands, the wrist image's change and the read-backs
     world_components: int = 64      # principal components of the wrist patches the world head predicts the change of
                                     # (world_target 'patches' only)
     world_target: str = "patches"   # 'tokens' (17.113, second version): the reader's own wrist tokens of the next state
@@ -114,7 +114,7 @@ class V21Config:
     # the default keeps every
     # earlier model unchanged
     concat_inputs: bool = False     # True: the FCPG reader's attention reads everything as it is, with no network
-                                    # before it: [picture features, patch position] for its values, with the read
+                                    # before it: [image features, patch position] for its values, with the read
                                     # address for its keys, [learned query, current joints] for its queries
                                     # (Fig. 1 b); needs task_text=False
     # 11/03: in the release Actor (concat_inputs, no task words) the place cue, added to the pose token, steers the pan
@@ -123,17 +123,17 @@ class V21Config:
     object_on_pose: bool = False    # True: the wrist object cue is added to the pose token while seen, as the place cue,
                                     # not a token of its own; needs object_relative
     # 11/03: with concat_inputs the joints at capture enter the keys through one linear layer, which
-    # adds the same amount to every patch of a picture: they could weigh whole pictures, never move where in one the
+    # adds the same amount to every patch of an image: they could weigh whole images, never move where in one the
     # reader looks (swapping them moved the release Actor's commands by 0.0000); the default keeps every earlier model
-    pose_position: bool = False     # True: the FCPG keys also join each patch's position basis x its picture's joints at
+    pose_position: bool = False     # True: the FCPG keys also join each patch's position basis x its image's joints at
                                     # capture and their change since (fcpg/v21_memory.pose_position); needs concat_inputs
-    # How sharply the reader looks and how much the joints weigh beside the picture features (at 1.0 the reader read about
-    # 120 of 588 patches per query and head; within a picture the joints x patch position were 7% of the picture features
+    # How sharply the reader looks and how much the joints weigh beside the image features (at 1.0 the reader read about
+    # 120 of 588 patches per query and head; within an image the joints x patch position were 7% of the image features
     # in its keys, the patch position 2% of them in the keys and 4-7% in the values); 1.0 keeps every earlier model
     reader_attention_scale: float = 1.0   # the FCPG reader's attention logits times this
     reader_joint_scale: float = 1.0       # the joints the concatenating reader reads (its address's joint columns, so
                                           # their products with the patch position, and its queries' joints) times this
-    reader_position_scale: float = 1.0    # the patch position it reads beside the picture features, times this
+    reader_position_scale: float = 1.0    # the patch position it reads beside the image features, times this
 
     def __post_init__(self):
         if self.vocabulary_size < 4 or self.memory_mode not in ("readback", "temporal"):
@@ -210,7 +210,7 @@ class ActualState:
     task_ids: torch.Tensor | None = None   # [B,T] task words, for a task-reading FCPG (V21Config.reader_task)
     place_relative: torch.Tensor | None = None  # [B,8], current exposure (V21Config.place_relative); None = zeros
     place_goal: torch.Tensor | None = None      # [B,8], current observation (V21Config.place_goal); None = zeros
-    pictures: object | None = None              # 17.167: [B,2,N] PictureMemory of a picture-memory LeWM (a runtime's)
+    pictures: object | None = None              # 17.167: [B,2,N] PictureMemory of an image-memory LeWM (a runtime's)
 
 
 @dataclass(frozen=True)
@@ -377,14 +377,14 @@ class V21ResearchCore(nn.Module):
             **(dict(place_goal=getattr(state, 'place_goal', None)) if getattr(self.config, 'place_goal', False) else {}))
 
     def picture_slots(self):
-        """17.167: pictures per camera a new state keeps for a picture-memory LeWM: its memory_pictures in a runtime
+        """17.167: images per camera a new state keeps for an image-memory LeWM: its memory_pictures in a runtime
         (load_runtime sets live_pictures), else 0 (training builds every row's memory from the recordings)."""
         if not getattr(self, 'live_pictures', False) or not hasattr(self.lewm, 'memory_pictures'):
             return 0
         return int(self.lewm.memory_pictures)
 
     def lewm_pictures(self, state):
-        """The pictures the LeWM reads from a state: a picture-memory LeWM the state's own last N per camera
+        """The images the LeWM reads from a state: an image-memory LeWM the state's own last N per camera
         (17.167), every other LeWM the three-picture memory."""
         if not hasattr(self.lewm, 'memory_pictures'):
             return state.memory

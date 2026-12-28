@@ -1,11 +1,11 @@
-"""The simulated SO-101 table: one scene (sim.scene), joints in LeRobot's normalized units, 30 Hz control.
+"""The simulated SO-101 workspace: one scene (sim.scene), joints in LeRobot's normalized units, 30 Hz control.
 
-Units as on our robot: each arm joint -100..100 and the gripper 0..100. The arm joints turn as our robot's do, by its
-own LeRobot calibration (sim/assets/robot/so101_follower.json): raw ticks = range_min + (q + 100) / 200 *
-(range_max - range_min), angle = (raw - 2047) * 360 / 4096 deg (the calibration pose reads 2047), the joint limits
-widened to the robot's ranges. The released code's own forward kinematics maps units linearly onto the official
-model's ranges instead (fcpg/so101_kinematics.py), so its small errors on the robot appear here as well. The gripper
-keeps the linear map onto the model's hinge (0 = closed, -0.1745 rad; 100 = open, 1.745 rad), as the released code.
+Units as on our robot: each arm joint -100..100 and the gripper 0..100. The arm joints follow the LeRobot calibration of
+our robot (sim/assets/robot/so101_follower.json): raw ticks = range_min + (q + 100) / 200 * (range_max - range_min),
+angle = (raw - 2047) * 360 / 4096 deg (the calibration pose reads 2047), the joint limits widened to the ranges of the
+robot. The forward kinematics of the released code maps units linearly onto the ranges of the official model instead
+(fcpg/so101_kinematics.py), so its small errors on the robot occur here as well. The gripper keeps the linear map onto
+the hinge of the model (0 = closed, -0.1745 rad; 100 = open, 1.745 rad), as in the released code.
 """
 from __future__ import annotations
 
@@ -73,7 +73,8 @@ class SimEnv:
 
     # --- state ---------------------------------------------------------------------------------------------
     def reset(self, arm_units, settle_s=0.5):
-        """Arm at arm_units (held there), objects where the scene puts them; settle so they rest on the table."""
+        """Arm at arm_units (held there), objects at the poses of the scene; then a settling time until they are at
+        rest."""
         mujoco.mj_resetData(self.model, self.data)
         self.pending = []
         q = self.to_radians(arm_units)
@@ -90,12 +91,12 @@ class SimEnv:
         return self.to_units(self.data.qpos[self.qadr])
 
     def set_goal(self, command_units, at=None):
-        """A command reaches the servos COMMAND_DELAY_S after it is sent (sim/so101.py)."""
+        """A command reaches the servos COMMAND_DELAY_S after it has been sent (sim/so101.py)."""
         when = (self.data.time if at is None else at) + so101.COMMAND_DELAY_S
         self.pending.append((when, self.to_radians(command_units)))
 
     def advance(self, seconds):
-        """Physics for `seconds`, applying sent commands when they arrive."""
+        """Physics for `seconds`, applying the sent commands when they arrive."""
         end = self.data.time + seconds
         while self.data.time < end - 1e-9:
             while self.pending and self.pending[0][0] <= self.data.time + 1e-9:
@@ -110,20 +111,20 @@ class SimEnv:
         return self.readback()
 
     def state(self):
-        """Everything needed to redraw this instant elsewhere (qpos is enough for pictures)."""
+        """The state from which this instant can be rendered elsewhere (qpos is sufficient for images)."""
         return np.array(self.data.qpos, dtype=np.float64)
 
     def set_state(self, qpos):
         self.data.qpos[:] = qpos
         mujoco.mj_forward(self.model, self.data)
 
-    # --- pictures ------------------------------------------------------------------------------------------
+    # --- images --------------------------------------------------------------------------------------------
     def render(self, camera):
         self.renderer.update_scene(self.data, camera=camera)
         return self.renderer.render().copy()
 
     def place_camera(self, name, column):
-        """From now on this camera stands somewhere else: column: dict(pos, xyaxes, fovy), as in the scene."""
+        """Displaces this camera: column: dict(pos, xyaxes, fovy), as in the scene."""
         m, camera = self.model, self.model.camera(name).id
         right, up = np.reshape(np.asarray(column["xyaxes"], dtype=np.float64), (2, 3))
         m.cam_pos[camera], m.cam_fovy[camera] = column["pos"], column["fovy"]
@@ -131,7 +132,7 @@ class SimEnv:
         mujoco.mj_camlight(m, self.data)
 
     def segmentation(self, camera):
-        """Per pixel: the body id of the geom drawn there (-1 = nothing)."""
+        """Per pixel: the body id of the geom rendered there (-1 = none)."""
         if self.seg_renderer is None:
             self.seg_renderer = mujoco.Renderer(self.model, HEIGHT, WIDTH)
             self.seg_renderer.enable_segmentation_rendering()
@@ -144,7 +145,7 @@ class SimEnv:
         body[ok] = self.model.geom_bodyid[geom[ok]]
         return body
 
-    # --- task facts (teacher and judge only; never a model input) --------------------------------------------
+    # --- ground truth (expert and success criterion only; never a model input) -------------------------------
     def tcp(self):
         return self.data.site_xpos[self.site].copy(), self.data.site_xmat[self.site].reshape(3, 3).copy()
 
@@ -153,7 +154,7 @@ class SimEnv:
         return self.data.xpos[b].copy(), self.data.xmat[b].reshape(3, 3).copy()
 
     def pad_contacts(self, name):
-        """(fixed pad touches it, moving pad touches it)."""
+        """(contact of the fixed pad, contact of the moving pad) with the object."""
         m, d = self.model, self.data
         fixed, moving = m.geom("fixed_pad").id, m.geom("moving_pad").id
         body = self.body[name]
@@ -167,8 +168,8 @@ class SimEnv:
         return tuple(touch)
 
     def inside(self, name, container):
-        """The object's centre lies over the container's drop area and below its rim + 2 cm, and it rests
-        (no pad touches it)."""
+        """The centre of the object is above the inner area of the container and below its rim + 2 cm, and no pad
+        touches the object."""
         p, _ = self.pose(name)
         c = self.things[container]
         cp, cr = self.pose(container)

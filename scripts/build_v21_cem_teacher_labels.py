@@ -6,7 +6,7 @@ midpoint at the state's pose (the wrist calibration, --wrist-reference), as the 
 a shift moves both alike.
 
 Per fish chain of the split and context h, the state is built as the training builds it (horizon targets, the recorded
-chain, the cached DINOv3-L pictures, factual_state with the model's own system LeWM forecasting the completed blocks),
+chain, the cached DINOv3-L images, factual_state with the model's own system LeWM forecasting the completed blocks),
 in FP32. Where the current wrist token sees the fish and the jaws are open, the CEM of the robot (steer approach on,
 the service's geometric wrist response, its table gate at --floor-mm, the LeWM forecast as --alignment-fp32) searches
 around the demonstrator's next five commands for the token as it is and moved by --shifts - 1 random shifts. train:
@@ -53,7 +53,7 @@ TASK = 'Pick up the red fish toy and place it in the cardboard box'
 
 
 def one_state(value, index):
-    """Row index of a batched state (tensors, arrays and dataclasses of them, as the picture memory), batch kept."""
+    """Row index of a batched state (tensors, arrays and dataclasses of them, as the image memory), batch kept."""
     from dataclasses import fields, is_dataclass
     if isinstance(value, (torch.Tensor, np.ndarray)):
         return value[index:index + 1] if value.ndim else value
@@ -85,7 +85,7 @@ def spread(rows, limit):
 
 def chain_states(core, source, bank, rows_by_context, device, *, batch=16, limit=0, skipped=None):
     """Per fish chain and context h (rows_by_context: {h: chains}), built as the training builds them (horizon targets,
-    the recorded chain, the cached pictures, factual_state with the core's own LeWM), in the core's precision:
+    the recorded chain, the cached images, factual_state with the core's own LeWM), in the core's precision:
     yields (row, h, the one-chain state, the demonstrator's next five commands [5, 6] float64, their command offsets
     [1, 5] on the device) where the current wrist token sees the fish, the jaws are open and the five commands are
     recorded. skipped (a Counter) counts the others by reason."""
@@ -106,7 +106,7 @@ def chain_states(core, source, bank, rows_by_context, device, *, batch=16, limit
                 raise ValueError('cached visual prefix identities differ')
             chain = replace(stage_chain_to_device(host, device), features=features.to(device))
             state = factual_state(core, chain, h, images=True)
-            if hasattr(core.lewm, 'memory_pictures'):      # 17.167: the LeWM reads the chain's last N pictures
+            if hasattr(core.lewm, 'memory_pictures'):      # 17.167: the LeWM reads the chain's last N images
                 state = replace(state, pictures=fish_picture_memory(source, part, h, int(core.lewm.memory_pictures),
                                                                     device=device))
             for i, row in enumerate(part.tolist()):

@@ -1,10 +1,10 @@
-"""The wrist camera goes dark while the jaws come near the fish, and stays dark to the end of the trial.
+"""Loss of the wrist camera near the target object, to the end of the trial, with its image memory cleared.
 
-It happens when the open, empty jaws are within start_mm of the fish. That reads the simulation's truth, as the judge does;
-no part of the system is told. From then on the camera delivers no picture, and every wrist picture remembered until then
-is erased: the reader, the Actor and the world model get nothing of that camera any more. What is left is the external
-camera, the joints, and where the wrist last saw the fish, which the planner carries along by the joints
-(fcpg/wrist_token_memory.py).
+The onset is when the open, empty gripper is within start_mm of the object, determined from the ground truth of the
+simulation, as the success criterion; the system is not notified. From then on the camera delivers no image, and all
+stored wrist images are cleared: the reader, the Actor and the world model receive nothing from this camera any more.
+What remains is the external camera, proprioception, and the last object position observed in the wrist image, which the
+planner propagates by forward kinematics (fcpg/wrist_token_memory.py).
 """
 from __future__ import annotations
 
@@ -12,17 +12,17 @@ from dataclasses import replace
 
 import numpy as np
 
-OPEN_GRIP = 15.                                 # the jaws count as open from this reading on
+OPEN_GRIP = 15.                                 # the gripper counts as open above this reading
 
 
 def keep_still(memory):
-    """The place remembered from the wrist picture (fcpg/wrist_token_memory.py) stays as it was, in both ways in which the
-    joints would carry it along."""
+    """Ablation: the object position remembered from the wrist image (fcpg/wrist_token_memory.py) stays fixed in the
+    image, in both places where it would be propagated by proprioception."""
     memory.move = memory._shown_at = lambda *args, **kw: (None, None, "kept still")
 
 
 def _zero(tensor, dim=1):
-    """The tensor without the wrist camera, the first of the two along dim."""
+    """The tensor with the wrist camera, the first of the two along dim, set to zero."""
     if tensor is None:
         return None
     shared = tensor.shape[0] > 1 and tensor.stride(0) == 0      # the planner's candidates share one memory
@@ -71,13 +71,14 @@ class Blackout:
         self.dark, self.dark_when_last_seen, self.block, self.checked = False, False, 0, 0
 
     def begin(self, block):
-        """At a block's start -> True when it went dark after the last picture was taken: that block plans from a new one."""
+        """At the start of an action segment -> True if the onset occurred after the last image was captured: this
+        segment is planned from a new observation."""
         self.block = self.checked = block
         self._check()
         return self.dark and not self.dark_when_last_seen
 
     def before_capture(self):
-        """The picture at the end of a block is the next block's."""
+        """The image captured at the end of a segment is the observation of the next one."""
         if self.owner.runtime.executing and self.checked == self.block:
             self.checked += 1
             self._check()
@@ -94,7 +95,7 @@ class Blackout:
         self.dark = bool(truth["q"][5] >= OPEN_GRIP and not all(truth["pads"]) and away_mm < self.start_mm)
 
     def state(self, state, read=True):
-        """The runtime's state without the wrist camera; read: the reader looks again at the pictures that are left."""
+        """The state of the runtime without the wrist camera; read: the reader reads out the remaining images again."""
         if state is None or not self.dark:
             return state
         memory, history = _pictures(state.memory), _history(state.history)

@@ -17,13 +17,13 @@ output as an opening, not a change), --wrist-only (the external camera is not an
 (a larger model: a longer FCPG summary of each view and a wider Actor).
 Manufactured data against memorising recordings (section 9): --mirror shows every training row mirrored left-right
 with probability one half (fcpg/v21_mirror.py; Archive and fish, so the fish is also on the other side);
---patch-mask hides a random share of each training picture's patches.
+--patch-mask hides a random share of each training image's patches.
 Idle start (section 15): the operator holds still for about 2 s before every demonstration; --trim-idle-start never
 draws a fish chain whose current frame is before the first commanded motion, and every evaluation also reports the
 exam on demonstration 3 from its first commanded motion on (fish_moving). --archive-checkpoint starts the fish stage
 from the saved Archive stage of an earlier run, so that a fish-stage change can be compared on the same weights.
 Place token (section 17): --place-table gives the Actor where the object goes (the registered drop zone seen in the
-wrist picture) against the jaws as a second 8-number input, added to the pose token while seen
+wrist image) against the jaws as a second 8-number input, added to the pose token while seen
 (V21Config.place_relative, scripts/build_v21_place_table.py); from --archive-checkpoint its projection is added at
 the fish stage (the Archive has no place token), the only module that may be missing from the loaded weights.
 --place-learning-rate-scale (section 17.2) lets that new projection learn at a multiple of the fish learning rate; it
@@ -38,30 +38,29 @@ fresh draw per row, from its own generator): in the demonstrations "no goal" oth
 the Q runs learned to stand still without a goal (section 17.9).
 Grasp and place cues (section 17.117): an --object-cues directory of scripts/build_v21_halfsecond_cue_tables.py also
 holds archive_place_cue.npy; with --place-table pointing at its fish_place_cue.npy the place token (V21Config.place_relative)
-reads where the held thing goes on Archive rows too, against the same reference as the grasp cue. --cue-dropout removes
+reads where the held object goes on Archive rows too, against the same reference as the grasp cue. --cue-dropout removes
 each of the two cues from that share of the rows of every update, both stages, one draw per row and cue from its own
-generator (seed + 11), so the Actor also acts on the pictures alone (the Q and T runs learned to lean on one input).
+generator (seed + 11), so the Actor also acts on the images alone (the Q and T runs learned to lean on one input).
 Object cue from outlines (section 17.30): --object-cues fills the Actor's existing wrist object token
-(V21Config.object_relative, the eight numbers of fcpg/v21_object_relative.py) with the outline of the thing to grasp:
+(V21Config.object_relative, the eight numbers of fcpg/v21_object_relative.py) with the outline of the object to grasp:
 Archive rows from the S13 outline labels, fish rows from SAM 3 with the task's object word, both against where the jaws
 hold it (fcpg/v21_outline_cue.py, scripts/build_v21_outline_cue_tables.py). No colour: the colour body table of the
 source config is then not read. Every evaluation also reports the rows with a cue with the cue removed, and the pan with
 the cue's dx moved -/+ CUE_SHIFT.
 Two cameras (section 17.52; the Actor should see the column camera and judge for itself): without
 --wrist-only the external camera (slot 1) is an input again. --mirror-external lets --mirror flip it with the wrist
-picture (the mirrored scene with the robot on the other side, as a camera placed on the other side would see it), and
+image (the mirrored scene with the robot on the other side, as a camera placed on the other side would see it), and
 --view-dropout P hides, per training row, the external camera with probability P and the wrist camera with probability
-P (only in rows where both cameras have a picture), for the whole chain, from its own generator, so that neither camera
+P (only in rows where both cameras have an image), for the whole chain, from its own generator, so that neither camera
 alone is needed.
-Held-back wrist pictures (section 17.63): the L Actors act on an old wrist picture as if it
+Held-back wrist images (section 17.63): the L Actors act on an old wrist image as if it
 were new (17.62: the joints at its exposure hardly move the proposal). --wrist-hold-back P: in a share P of the training
-rows with at least one completed block, the newest one to three wrist pictures do not arrive, so that the wrist memory
-still holds the picture of one to three blocks earlier with the joints at its exposure, while the target stays what the
+rows with at least one completed block, the newest one to three wrist images do not arrive, so that the wrist memory
+still holds the image of one to three blocks earlier with the joints at its exposure, while the target stays what the
 demonstrator did now; the external camera is unchanged. --exam-hold-back (with --evaluate-checkpoint) measures saved weights on
-demonstration 3 with its newest wrist pictures withheld, with the joints at their exposure, said to be the current
-ones, or zeroed, and without a wrist picture (hold-back-exam.json).
-Trained further (section 17.72, after the NERO sim's M0,
-the same Actor trained 4,000 updates longer): --continue-archive starts the Archive stage from the saved Archive stage
+demonstration 3 with its newest wrist images withheld, with the joints at their exposure, said to be the current
+ones, or zeroed, and without a wrist image (hold-back-exam.json).
+Continued training (section 17.72): --continue-archive starts the Archive stage from the saved Archive stage
 of an earlier formal run with the same model, data and training options, with a new optimizer and new generators,
 trains --archive-updates more updates and then the fish stage as usual.
 Best development weights (section 17.89, after the formal batch-512 run's development error
@@ -70,10 +69,10 @@ the evaluated Archive weights with the lowest 40-step development error, the las
 --archive-patience N ends the Archive stage after N evaluations without a lower one (transformers'
 load_best_model_at_end with EarlyStoppingCallback, Keras' EarlyStopping with restore_best_weights).
 Re-read target (section 17.95): with --wrist-hold-back,
---reread-weight W also trains, in the Archive stage, the wrist read of a held-back row (its older pictures and the
-joints at their exposure) towards the read the same row gives with its newest pictures (made without gradient):
-reading an old picture by how the arm moved since is rewarded directly. 17.63 trained held-back rows with the action
-loss alone, and the models learned to trust old pictures less instead. --memory-address temporal builds a new model
+--reread-weight W also trains, in the Archive stage, the wrist read of a held-back row (its older images and the
+joints at their exposure) towards the read the same row gives with its newest images (made without gradient):
+reading an old image by how the arm moved since is rewarded directly. 17.63 trained held-back rows with the action
+loss alone, and the models learned to trust old images less instead. --memory-address temporal builds a new model
 whose read addresses keep age, view and patch position but not the joints at each exposure or their displacement to
 now (17.95's comparison model; the paper's ablation, trained this way from the start, and its later steps,
 --continue-archive and --archive-checkpoint, are given the same switch).
@@ -88,28 +87,28 @@ recorded commands.
 fish rate: an Archive stage without cues never trains it, and at 3e-5 it hardly answers where the token puts the fish.
 --world-head (section 17.113): Actor and world model as one
 model. A world head on the FCPG reader the Actor reads (fcpg/v21_world_head.py) learns in both stages what one block
-of five recorded commands does to the wrist picture (its frozen DINOv3-L patches in fixed principal components, frame
+of five recorded commands does to the wrist image (its frozen DINOv3-L patches in fixed principal components, frame
 h + 1 read only for this target) and to the joints; its loss reaches the shared reader in the Archive stage.
 Carry lift (section 17.120, after trial 21 carried the fish 3-5 cm
-above the table: the robot model asked for little lift once the box was in the wrist picture, which in the two training
+above the table: the robot model asked for little lift once the box was in the wrist image, which in the two training
 demonstrations shows only when the arm is already high and lowering into it). Fish stage, fish rows that hold the fish
 (the jaws read below HELD_GRIP and the grasp cue is on, before --cue-dropout): --carry-lift-weight W adds W times the
 mean squared shortfall (per CARRY_SCALE_MM, beyond CARRY_MARGIN_MM) of the jaws' height at the Actor's supervised
 commands below the demonstrator's (the service's table-clearance kinematics, linearised at the row's pose); ending
 higher costs only the action loss, unless --carry-over-margin-mm M: the excess above the demonstrator's beyond M costs
-the same way (robot trial 27: HLtp, punished only below, climbed holding the fish to 47 cm and never let go).
+the same way (robot trial 27: HLtp, punished only below, climbed holding the fish to 47 cm and never released it).
 --carry-fish-only keeps the penalty to the fish rows: our arm's clearance at the Archive rows' joints is no height of
 theirs (with the excess side on, HLtr's first Archive updates had a loss of 150-1,000 against 1.5).
 --box-paste-bank B --box-paste-share P: of the held rows whose demonstrator lifts the
-jaws more than PASTE_LIFT_MM in the block, a share P see in every wrist exposure the background patches of a box picture
+jaws more than PASTE_LIFT_MM in the block, a share P see in every wrist exposure the background patches of a box image
 of the bank (demonstration 0 at the box, newest exposure to newest; the jaws and the fish stay theirs), drawn per row from
 its own generator (seed + 13); the label stays the demonstrator's lift. The Archive half and every evaluation are unchanged.
 --scene-paste-bank S --scene-paste-share P: of the same lifting rows, those the box
 paste left alone take with share P the background patches of an entry of a scene bank instead (the Archive's wrist
 backgrounds of half of its collections: other people's tables, rooms and light; build_scene_bank_20261028.py), from its
 own generator (seed + 14), so the lift does not hang on the room either; the box paste's draws stay as they are.
-Fish-stage recipe (section 17.120: the NERO simulation's
-Actor runs rise and then fall to a zero learning rate and keep a weight average): --fish-schedule warmup-linear
+Fish-stage schedule (section 17.120: linear warmup, linear decay of the learning rate to zero, and an average of the
+weights): --fish-schedule warmup-linear
 --fish-warmup N does for the fish stage what --archive-schedule does for the Archive stage, --fish-ema D evaluates and
 saves the average of the fish stage's trained weights (the kept steps and the final ones), and --fish-seed S draws the fish
 stage (rows, mirror, cue dropout, patch mask, box paste) from S as --archive-checkpoint draws it from --seed, so that one
@@ -188,9 +187,9 @@ ONSET_RULE = ('first frame at which any commanded joint differs from the demonst
               f'{ONSET_UNITS:g} position unit')
 JAW_OPENING = 1.          # section 17.46: a demonstration gripper command this far above the reading opens the jaws
 ARM = 5                   # the five arm joints; the sixth is the gripper
-HOLD_BACK_BLOCKS = 3      # section 17.63: at most this many newest wrist pictures held back (15 readbacks, the oldest
-                          # picture the Actor may still use: fcpg/v21_temporal_contract.MAX_VISUAL_PROGRESS_SAMPLES)
-WRIST_BODY_FIELDS = 24    # section 17.62: a picture's body-state fields at the start of the reader's frame metadata
+HOLD_BACK_BLOCKS = 3      # section 17.63: at most this many newest wrist images held back (15 readbacks, the oldest
+                          # image the Actor may still use: fcpg/v21_temporal_contract.MAX_VISUAL_PROGRESS_SAMPLES)
+WRIST_BODY_FIELDS = 24    # section 17.62: an image's body-state fields at the start of the reader's frame metadata
 HELD_GRIP = 12.           # section 17.120: a fish row holds the fish when the jaws read below this and the grasp cue is on
 CARRY_MARGIN_MM = 2.      # --carry-lift-weight: a shortfall below the demonstrator's jaw height up to this costs nothing
 CARRY_SCALE_MM = 10.      # --carry-lift-weight: the shortfall beyond the margin is squared per this many mm
@@ -243,7 +242,7 @@ def carry_lift_penalty(action, commands, valid, gradient, held, factor=None, ove
     CARRY_MARGIN_MM) of the jaws' height at the Actor's commands below the demonstrator's, linearised by the row's
     gradient; with over_margin_mm (--carry-over-margin-mm) also the excess above the demonstrator's beyond it, the same
     way (HLtp, below only, learned to climb while holding: 47 cm on robot trial 27); each row's cost times factor [B]
-    (None: 1; --carry-place-factor for rows that see where the thing goes).
+    (None: 1; --carry-place-factor for rows that see where the object goes).
     action, commands [B, n, 6]; valid [B, n] bool; gradient [B, 5] mm per unit; held [B] bool."""
     shortfall = ((commands[..., :ARM] - action[..., :ARM]) * gradient[:, None, :]).sum(-1)
     cost = (torch.relu(shortfall - CARRY_MARGIN_MM) / CARRY_SCALE_MM).square()
@@ -403,8 +402,8 @@ def planned_archive_updates(rows, window_rows, batch_size, passes, cap=None, poo
 
 
 def store_blocks(source, rows):
-    """Per Archive row, the feature-store block holding its current picture, as one int64 key (cache, kind, block):
-    the half-second DINOv3-L store is compressed in blocks of 64 pictures, so reading one picture reads its block."""
+    """Per Archive row, the feature-store block holding its current image, as one int64 key (cache, kind, block):
+    the half-second DINOv3-L store is compressed in blocks of 64 images, so reading one image reads its block."""
     endpoint = np.asarray(source.archive.row_endpoint_index)[np.asarray(rows, np.int64), 0]
     key = np.full(len(endpoint), -1, np.int64)
     for c, cache in enumerate(source.archive_dino):
@@ -467,7 +466,7 @@ class ArchivePool:
 
 
 def warm_archive_blocks(source, rows, device_cache=None):
-    """Section 17.65: decode the store blocks that hold every picture of these Archive rows into the store's
+    """Section 17.65: decode the store blocks that hold every image of these Archive rows into the store's
     decoded-block cache (fcpg/v21_p0_features.py), on a background thread while the GPU trains, so that the next fish
     updates do not wait for the disk. Only a cache is filled: the values and every draw are unchanged. When the feature
     bank's row cache ``device_cache`` multiplies an int8 store's rows on its GPU (fcpg/v21_dequantize.py), the blocks are
@@ -523,7 +522,7 @@ def vision_swap_errors(prediction, swapped, target, valid, q):
     moves = target - q[:, None]
     recorded = ((moves[other] - moves).abs()[:, :5] * weights).sum((0, 1)) / count
     # section 17.46: the same first-five errors on the five arm joints only (17.43: the jaw part inflates the measure
-    # for models that read their jaw from the picture)
+    # for models that read their jaw from the image)
     mask = valid[:, :5].to(prediction)[..., None]
     arm = lambda p: float(((p - target).abs()[:, :5, :ARM] * mask).sum() / (mask.sum() * ARM).clamp_min(1))
     return dict(examples=errors['examples'], swap_first5_mae=errors['first5_mae'], swap_future_mae=errors['future_mae'],
@@ -778,7 +777,7 @@ class WindowFeatures:
         unique = np.unique(endpoint)
         lookback = getattr(self, 'lookback', 0)
         if lookback:
-            # 17.166: also the pictures the rows' picture memories reach back to, inside each row's recording
+            # 17.166: also the images the rows' image memories reach back to, inside each row's recording
             # (fcpg/v21_picture_memory.py: up to `lookback` endpoints before a row's first one)
             first = endpoint[:, 0]
             episode = np.asarray(self.source.archive.endpoint_episode_index)
@@ -912,7 +911,7 @@ class WindowFeatures:
             self._placer.shutdown(wait=True, cancel_futures=True)
 
     def copy_to(self, device):
-        """The loaded rows with their pictures copied to `device`, for reading only (section 17.65: the development
+        """The loaded rows with their images copied to `device`, for reading only (section 17.65: the development
         rows are held in host memory and copied to the GPU for each evaluation)."""
         held = WindowFeatures.__new__(WindowFeatures)
         held.source, held.device, held.prefetched, held._reader, held._ahead = self.source, torch.device(device), False, None, deque()
@@ -957,7 +956,7 @@ class WindowFeatures:
         return (features if as_stored else features.float()), held
 
     def pictures(self, ids):
-        """17.166: the pictures of these Archive endpoint ids (a batch's picture memories) from the window pool, as
+        """17.166: the images of these Archive endpoint ids (a batch's image memories) from the window pool, as
         stored (float16) with their views' validity; every id must be in a resident window (lookback)."""
         ids = np.asarray(ids, np.int64)
         windows = list(self.resident.values()) or [(self.unique, self.tokens, self.valid)]
@@ -997,11 +996,11 @@ def parser():
                         'every row once per pass, a window leaves when its last row is used (1: one window at a time, '
                         'the earlier schedule exactly)')
     p.add_argument('--checkpoint-reader', action='store_true',
-                   help='section 17.80: the FCPG reader\'s picture projection is recomputed in the backward pass instead '
+                   help='section 17.80: the FCPG reader\'s image projection is recomputed in the backward pass instead '
                         'of kept (the same values and gradients; less GPU memory per row, for larger batches)')
     p.add_argument('--compile', action='store_true',
                    help='section 17.84: a training update runs the FCPG read, the Actor\'s layers, the memory shift and '
-                        'the picture checks as torch.compile programs (fcpg/v21_compiled.py), and a wrist-only reader '
+                        'the image checks as torch.compile programs (fcpg/v21_compiled.py), and a wrist-only reader '
                         'skips the other view; evaluations run exactly as before')
     p.add_argument('--fish-batch-size', type=int, default=64, help='half fish, half Archive')
     p.add_argument('--fish-archive-pool', type=int, default=0,
@@ -1019,7 +1018,7 @@ def parser():
     p.add_argument('--fish-learning-rate', type=float, default=3e-5)
     p.add_argument('--fish-updates', type=int, default=1000)
     p.add_argument('--fish-schedule', choices=('constant', 'warmup-linear'), default='constant',
-                   help='fish stage learning rates: constant, or (section 17.120, the NERO simulation\'s Actor recipe) a '
+                   help='fish stage learning rates: constant, or (section 17.120) a '
                         'linear rise over --fish-warmup updates and a linear fall to zero at the last fish update')
     p.add_argument('--fish-warmup', type=int, default=0, help='--fish-schedule warmup-linear: updates of the rise')
     p.add_argument('--fish-ema', type=float, default=0.,
@@ -1067,29 +1066,29 @@ def parser():
                    help='training rows (Archive and fish) are mirrored left-right with probability one half; needs '
                         '--wrist-only or --mirror-external')
     p.add_argument('--mirror-external', action='store_true',
-                   help='section 17.52, with --mirror and without --wrist-only: the external picture is flipped '
-                        'with the wrist picture (the mirrored scene, the robot on the other side)')
+                   help='section 17.52, with --mirror and without --wrist-only: the external image is flipped '
+                        'with the wrist image (the mirrored scene, the robot on the other side)')
     p.add_argument('--view-dropout', type=float, default=0.,
                    help='section 17.52, without --wrist-only: per training row, hide the external camera with this '
                         'probability and the wrist camera with this probability (only in rows where both cameras '
-                        'have a picture), for the whole chain')
+                        'have an image), for the whole chain')
     p.add_argument('--cue-only-share', type=float, default=0.,
-                   help='11/03: per training fish row whose current wrist fish cue is seen, blank both cameras\' pictures '
+                   help='11/03: per training fish row whose current wrist fish cue is seen, blank both cameras\' images '
                         'for the whole chain with this probability (own generator, torch seed + 26; the exposures stay '
                         'delivered, so the cue still reaches the Actor): the Actor has the cue, the joints and the task '
-                        'left and must steer by the cue (the release Actor, which sees where the fish is in its pictures, '
+                        'left and must steer by the cue (the release Actor, which sees where the fish is in its images, '
                         'never learned to: 0-3 of 267 robot states turned the pan for a moved cue whatever its fish '
-                        'stage); evaluations keep the pictures')
+                        'stage); evaluations keep the images')
     p.add_argument('--archive-cue-only-share', type=float, default=0.,
                    help='11/03: the same for training Archive rows (own generator, torch seed + 27): per Archive row '
-                        'whose current wrist grasp cue is seen, both cameras\' pictures blank for the whole chain with '
+                        'whose current wrist grasp cue is seen, both cameras\' images blank for the whole chain with '
                         'this probability. The release base turned the pan for a moved cue in 15 of 117 Archive '
                         'development rows (HLcs\'s base: 76): its cue rows are 1.4%% of the Archive (21,410 of '
-                        '1,481,603; HLtc\'s 3.9%%) and the pictures show the object as well')
+                        '1,481,603; HLtc\'s 3.9%%) and the images show the object as well')
     p.add_argument('--pose-position', action='store_true',
                    help='11/03: a new concatenating model (--concat-inputs) whose FCPG keys also join each patch\'s '
-                        'position x its picture\'s joints at capture and their change since (V21Config.pose_position), '
-                        'so the joints at capture can move where in a picture it reads, not only weigh whole pictures')
+                        'position x its image\'s joints at capture and their change since (V21Config.pose_position), '
+                        'so the joints at capture can move where in an image it reads, not only weigh whole images')
     p.add_argument('--object-cue-on-pose', action='store_true',
                    help='11/03: a new model adds the wrist grasp cue to the pose token while it is seen, as the place '
                         'cue, instead of reading it as a token of its own (V21Config.object_on_pose): in the release '
@@ -1103,11 +1102,11 @@ def parser():
                         'Fig. 1 b); needs --no-task-text')
     p.add_argument('--wrist-hold-back', type=float, default=0.,
                    help='section 17.63: in this share of the training rows (both stages) with at least one completed '
-                        'block, the newest 1..3 wrist pictures do not arrive, so the memory holds an older one; 0 changes '
+                        'block, the newest 1..3 wrist images do not arrive, so the memory holds an older one; 0 changes '
                         'nothing')
     p.add_argument('--reread-weight', type=float, default=0.,
                    help='section 17.95, with --wrist-hold-back: in the Archive stage the wrist read of a held-back row is '
-                        'also trained towards the read of the same row with its newest pictures (no gradient through '
+                        'also trained towards the read of the same row with its newest images (no gradient through '
                         'that read), with this weight beside the action loss; 0 changes nothing')
     p.add_argument('--memory-address', choices=('readback', 'temporal'), default='readback',
                    help="section 17.95: V21Config.memory_mode; temporal = the read addresses keep age, view and patch "
@@ -1121,7 +1120,7 @@ def parser():
                    help='fish robot: twice the wrist roll at which its wrist camera is level (HOME roll about -51.5, '
                         'analysis/wrist_mount_from_demos.py); Archive episodes use twice their median roll')
     p.add_argument('--patch-mask', type=float, default=0.,
-                   help='training rows: this share of each picture\'s patches is set to zero, drawn anew every time')
+                   help='training rows: this share of each image\'s patches is set to zero, drawn anew every time')
     p.add_argument('--collection-rows', type=int, default=2000,
                    help='--evaluate-checkpoint: collections with at least this many admitted rows are also evaluated alone')
     p.add_argument('--by-camera-order', action='store_true',
@@ -1203,15 +1202,15 @@ def parser():
     p.add_argument('--world-head', action='store_true',
                    help='section 17.113: Actor and world model as one model. A world head on the FCPG reader (shared '
                         'with the Actor) learns, in both stages, what one block of five commands does: the change of '
-                        'the wrist picture (its frozen DINOv3-L patches in the top --world-components principal '
+                        'the wrist image (its frozen DINOv3-L patches in the top --world-components principal '
                         'components) and the five joint read-backs; its loss reaches the reader. Fresh models only')
     p.add_argument('--world-weight', type=float, default=1.,
-                   help='with --world-head: the world loss (picture change over the change itself, plus the read-back '
+                   help='with --world-head: the world loss (image change over the change itself, plus the read-back '
                         'error, plus SIGReg) is added at this weight to the Actor loss')
     p.add_argument('--world-target', choices=('tokens', 'patches'), default='tokens',
                    help='with --world-head: tokens (the second version): the reader\'s own wrist tokens of the next '
                         'state, read without gradient, SIGReg on the reader\'s wrist tokens; patches (the first '
-                        'version): the wrist picture\'s change in fixed principal components')
+                        'version): the wrist image\'s change in fixed principal components')
     p.add_argument('--world-components', type=int, choices=(16, 32, 64, 128), default=64)
     p.add_argument('--world-learning-rate-scale', type=float, default=3.,
                    help='with --world-head: the world head learns at this multiple of each stage\'s rate (3: the '
@@ -1239,7 +1238,7 @@ def parser():
                         'rows\' joints is no height of theirs (HLtr\'s first Archive updates with --carry-over-margin-mm: '
                         'loss 150-1,000 against 1.5)')
     p.add_argument('--carry-place-factor', type=float, default=1.,
-                   help='section 17.120: with --carry-lift-weight, held rows that also see where the thing goes (the '
+                   help='section 17.120: with --carry-lift-weight, held rows that also see where the object goes (the '
                         'place cue on, as the box in trial 21) count this many times')
     p.add_argument('--box-paste-bank', type=Path, default=None,
                    help='section 17.120: a box-background bank (lift-diagnosis-20261027/build_box_bank_20261027.py) for '
@@ -1300,7 +1299,7 @@ def drop_views(chain, share, generator):
         return chain, 0, 0
     valid = chain.view_valid
     draw = torch.rand(len(valid), generator=generator, device=generator.device).to(valid.device)
-    both = valid.any(1).all(1)                                           # [B]: both cameras have a picture
+    both = valid.any(1).all(1)                                           # [B]: both cameras have an image
     hide_external = (draw < share) & both
     hide_wrist = (draw >= share) & (draw < 2 * share) & both
     hidden = torch.stack((hide_wrist, hide_external), 1)                 # [B, 2] in slot order
@@ -1312,9 +1311,9 @@ def drop_views(chain, share, generator):
 
 def cue_only_views(chain, h, share, generator):
     """--cue-only-share (11/03): one draw per row from `generator`; below `share`, in a row whose wrist fish cue at
-    context h is seen, both cameras' pictures are blank for the whole chain (features zero, the exposures still
+    context h is seen, both cameras' images are blank for the whole chain (features zero, the exposures still
     delivered). The exposures stay valid because the Actor gets the wrist cue only with a current wrist exposure
-    (temporal_actor_state): 9afe618 made them invalid, so those rows had neither the pictures nor the cue.
+    (temporal_actor_state): 9afe618 made them invalid, so those rows had neither the images nor the cue.
     Returns the chain and the number of rows."""
     if share == 0 or chain.object_relative is None:
         return chain, 0
@@ -1322,7 +1321,7 @@ def cue_only_views(chain, h, share, generator):
         raise ValueError('--cue-only-share blanks the pictures: the chain carries none')
     valid = chain.view_valid
     draw = torch.rand(len(valid), generator=generator, device=generator.device).to(valid.device)
-    # only where the current wrist picture arrived (a row --view-dropout left without it has no cue for the Actor)
+    # only where the current wrist image arrived (a row --view-dropout left without it has no cue for the Actor)
     hide = (draw < share) & (chain.object_relative[:, h, 0].to(valid.device) > .5) & valid[:, h, 0]
     keep = (~hide[:, None, None]).to(chain.features.device)
     return replace(chain, features=chain.features * keep[..., None, None].to(chain.features.dtype)), int(hide.sum())
@@ -1330,10 +1329,10 @@ def cue_only_views(chain, h, share, generator):
 
 def hold_back_wrist(chain, h, share, generator):
     """--wrist-hold-back (section 17.63): two draws per row from `generator` (whether, how far); below `share`, in a chain
-    with h >= 1 completed blocks, the newest k wrist pictures (k uniform in 1..min(HOLD_BACK_BLOCKS, h)) do not arrive:
+    with h >= 1 completed blocks, the newest k wrist images (k uniform in 1..min(HOLD_BACK_BLOCKS, h)) do not arrive:
     slot 0 of frames h-k+1..h becomes invalid with zero features, as a camera that delivered nothing. The wrist memory
-    then still holds the picture of k blocks earlier with the joints at its exposure, and the wrist object cue is absent
-    (it belongs to a current wrist picture). Only rows whose wrist picture k blocks earlier is valid; the external camera
+    then still holds the image of k blocks earlier with the joints at its exposure, and the wrist object cue is absent
+    (it belongs to a current wrist image). Only rows whose wrist image k blocks earlier is valid; the external camera
     is unchanged. Returns the chain and the numbers of rows held back by 1, 2 and 3 blocks."""
     counts = [0] * HOLD_BACK_BLOCKS
     if share == 0 or h == 0:
@@ -1360,7 +1359,7 @@ def hold_back_wrist(chain, h, share, generator):
 def withhold_wrist(chain, h, k):
     """--exam-hold-back (section 17.63): every row as a row that hold_back_wrist holds back by k blocks (slot 0 of frames
     h-k+1..h invalid, zero features); k = 'all' hides the wrist camera in frames 0..h. The caller picks rows whose wrist
-    pictures exist."""
+    images exist."""
     valid = chain.view_valid
     frame = torch.arange(valid.shape[1], device=valid.device)
     hidden = (frame <= h) & ((frame > h - k) if k != 'all' else True)
@@ -1376,8 +1375,8 @@ def withhold_wrist(chain, h, k):
 
 
 def reread_loss(stale, fresh, held):
-    """--reread-weight (section 17.95): stale [B,Q,192] is the wrist read the Actor gets when the newest wrist pictures
-    were held back (older pictures and the joints at their exposure), fresh [B,Q,192] the read of the same row with
+    """--reread-weight (section 17.95): stale [B,Q,192] is the wrist read the Actor gets when the newest wrist images
+    were held back (older images and the joints at their exposure), fresh [B,Q,192] the read of the same row with
     them, held [B] the rows held back. Mean over the held rows of the per-token mean squared difference after layer
     normalisation (scale-free: shrinking the read cannot lower it); no gradient reaches the fresh read; 0 when no row
     is held. Written without selecting rows (a selection makes the CPU wait for the GPU)."""
@@ -2308,7 +2307,7 @@ def main(argv=None):
         mirror and their roll centres, with the seconds it took. Section 17.78: the Archive stage builds the next
         batch's on a background thread while the GPU trains on this one; 17.78c: in page-locked memory. Section 17.81:
         on a GPU in a separate process (pin=False there: the trainer pins what it receives, pin_built). Section 17.85:
-        the rows to mirror are mirrored here, all but their pictures ('mirrored': the rows that were). Section 17.110:
+        the rows to mirror are mirrored here, all but their images ('mirrored': the rows that were). Section 17.110:
         relabel (training fish rows with --cem-labels) puts the CEM teacher's labels and token shifts in first."""
         page = pinned if pin else (lambda value: value)
         clock = time.monotonic()
@@ -2338,7 +2337,7 @@ def main(argv=None):
                 mirror = mirror & ~episode_sided[episode]
             # section 17.85: the joint values, object cues and goals of the rows to mirror are mirrored here, on the CPU
             # (in the batch-building process in the Archive stage; the same operations, so the same values as on the
-            # GPU); prepare() only flips their pictures
+            # GPU); prepare() only flips their images
             mirrored = torch.from_numpy(mirror)
             if mirror.any():
                 host, targets, mirrored = mirror_rows(host, targets, mirrored, torch.from_numpy(centre))
@@ -2376,7 +2375,7 @@ def main(argv=None):
         if augment and carry_rows_too and carry_gate is not None and (kind == 'fish' or not args.carry_fish_only):
             # section 17.120, on the CPU and before the cue dropout: the held rows, the jaws' height gradient at their
             # pose, the demonstrator's lift over the block (mirrored rows with their joints as mirrored) and whether
-            # they see where the thing goes
+            # they see where the object goes
             cue = None if host.object_relative is None else host.object_relative[:, h].numpy()
             carry = carry_rows(carry_gate, host.q[:, h].numpy(), cue, targets.commands[:, :5].numpy(),
                                shut=kind == 'fish')
@@ -2398,15 +2397,15 @@ def main(argv=None):
         if not np.array_equal(checked, host.view_valid[:, :h + 1].numpy()):
             raise ValueError('cached visual prefix identities differ')
         chain = replace(stage_chain_to_device(host, device), features=features.to(device))
-        # section 17.76: a window's pictures stay float16 through the flips, view drops and patch masks below (exact:
+        # section 17.76: a window's images stay float16 through the flips, view drops and patch masks below (exact:
         # they only move values or multiply them by 0 or 1). Section 17.78: they stay float16 in the FCPG memory too,
         # whose dtype follows the observation's; the reader turns the memory into float32 as its first step and the
         # history pools .float() values, so every value the model computes with is bit for bit the same, while a
-        # batch's pictures and every memory step (three copies in VisualMemory.write) take half the GPU memory
+        # batch's images and every memory step (three copies in VisualMemory.write) take half the GPU memory
         del features
         if asked:
             # manufactured rows: the same recording seen in a mirror (scene and fish on the other side); their joints,
-            # cues and goals were mirrored in prepare_host() (section 17.85), their pictures are flipped here
+            # cues and goals were mirrored in prepare_host() (section 17.85), their images are flipped here
             done = built['mirrored']
             if done.any():
                 chain = replace(chain, features=flipped_features(chain.features, on_device(torch.from_numpy(done))))
@@ -2416,7 +2415,7 @@ def main(argv=None):
                 mirror_counts['asked'] += asked
                 mirrored_rows.add_(int(done.sum()))             # read when the update is logged (section 17.78c)
         if future is not None:
-            # section 17.113: the world target, from the pictures as the rows show them (mirrored or not), before any
+            # section 17.113: the world target, from the images as the rows show them (mirrored or not), before any
             # view drop, hold-back or patch mask; frame h + 1 never enters the chain the reader reads
             times = host.endpoint_times.numpy()
             gap = times[:, h + 1] - times[:, h]
@@ -2482,9 +2481,9 @@ def main(argv=None):
         if augment and args.wrist_hold_back:
             fresh = None
             if train_reader and args.reread_weight:
-                # section 17.95: the read these rows give with their newest wrist pictures, as the Actor would get it
+                # section 17.95: the read these rows give with their newest wrist images, as the Actor would get it
                 # (after the mirror and the view drop, before the hold-back and the patch mask); made before the
-                # hold-back makes a second copy of the pictures, so only one copy is on the GPU meanwhile
+                # hold-back makes a second copy of the images, so only one copy is on the GPU meanwhile
                 with (torch.no_grad(), compute_context(device, args.precision),
                       lewm_replaced(core, real_lewm if forecast else no_forecast),
                       final_read_only(core, h) if fast else nullcontext()):
@@ -2505,8 +2504,8 @@ def main(argv=None):
             chain = replace(chain, features=chain.features * keep[..., None].to(chain.features.dtype))
         if future is not None:
             # section 17.113, 'tokens': the next state as the Actor's would be rebuilt one block later, from the very
-            # pictures this state read (masked alike) plus frame h + 1 (masked the same way from its own generator, so
-            # the Actor's draws are unchanged): only the new picture, the pose and the time differ. Its wrist read,
+            # images this state read (masked alike) plus frame h + 1 (masked the same way from its own generator, so
+            # the Actor's draws are unchanged): only the new image, the pose and the time differ. Its wrist read,
             # without gradient, is the target the world head predicts from this state's read
             future = future.to(device, chain.features.dtype)
             if augment and args.patch_mask:
@@ -2530,7 +2529,7 @@ def main(argv=None):
     held_development = []
 
     def development_window():
-        """The development rows' pictures on the GPU for one evaluation (section 17.65). On the 32 GB A100 the row
+        """The development rows' images on the GPU for one evaluation (section 17.65). On the 32 GB A100 the row
         cache keeps only a few GiB (it leaves 24 GiB of the card free), so the fish stage's Archive pool pushed these
         rows out and most fish-stage evaluations read them again from the disk, once per context (about six minutes
         each). Now they are read once per run into pinned host memory and copied to the GPU for each evaluation;
@@ -2768,12 +2767,12 @@ def main(argv=None):
     @torch.no_grad()
     def hold_back_exam():
         """--exam-hold-back (section 17.63): demonstration 3 from its first commanded motion on (fish_moving), rows whose
-        wrist pictures of the last k + 1 frames all exist; per k = 1..3 (contexts k..3) the first-five arm error against
+        wrist images of the last k + 1 frames all exist; per k = 1..3 (contexts k..3) the first-five arm error against
         the demonstrator and the distance to the fresh proposal (units) of
-          fresh: as recorded; held: the newest k wrist pictures withheld (the memory keeps the one of k blocks earlier,
-          with the joints at its exposure; no current wrist cue); here: held, the wrist pictures said to be taken at the
-          current joints; zero: held, the wrist pictures' body fields zeroed (read address and the Actor's plain tokens,
-          the 17.62 probe's C); blind: no wrist picture at all."""
+          fresh: as recorded; held: the newest k wrist images withheld (the memory keeps the one of k blocks earlier,
+          with the joints at its exposure; no current wrist cue); here: held, the wrist images said to be taken at the
+          current joints; zero: held, the wrist images' body fields zeroed (read address and the Actor's plain tokens,
+          the 17.62 probe's C); blind: no wrist image at all."""
         hooked = core.reader.frame_metadata
 
         def zero_wrist_body(memory, actual_q, now, history):

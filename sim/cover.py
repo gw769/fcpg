@@ -1,17 +1,19 @@
-"""Something covers the lens of a camera, or of both, during a trial: from then on its pictures are dark and flat.
+"""Occlusion of one or both cameras during a trial: from its onset on, the images of an occluded camera are dark and
+nearly uniform.
 
-Nothing tells the system. It finds the cover in the picture itself (fcpg/v21_lens_cover.py) and counts no such picture
-as seen; what it saw before stays in its memory. The cover comes after the first block, or, with start_mm, when the open,
-empty jaws are within start_mm of the thing to pick up (the simulation's truth, as the judge reads it). It stays to the
-end of the trial, or for `seconds` of the robot's time.
-(sim/blackout.py is another test: the wrist camera is gone, and its remembered pictures are erased as well.)
+The system is not notified. It detects the occlusion in the image itself (fcpg/v21_lens_cover.py) and does not count
+such an image as an observation; images stored before the onset remain in memory. The onset is after the first action
+segment (early onset) or, with start_mm, when the open, empty gripper is within start_mm of the target object (late
+onset; determined from the ground truth of the simulation, as the success criterion). The occlusion lasts to the end of
+the trial, or for `seconds` of robot time.
+(sim/blackout.py is a different condition: the wrist camera fails, and its stored images are cleared as well.)
 """
 from __future__ import annotations
 
 import numpy as np
 
 CAMERAS = dict(wrist=("wrist",), external=("column",), both=("wrist", "column"))
-DARK = 8                                        # the grey value under the cover
+DARK = 8                                        # grey value of an occluded image
 
 
 class Cover:
@@ -25,7 +27,7 @@ class Cover:
         self.since = None
 
     def before_capture(self):
-        """Every picture taken after a block is one after the cover may have come."""
+        """The onset may have occurred before any image that is captured after an action segment."""
         if self.since is None and self.owner.runtime.executing and self._near():
             self.since = self.owner.io.clock()
 

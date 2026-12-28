@@ -4,7 +4,7 @@ Eight numbers per exposure, from the wrist camera and the actual q:
 
     [available, score, dx, dy, length, width, cos 2theta, sin 2theta]
 
-``dx, dy`` is the object's centre in the wrist picture minus the jaw-pair midpoint (letterbox224 / 224); length, width
+``dx, dy`` is the object's centre in the wrist image minus the jaw-pair midpoint (letterbox224 / 224); length, width
 and axis come from the same outline, with orientation encoded modulo pi. The outline comes from the live object finder
 (fcpg/v21_object_finder.py: the learned finder on the exposure's own DINO tokens, or fcpg/v21_sam3_finder.py), which
 makes the token with these helpers' layout. No object / wrist miss means an unavailable (zero) token. The operator
@@ -58,8 +58,8 @@ def encode_vector(record, jaw_pair_px) -> np.ndarray:
 
 
 def encode_place_vector(record, jaw_pair_px) -> np.ndarray:
-    """encode_vector for where the object goes (the registered drop zone in the wrist picture): the same 8 numbers
-    against the same jaw pair, available whenever it is seen. No clipping or aimability gate: near the jaws a box fills the picture
+    """encode_vector for where the object goes (the registered drop zone in the wrist image): the same 8 numbers
+    against the same jaw pair, available whenever it is seen. No clipping or aimability gate: near the jaws a box fills the image
     and its support always touches the border (docs/V21_FCPG_ACTOR_TRAINING_OVERHAUL_20261012.md section 17)."""
     if not isinstance(record, dict) or record.get("visible") is not True:
         return np.zeros(DIM, np.float32)

@@ -499,7 +499,7 @@ class TrialOwner:
             if getattr(self, 'model_tokens', None) is None:      # an owner without hardware (offline replays)
                 self.model_tokens = ModelTokens(self.device, dinov2=self.dino)
             tokens = np.zeros((2, PATCHES, DIM), np.float16)
-            # the same pictures' prefix tokens, for the task-text finder's vision head (fcpg/v21_text_finder.py)
+            # the same images' prefix tokens, for the task-text finder's vision head (fcpg/v21_text_finder.py)
             prefix = np.zeros((2, 5, DIM), np.float16)
             if valid.any():
                 tokens[valid] = self.model_tokens.encode(rgb[valid])
@@ -534,7 +534,7 @@ class TrialOwner:
                         if valid[0] else np.zeros(8,np.float32))
             self.last_object_diagnostic=np.asarray(diagnostic,np.float32).tolist()
             relative = torch.as_tensor(vector, device=self.device)[None]
-            # Where the object goes (training overhaul doc section 17): the same encoder, the same wrist picture and
+            # Where the object goes (training overhaul doc section 17): the same encoder, the same wrist image and
             # jaw pair, only for a model that reads it; none from a covered wrist, like the object token.
             if getattr(getattr(self.runtime, 'core', None), 'config', None) is not None and \
                     getattr(self.runtime.core.config, 'place_relative', False):

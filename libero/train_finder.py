@@ -1,11 +1,13 @@
-"""Trains the network that finds the thing to pick up in the wrist picture (fcpg_libero/finder.py).
+"""Training of the object localization network for the wrist image (fcpg_libero/finder.py).
 
 usage: python train_finder.py --data FOLDER [FOLDER ...] --planner models/planner.json --out finder.pt
 
-It uses the episodes that have finder.npz (labels.py writes it): of every fifth reading, for up to two kinds of things
-and for each of the 300 patches: fraction (uint8, 255: the patch is full of such a thing that is not yet where it
-belongs), offset (int8, / 254: its middle in the patch), depth (float16, m); and looked: whether something was left to
-pick up. The released one learned from 98,770 pictures of 12,622 episodes, in 20 minutes."""
+It uses the episodes that contain finder.npz (written by labels.py): for every fifth reading, for up to two object types
+and for each of the 300 patches: fraction (uint8, 255: the patch is completely covered by such an object that is not yet
+at its goal), offset (int8, / 254: position of the object centre within the patch), depth (float16, m); and looked:
+whether an object remained to be grasped. The released network was trained on 98,770 images of 12,622 episodes, in 20
+minutes.
+"""
 import argparse
 import json
 import queue
@@ -35,7 +37,7 @@ def read(folder, take):
 
 
 def pictures(e, some):
-    """some of the wrist pictures of one episode with their labels"""
+    """a subset of the wrist images of one episode with their labels"""
     v, s = (np.load(e["folder"] / f"{vision.NAME}{end}.npy", mmap_mode="r") for end in ("", ".scale"))
     f, n = e["frames"][some], len(some)
     v, s = np.stack([v[i, 0] for i in f]), np.stack([s[i, 0] for i in f])
@@ -61,7 +63,8 @@ def loss_of(answer, there, fraction, offset, depth):
 
 @torch.no_grad()
 def errors(net, episodes):
-    """in episodes that are kept apart, seen from the middle of the picture"""
+    """on held-out episodes: detections, misses, false detections, and the errors of position (pixels) and depth, for
+    the object nearest to the image centre"""
     net.eval()
     n, off, deep = dict(right=0, wrong=0, missed=0, invented=0), [], []
     for e in episodes:

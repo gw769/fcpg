@@ -1,10 +1,11 @@
-"""From the commands of the Actor (seven joint targets and the opening of the jaw, ten times a second) to the actions
-of LIBERO's own controller (OSC_POSE, twenty times a second), so that the arm moves as in LIBERO's demonstrations."""
+"""Conversion of the commands of the Actor (seven joint targets and the gripper opening, at 10 Hz) to the actions of
+LIBERO's own controller (OSC_POSE, at 20 Hz), so that the arm moves as in the LIBERO demonstrations.
+"""
 import mujoco
 import numpy as np
 
-OPEN = 0.08                               # the jaw wide open (m)
-TIP = "gripper0_grip_site"                # the point between the fingers
+OPEN = 0.08                               # gripper completely open (m)
+TIP = "gripper0_grip_site"                # the fingertip midpoint
 
 
 def axis_angle(R):
@@ -13,7 +14,7 @@ def axis_angle(R):
     if angle < 1e-8:
         return np.zeros(3)
     v = np.array((R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]))
-    if np.pi - angle < 1e-4:                                  # nearly half a turn: the axis from R + 1
+    if np.pi - angle < 1e-4:                                  # close to half a turn: the axis from R + 1
         axis = np.sqrt(np.clip((np.diag(R) + 1) / 2, 0.0, None))
         axis *= np.sign(v + (v == 0))
         return angle * axis / max(np.linalg.norm(axis), 1e-9)
@@ -31,8 +32,8 @@ def rotation(vector):
 
 
 class JointTargetToOSC:
-    """One for every simulated arm. LIBERO builds a new simulation at every reset, so the model is looked up again
-    each time."""
+    """One instance per simulation. LIBERO creates a new simulation at every reset, so the model is looked up again each
+    time."""
 
     def __init__(self, env):
         controller = env.env.robots[0].controller
@@ -45,7 +46,7 @@ class JointTargetToOSC:
         return data.site_xpos[self.site].copy(), data.site_xmat[self.site].reshape(3, 3).copy()
 
     def goal(self, command):
-        """where the hand is (place, orientation) when the joints are at the command's targets"""
+        """pose of the gripper (position, orientation) at the joint targets of the command"""
         model, data = self.env.sim.model._model, self.env.sim.data._data
         if model is not self.model:
             self.model, self.scratch = model, mujoco.MjData(model)
@@ -57,8 +58,8 @@ class JointTargetToOSC:
         return self.pose(self.scratch)
 
     def action(self, command):
-        """command [8] -> the controller's action [7]: the way from here to the goal, in units of its largest step;
-        jaw +1 shut, -1 open"""
+        """command [8] -> action of the controller [7]: the displacement from the current pose to the goal, in units of
+        the largest step; gripper +1 close, -1 open"""
         p, R = self.goal(command)
         p_now, R_now = self.pose(self.env.sim.data._data)
         delta = np.concatenate([p - p_now, axis_angle(R @ R_now.T)]) / self.scale

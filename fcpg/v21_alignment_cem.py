@@ -1,85 +1,81 @@
-"""The paper's planner step (ICRA2027 sec. IV-D) on the system's own models.
+"""The planning step of the paper (ICRA2027 sec. IV-D) with the models of this system.
 
-One block: the frozen FCPG + Actor propose five commands; CEM (32 candidates, 8 elites, 3 rounds) searches
-around the proposal; the system LeWM (the FCPG-conditioned joint-response model, fcpg/v21_full_patch_lewm.py)
-forecasts the joint response of every candidate; candidates are ranked by the gripper-to-object alignment at
-the forecast execution-prefix state (the commands run before the next picture: all five of the block since 10/26,
-section 17.109; three before), with zero Actor-prior weight in the cost.
+One action segment: the frozen FCPG reader and the Actor propose five commands; the CEM (32 candidates, 8 elites, 3
+iterations) searches around this proposal; the LeWM (the FCPG-conditioned joint-response model,
+fcpg/v21_full_patch_lewm.py) predicts the joint trajectory of every candidate; the candidates are ranked by the
+alignment of gripper and object at the predicted state after the commands that are executed before the next image (all
+five of the segment). The deviation from the Actor's proposal has no weight in the cost.
 
-The alignment is the paper's "currently available object-gripper geometry, augmented by the measured
-joint-to-image response": the policy's own wrist object token (fish centre minus jaw centre in the wrist
-image, taken at the planning pose) moved by a linear response fitted on completed real blocks
-(scripts/fit_v21_wrist_response.py). It is relative to the gripper, never to a demonstration picture, so it
-does not care where the fish or the box lie on the table. Optionally (GeometricResponse, a
-v21-wrist-geometric-response-v1 file from scripts/fit_v21_wrist_geometric_response.py) the response comes from
-geometry instead of one fixed table: robot forward kinematics, a pinhole wrist camera fixed to the gripper frame and
-the fish on the table plane, linearized around the planning pose and the fish's offset at every plan
-(docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 13: 7.6 px against the table's 10.0 px on held-out October
-blocks). When that geometry cannot place the fish (its ray misses the table) the Actor's proposal passes unchanged.
+Alignment: the paper's "currently available object-gripper geometry, augmented by the measured joint-to-image response".
+The wrist object token of the policy (object centre minus gripper centre in the wrist image, at the planning
+configuration) is propagated by a linear response fitted on completed action segments of the robot
+(scripts/fit_v21_wrist_response.py). It is relative to the gripper, never to a demonstration image, and therefore
+independent of the positions of object and container on the table. With GeometricResponse (a
+v21-wrist-geometric-response-v1 file from scripts/fit_v21_wrist_geometric_response.py) the response is computed from
+geometry instead of one fixed table: forward kinematics of the robot, a pinhole wrist camera fixed to the gripper frame
+and the object on the table plane, linearized at every planning step about the planning configuration and the offset of
+the object (error 7.6 px against 10.0 px with the fixed table, on held-out segments). If this geometry cannot localize
+the object (its ray misses the table), the Actor's proposal is executed unchanged.
 
-Two things here are choices of this implementation, not of the paper:
-- the search is over the wanted image shift (2 numbers); a candidate is the Actor's proposal plus the
-  minimum-norm joint change for that shift, ramped in over the five commands and bounded by MAX_OFFSET.
-  Searching all joints freely would let the three directions the cost cannot see wander at random;
-- the search refines, it does not steer the approach: while the Actor itself still moves an arm joint by
-  more than TRAVEL in the block, its proposal passes unchanged. The measured response comes from the last
-  stretch before the grasp and says nothing reliable about height, so lift, elbow and wrist flex may depart
-  only half as far as pan. steer_approach=True (training overhaul doc section 17.101, 10/25) searches those
-  blocks too while the jaws are open (the fish), as the paper does; the box keeps the skip. On the robot the
-  Actor's own approach turned too little and came down beside the fish in trials 5-7, and the geometric
-  response got the direction of the fish's image shift right on big moves too (median cosine 0.9);
-- closing the gripper is admitted only when the measured-pose alignment (at q) is within
-  close_tolerance_px (2026-10-11: the Actor closed with the fish 30-120 px beside the jaws). After max_deferrals
-  refusals in a row the close goes through, so a trial cannot stall on it.
-Nothing is planned when the object (below) is not seen either.
+Design decisions of this implementation that are not part of the paper:
+- The search space is the desired image displacement (2 numbers). A candidate is the Actor's proposal plus the
+minimum-norm joint displacement for it, applied gradually over the five commands and bounded by MAX_OFFSET. A free
+search over all joints would leave the three directions that the cost does not observe to random drift.
+- The search refines the approach, it does not steer it: while the Actor itself moves an arm joint by more than TRAVEL
+in the segment, its proposal is executed unchanged. The measured response comes from the last phase before the grasp and
+is not reliable in height; therefore shoulder lift, elbow and wrist flex may deviate only half as far as the pan joint.
+With steer_approach=True these segments are searched as well while the gripper is open, as in the paper; for the
+container they are still skipped. In robot trials the approach of the Actor alone rotated too little and descended
+beside the fish, and the geometric response predicts the direction of the image displacement well for large motions too
+(median cosine 0.9).
+- Closing the gripper is admitted only if the alignment at the measured configuration q is within close_tolerance_px
+(the Actor had closed the gripper with the fish at a distance of 30-120 px). After max_deferrals consecutive deferrals
+the closing command is executed, so that a trial cannot stall.
+If the target is not visible, nothing is planned either.
 
-The object follows the jaws (docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 14.14): with the jaws open
-(read-back from OPEN_GRIP up) it is the fish, with them shut it is the box, matched in the same wrist picture with the
-drop zone's role prototype from its column registration, or with its wrist-view registration when the service has one
-(fcpg/v21_target_tracker.py; training overhaul doc section 17.6), and put in the fish token's layout against the same
-jaw midpoint. The box is aligned exactly like the fish (same response, same bounds, same
-refining role); nothing is searched while the Actor is still closing the jaws, so the arm is left to it until the grip
-is made, and no close is deferred for the box. The gripper stays the Actor's.
+Target: with the gripper open (reading of at least OPEN_GRIP) the object to be grasped, with the gripper closed the
+container, which is detected in the same wrist image with the role prototype of the drop zone from its registration in
+the external image, or with its registration in the wrist image if available (fcpg/v21_target_tracker.py), and
+represented in the layout of the object token relative to the same gripper centre. It is aligned exactly like the object
+(same response, same bounds, same role of the search). While the Actor is still closing the gripper nothing is searched,
+so that the arm follows the Actor until the grasp is completed, and no closing command is deferred for the container.
+The gripper command remains that of the Actor.
 
-Admission: a selection the service's physical gate would refuse is replaced by the admissible candidate nearest the
-Actor's proposal (offsets inside MAX_OFFSET, smallest first), else by holding the arm where it is (10/16 pure-system
-trials 2 and 3: the Actor's own commands pressed the jaws into the table and the trial stopped on the gate).
+Admission: a selection that the safety check of the robot service would reject is replaced by the admissible candidate
+closest to the Actor's proposal (displacements within MAX_OFFSET, smallest first), otherwise by holding the present
+configuration.
 
-A trial that has had the fish between shut jaws records released_over_box at the first block that starts with the
-jaws open again, the fish no longer between them and the box in the wrist picture; fcpg/v21_capped_trial.py ends the
-trial there (home once the task is done). It is the planner's report, not a verified success. On the
-eleven 10/16 control trials (analysis/v21/done_check_replay.py) it fires in the three that put the fish in the box, at
-the block the Actor let go, and in none of the others (the same blocks with the wrist-view registration, training
-overhaul doc section 17.6). The column picture cannot tell instead: its drop-zone support
-covers only part of the box, so the fish lying in the box is never inside it. With the grip latch in control the
-adapter also records it at a block that starts with the jaws open after the latch let go (it lets go only on the Actor's
-open with the box in the wrist picture), until the next grasp: on 10/27 trial 24 (section 17.120) the fish fell
-straight down into the box and still lay between the open jaws in the wrist picture (14.5 of the 15 px), the picture
-rule never fired, and the Actor shut the jaws on the fish below and lifted the arm to 25 cm until the budget ran out.
+End of a trial: after an object was held, released_over_box is recorded at the first segment that starts with the
+gripper open again, the object no longer between the fingers and the container in the wrist image;
+fcpg/v21_capped_trial.py then ends the trial. It is a report of the planner, not a verified success. In eleven recorded
+robot trials it was triggered in the three in which the fish was placed in the box, at the segment of the release, and
+in none of the others. The external image cannot be used instead: its mask of the drop zone covers only part of the box,
+so that a fish in the box is never inside it. With the grasp latch in control, the adapter also records it at a segment
+that starts with the gripper open after the latch has released (which it does only on an opening command of the Actor
+with the container in the wrist image), until the next grasp: an object that falls straight down into the container may
+still appear between the open fingers in the wrist image.
 
-The gripper rule (GripLatch, adapter option grip_latch; training overhaul doc section 17.45):
-the one hand-written control here, on joint 6 only. In 4 of the 7 17.37 trials the Actor's jaw command crept open
-right after the grasp while lifting and the fish slipped; in the 2 successes it stayed at the read-back until the box.
-From the grasp the jaws are held a little below the read-back (never opening) until the Actor asks for open jaws with
-the box in the wrist picture, or nothing is held any more.
+Grasp latch (GripLatch, adapter option grip_latch): the only hand-written control rule, for joint 6 only. In 4 of 7
+robot trials the gripper command of the Actor opened slowly during the lift, and the fish slipped; in the 2 successful
+ones it remained at the reading until the box was reached. From the grasp on, the gripper is therefore held slightly
+below its reading (never opening) until the Actor commands an open gripper with the container in the wrist image, or
+until nothing is held any more.
 
-The 10/15 column-camera approach and the 10/16 carry to the box were removed after audit 14.13
-(section 14.14): host geometry with hand-set heights and paths that drove the arm instead of refining the Actor.
-ColumnCamera and load_column_camera stayed for the analysis scripts. Since 10/27 (section 17.118) the adapter's
-box_solid_camera measures the box itself from the column picture:
-a cuboid on the table fitted to the learned box finder's cells (fit_box_solid: where it stands, how big, how tall; no
-hand-set height), once at a trial's first block; with the jaws shut the search then ranks candidates by the forecast
-jaws' horizontal distance from the solid's centre (JawTable, forward kinematics, mm), within the same MAX_OFFSET of the
-Actor's proposal and with the jaws' height left to the Actor. Trial 16 showed why: the wrist, tilted up, read the box
-"centred" while the jaws were at its near wall. No path or height is written here; the wrist still sees the fish, the
-grasp, released_over_box and the grip latch's box. Section 17.120 (trial 21: the arm sagged 5-10 mm below every carried
-block, 59 of the ~100 mm the Actor and the search asked for): carrying, the search also moves the jaws' height and each
-mm the system LeWM forecasts them ending below the Actor's own last command costs SAG_WEIGHT, so the arm ends where the
-Actor commanded; how high is still the Actor's.
+Container: with box_solid_camera the adapter measures the container from the external image. A cuboid on the table is
+fitted to the cells detected by the container localization network (fit_box_solid: position, dimensions and height; no
+manually set height), once at the first segment of a trial. With the gripper closed, the candidates are then ranked by
+the horizontal distance (mm, forward kinematics) of the predicted gripper position from the centre of the cuboid, within
+the same MAX_OFFSET of the Actor's proposal. The reason: with the wrist tilted up, the box appears centred in the wrist
+image while the gripper is still above its near wall. Neither a path nor a height is prescribed; the wrist image remains
+responsible for the object, the grasp, released_over_box and the container condition of the grasp latch. While an object
+is transported, the search also covers the gripper height, and every mm by which the LeWM predicts the gripper to end
+below the last command of the Actor costs SAG_WEIGHT (the loaded arm ended 5-10 mm below its commands in every segment),
+so that the arm ends at the height commanded by the Actor.
 
-mode 'shadow': the Actor's commands execute, the planner is only recorded. mode 'control': the planner's
-selection executes. Dispatch re-bases like fcpg/v21_c4_service.py: the Actor at the measured pose plus the
-arm offset already chosen for this block (refused when the plan is older than DISPATCH_MAX_AGE_S).
+Modes: 'shadow': the commands of the Actor are executed, the planner is only recorded. 'control': the selection of the
+planner is executed. At dispatch the plan is updated as in fcpg/v21_c4_service.py: the Actor at the measured
+configuration plus the arm displacement already selected for this segment (rejected if the plan is older than
+DISPATCH_MAX_AGE_S).
 """
 import json
 import math
@@ -95,90 +91,103 @@ import torch
 MODES = ('shadow', 'control')
 SOURCES = dict(shadow='v21_actor_align_shadow', control='v21_lewm_align_cem')
 RECORD_KEY = 'alignment_cem'
-# what forecasts the arm for every candidate: the system LeWM, or (the ablation of the review's question "what does the
-# LeWM itself add") the arm reaching every command exactly, as a planner without a world model
-# assumes; everything else in the search stays the same
+# Prediction of the joint trajectory of every candidate: the LeWM or, as an ablation of its contribution, perfect
+# tracking of all commands, as assumed by a planner without a world model. Everything else in the search is unchanged.
 DYNAMICS = dict(lewm='the system LeWM (fcpg/v21_full_patch_lewm.py)',
                 commands='none: the arm reaches every command exactly (ablation of the LeWM)')
 POPULATION, ELITES, ITERATIONS = 32, 8, 3      # the paper's live CEM configuration
 ADMISSION_SAMPLES = 32                         # nearest-admissible safety repair budget, independent of CEM POPULATION
-PREFIX = 5                                     # commands dispatched before the next picture; this state is scored.
-                                               # Was 3 until 10/26: the service runs all five commands of a block
-                                               # (--no-replan-on-execute) and takes the next picture after it, so
-                                               # scoring the third command's state (60% of the ramped offset)
-                                               # under-predicted the picture's shift 2.4-2.8 times and the arm swung
-                                               # left and right (training overhaul doc section 17.109)
+PREFIX = 5                                     # commands executed before the next image; the state after them is
+                                               # scored. The service executes all five commands of a segment
+                                               # (--no-replan-on-execute) and captures the next image after it. Scoring
+                                               # the state after the third command (60% of the gradually applied
+                                               # displacement) underestimated the image displacement by a factor of
+                                               # 2.4-2.8, and the arm oscillated from side to side
 ARM = 5
 SEARCH_JOINTS = (0, 1, 2, 3)                   # pan, lift, elbow, wrist flex; wrist roll and the gripper stay the Actor's
 MAX_OFFSET = np.asarray((8., 4., 4., 3.))      # wrist/box non-law pixel search & _admit repair only (units)
-# align_roll (11/03: the jaws shut along a fish lying across them; the two
-# demonstrations never turn the wrist, so neither the Actor nor a search of four joints does): while the jaws are open
-# and aimed at the fish, the search also turns the wrist roll, and a candidate costs, besides the offset, how far the
-# fish's ends are from lying across the forecast jaw line, along the arc they turn on (mm, 1:1 with table-plane aim).
-ROLL = 4                                       # the wrist roll (1.69 degrees of the jaw line per unit, the robot's
-                                               # calibration)
-MAX_ROLL_OFFSET = 20.                          # largest roll departure from the Actor's last command of the block (the
-                                               # adapter option max_roll_offset sets another)
-# The column outline is a valid axis iff its table length agrees with the demonstrated object_length_mm within
-# +-FISH_LENGTH_AGREE (both sides). Its position stays usable up to 1.25 * L.
-FISH_LENGTH_AGREE = .25                        # dimensionless ratio: column outline is a valid axis when table length
-                                               # lies in [(1 - FISH_LENGTH_AGREE), (1 + FISH_LENGTH_AGREE)] * object_length_mm
-OUTLINE_CELL_M = .015                          # but no picture shows a small thing's length to a quarter: one cell of an
-                                               # outline in the column picture covers 6 to 17 mm of the table (length_bounds_m)
-DROPPED_ABOVE_MM = 40.                         # 11/04 (sam31hb trial 1): a hold the grip latch finds empty with the jaws
-                                               # this far above the table dropped the fish off the table: the kept whole
-                                               # fish (its place and its length) is forgotten and the next outline sets
-                                               # them again. It slipped out 132 mm up into the box; the kept place stayed
-                                               # where it had lain on the table (the outlines in the box measured 100-108
-                                               # mm against the kept 72) and the arm searched the empty table to the end
-TRAVEL = 8.                                    # no search while the Actor itself still moves an arm joint this far in the block
+# align_roll: the gripper should close across the long axis of the object. The two demonstrations never rotate the
+# wrist, so neither the Actor nor a search over four joints does. While the gripper is open and aimed at the object, the
+# search therefore also rotates the wrist roll, and the cost of a candidate contains, besides the offset, the distance
+# of the object's ends from lying across the predicted closing line of the gripper, along the arc on which they turn
+# (mm, weighted 1:1 with the position error in the table plane).
+ROLL = 4                                       # wrist roll (1.69 degrees of the closing line per unit, calibration of
+                                               # the robot)
+MAX_ROLL_OFFSET = 20.                          # maximum roll deviation from the Actor's last command of the segment
+                                               # (the adapter option max_roll_offset sets another)
+# The mask in the external image is a valid axis iff its length on the table agrees with object_length_mm of the
+# demonstrations within +-FISH_LENGTH_AGREE (both sides). Its position is used up to 1.25 * L.
+FISH_LENGTH_AGREE = .25                        # dimensionless ratio: the mask in the external image is a valid axis if
+                                               # its length on the table lies in [(1 - FISH_LENGTH_AGREE), (1 +
+                                               # FISH_LENGTH_AGREE)] * object_length_mm
+OUTLINE_CELL_M = .015                          # lower bound of this tolerance: one cell of a mask in the external image
+                                               # covers 6 to 17 mm of the table, so the length of a small object is not
+                                               # measurable to 25% (length_bounds_m)
+DROPPED_ABOVE_MM = 40.                         # if the grasp latch finds the gripper empty at more than this height
+                                               # above the table, the object was dropped elsewhere: its stored position
+                                               # and length on the table are discarded, and the next mask determines
+                                               # them again. (In one robot trial the object slipped into the box from a
+                                               # height of 132 mm; the stored position remained on the table, and the
+                                               # arm searched there until the end of the trial)
+TRAVEL = 8.                                    # no search while the Actor itself moves an arm joint by more than this
+                                               # in the segment
 RAMP = np.asarray((.2, .4, .6, .8, 1.))
 IMAGE = 224.
-OPEN_GRIP = 15.                                # jaws count as open from this read-back up (was 20 until 10/16: H1b
-                                               # half-shuts to 18-20 on its last approach, so the alignment and its close
-                                               # check were off and it closed with the fish 30 px off-centre, audit 14.12)
-OPEN_ABOVE_HOLD = 5.4                          # and for a thing the demonstrations held wider apart than the fish (9.6),
-                                               # from this much above its own reading (open_from)
-CLOSE_STEP = 3.                                # the proposal closes when its last gripper command is this far below it
+OPEN_GRIP = 15.                                # the gripper counts as open from this reading on (20 was too high: the
+                                               # Actor partly closes to 18-20 during the final approach, so that the
+                                               # alignment and its closing check were inactive and the gripper closed
+                                               # with the fish 30 px off-centre)
+OPEN_ABOVE_HOLD = 5.4                          # for an object held wider than the fish (9.6) in the demonstrations:
+                                               # this much above its own reading (open_from)
+CLOSE_STEP = 3.                                # the proposal closes the gripper if its last gripper command is this far
+                                               # below it
 SQUEEZE = 3.                                   # GripLatch legacy v1..v4 fallback only (v5 reads grasp_hold_squeeze_units)
 # GripLatch locks grasp_reading once settled and holds the demonstrated grasp_hold_squeeze_units below it.
-KEPT_APART = .5                                # GripLatch: settled reading kept at least this far above the
-                                               # reference command (last_sent before hold; latch.command while holding)
-STOPPED_SHORT = 2.5                            # GripLatch: or stopped this far above what they were last sent to. Where a
-                                               # block ends short of its goal the arm holds where it stands, and a thing
-                                               # that does not spring back then keeps nothing apart; an empty close ends
-                                               # within 2 of its command
-CLOSED_GRIP = 2.                               # GripLatch: hardware jaw-met floor (robot jaws touch at 1.3 u; KEPT_APART at
-                                               # cmd=0 does not exclude 1.3 u): below this nothing is held
-LOST_PLANS = 2                                 # GripLatch: plans in a row not kept apart by KEPT_APART: nothing held
-SETTLE_PLANS = 3                               # GripLatch: a thing that gives a little at every plan counts as settled after
-                                               # this many. With 6 the arm waited while a round one crept out of the jaws
+KEPT_APART = .5                                # GripLatch: an object is held if the settled reading is at least this
+                                               # far above the reference command (last_sent before the hold;
+                                               # latch.command while holding)
+STOPPED_SHORT = 2.5                            # GripLatch: or if the fingers stopped this far above their last command.
+                                               # If a segment ends before its goal is reached, the arm holds its present
+                                               # configuration, and an inelastic object then causes no difference to the
+                                               # command; an empty gripper closes to within 2 units of its command
+CLOSED_GRIP = 2.                               # GripLatch: below this reading the fingers touch each other and nothing
+                                               # is held (those of the robot touch at 1.3 units, which KEPT_APART does
+                                               # not exclude at command 0)
+LOST_PLANS = 2                                 # GripLatch: nothing is held after this many consecutive plans without
+                                               # KEPT_APART
+SETTLE_PLANS = 3                               # GripLatch: an object that yields slightly at every planning step counts
+                                               # as settled after this many (with 6, a round object slipped out of the
+                                               # gripper while the arm waited)
 RELEASE_OPEN = 30.                             # GripLatch: a release opens at least this far (HOME opens to about 31)
-OPEN_BEYOND_HOLD = 20.4                        # and for a thing the demonstrations held wider apart than the fish (9.6),
-                                               # this far beyond its own reading: the room the fish has (opens_to)
+OPEN_BEYOND_HOLD = 20.4                       # for an object held wider than the fish (9.6) in the demonstrations: this
+                                               # much above its own reading, the clearance used for the fish (opens_to)
 # No container height is typed in here: without a measured container the release rule is inactive.
-WAY_UNKNOWN_PLANS = 6                          # near the object without knowing which way it lies: so many plans the jaws
-                                               # neither go down nor close, then as if it lay across them. In 733 simulated
-                                               # trials 22 waited longer than that; 3 of them still ended well
-RELEASE_DEFERRALS = 6                          # GripLatch: after this many held-back releases in one hold it lets go
-WRIST_BOX_SIDE_PX = 40.                        # section 17.148 (10/31 trial 2: let go 19 mm inside a box solid
-                                               # measured from the corner the column picture shows, the fish fell
-                                               # beside the box): a release is held back while the wrist picture shows
-                                               # the box reaching less than this to either side of the hold point
-                                               # along x (today's 12 releases into the box: >= 78 px; the miss: 11)
-NEAR_FISH_MM = 100.                            # TASK-SPECIFIC (no v3 geometry field yet; 2 demos could give jaw-to-object XY when wrist first sees whole object): column leads open jaws until within this
-                                               # within this of it on the table, even when the wrist reports a fish:
-                                               # in rollb trials 2-5 the wrist finder reported one in every picture
-                                               # (the table, a monitor, a red bottle cap) with the column fish 150-480 mm
-                                               # from the jaws; on the real fish (trial 1) it closed from 29-39 mm and
-                                               # saw it from 165 mm (robot-20261103/wrist-vs-column-rollb-20261103.txt)
-NEAR_BOX_MM = 30.                              # section 17.148: within this of the measured box solid's footprint a
-                                               # wrist picture that shows the box to one side leads the jaws instead
+WAY_UNKNOWN_PLANS = 6                          # near the object with unknown orientation: for this many planning steps
+                                               # the gripper neither descends nor closes, afterwards the object is
+                                               # assumed to lie across it. In 733 simulated trials, 22 waited longer; 3
+                                               # of these were successful
+RELEASE_DEFERRALS = 6                          # GripLatch: maximum number of deferred releases per grasp; then it
+                                               # releases
+WRIST_BOX_SIDE_PX = 40.                        # a release is deferred while the container extends less than this to
+                                               # either side of the grasp point along x in the wrist image. (In one
+                                               # robot trial the object was released 19 mm inside a container fitted to
+                                               # the only corner visible in the external image and fell beside it: 11
+                                               # px; 12 successful releases: at least 78 px)
+NEAR_FISH_MM = 100.                            # task-specific (not part of task_geometry): with the gripper open, the
+                                               # external image determines the target until the gripper is within this
+                                               # distance of it on the table, even if the wrist image reports an object.
+                                               # In robot trials the wrist localization reported one in every image (the
+                                               # table, a monitor, a red bottle cap) with the fish 150-480 mm away; the
+                                               # fish itself was detected from 165 mm, and the gripper closed at 29-39
+                                               # mm
+NEAR_BOX_MM = 30.                              # within this distance of the footprint of the measured container, a
+                                               # wrist image that shows the container to one side guides the gripper
+                                               # instead
 BETWEEN_PX = 15.                               # non-latch wrist-image check only (released_over_box fallback)
-RANKED_CHECKS = 8                              # physical admission is asked for at most this many candidates, best first.
-                                               # 10/26 (section 17.109) the whole ranking was tried: in replays it found
-                                               # only ~3 px more at the table, and on the robot its picks beyond the
-                                               # best eight hugged the floor before both safety stops (trials 11, 13)
+RANKED_CHECKS = 8                              # the safety check is evaluated for at most this many candidates, in the
+                                               # order of their cost. (Checking the whole ranking gained only about 3 px
+                                               # in replays, and on the robot the additional selections stayed close to
+                                               # the table before both safety stops)
 DISPATCH_MAX_AGE_S = 2.0
 RESPONSE_SCHEMA = 'v21-wrist-response-v1'
 GEOMETRIC_SCHEMA = 'v21-wrist-geometric-response-v1'
@@ -189,23 +198,24 @@ COLUMN_SCHEMA = 'v21-column-self-calibration-v1'
 ARM_SCHEMA = 'v21-arm-and-table-v1'                        # the same file without a camera
 # The object's height above the table is the demonstrations' (object_grasp_height_m, task_geometry).
 ARM_JOINT_NAMES = ('shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll')
-# to the arm's right as far as to its left (before: only 10 cm to the right, no trial had a container there)
+# the same range on both sides of the arm
 BOX_SOLID_LOW = np.asarray((.0, -.50, -np.pi / 2, .08, .08, .02))    # section 17.118:
 BOX_SOLID_HIGH = np.asarray((.60, .50, np.pi / 2, .45, .45, .30))    # centre x, y, turn, length, width, height (m, rad)
 BOX_SOLID_POPULATION, BOX_SOLID_ELITES, BOX_SOLID_ROUNDS, BOX_SOLID_RESTARTS = 64, 8, 40, 3
-SAG_WEIGHT = 10.                               # section 17.120: carrying, each mm the forecast
-                                               # jaws end below the Actor's own last command of the block costs this
-                                               # much (mm of aim). The arm sags under the fish (trial 21: 5-10 mm a
-                                               # block, 59 mm over the carry) and the system LeWM forecasts it (median
-                                               # error 2.3 mm), so the search also lifts the commands until the arm
-                                               # itself ends where the Actor commanded; how high stays the Actor's
+SAG_WEIGHT = 10.                               # while an object is transported: cost (mm of position error) per mm by
+                                               # which the predicted gripper height at the end of the segment is below
+                                               # the last command of the Actor. The arm sags under the load (5-10 mm per
+                                               # segment, 59 mm over one transport on the robot), and the LeWM predicts
+                                               # this (median error 2.3 mm), so the search raises the commands until the
+                                               # arm itself ends at the height commanded by the Actor, which still
+                                               # determines the height
 SAG_SLACK_MM = 1.
-LET_GO_SLACK_MM = 10.                          # a reference that says how high the demonstrations let go of their thing over
-                                               # its container: the release waits until the jaws are down to that height and
-                                               # this much. The Actor learned from the fish and its box to let go 100-130 mm
-                                               # up; from there things jumped off a plate
-# The heights to close at are the demonstrations' closing band [closing_band_low_mm, closing_band_high_mm]
-# (the finder reference file's task_geometry).
+LET_GO_SLACK_MM = 10.                          # if the reference contains the release height of the demonstrations
+                                               # above the container, the release is deferred until the gripper is
+                                               # within this distance of it. The Actor learned from the fish and its box
+                                               # to release at 100-130 mm; from this height, objects bounced off a plate
+# The gripper closes within the height band of the demonstrations [closing_band_low_mm, closing_band_high_mm]
+# (task_geometry of the reference file).
 STEP_SUPPORT_SCHEMA = 'v21-plane-law-step-support-v1'
 STEP_SUPPORT_PATH = Path(__file__).resolve().with_name('plane-law-step-support-v1.json')
 PLANE_LAW_REACH_MM = 100.0                     # task-space trust region (mm): the planned blocks' envelope (p99 end-point
@@ -213,10 +223,11 @@ PLANE_LAW_REACH_MM = 100.0                     # task-space trust region (mm): t
                                                # ||[dx, dy[, rise]]||_2 from Actor's block end, direction kept
 PLANE_LAW_STOP_MM = 0.01                       # bounded exact-FK solver stopping tolerance (mm)
 PLANE_LAW_MAX_ITERS = 30                       # bounded exact-FK solver outer LM iteration cap
-BOX_SOLID_UNSEEN = .05                         # the fit's tie-break: cells of the box's floor beyond the picture (its
-                                               # edges cut the box; how far it goes past them is not seen) count this
-                                               # much each, against the finder's cell count: the smallest floor the
-                                               # picture allows wins; the height stays the walls' the picture shows
+BOX_SOLID_UNSEEN = .05                         # tie-breaking term of the fit: floor cells of the container outside the
+                                               # image (whose border cuts the container; its extent beyond is not
+                                               # visible) have this weight relative to the detected cells: the smallest
+                                               # floor consistent with the image is preferred; the height follows from
+                                               # the visible walls
 
 
 def load_step_support(path=None):
@@ -258,7 +269,7 @@ STEP_SUPPORT_R_J.setflags(write=False)
 
 
 def _validate_planner_task_geometry(task_geometry, *, require=False, require_wall_height=False):
-    """Validate task_geometry required by the planner (from v3/v4 finder reference file)."""
+    """Validate task_geometry required by the planner (from a v3/v4 reference file of the object localization)."""
     if task_geometry is None:
         if require or require_wall_height:
             want = 'v4' if require_wall_height else 'v3/v4'
@@ -312,32 +323,33 @@ def _validate_planner_task_geometry(task_geometry, *, require=False, require_wal
 
 
 def open_from(grasp_jaw_reading):
-    """The read-back from which the jaws count as open, for a thing that the demonstrations held at grasp_jaw_reading."""
+    """The reading from which the gripper counts as open, for an object that was held at grasp_jaw_reading in the
+    demonstrations."""
     return OPEN_GRIP if grasp_jaw_reading is None else max(OPEN_GRIP, float(grasp_jaw_reading) + OPEN_ABOVE_HOLD)
 
 
 def opens_to(grasp_jaw_reading):
-    """How far the jaws open for a thing that the demonstrations held at grasp_jaw_reading."""
+    """The opening of the gripper for an object that was held at grasp_jaw_reading in the demonstrations."""
     return RELEASE_OPEN if grasp_jaw_reading is None else max(RELEASE_OPEN, float(grasp_jaw_reading) + OPEN_BEYOND_HOLD)
 
 
 def length_bounds_m(task_geometry):
-    """(shortest, longest) length of an outline on the table that agrees with the demonstrated object_length_mm."""
+    """(minimum, maximum) length of a mask on the table that agrees with object_length_mm of the demonstrations."""
     length = float(task_geometry['object_length_mm']) / 1000.
     return (min((1. - FISH_LENGTH_AGREE) * length, length - OUTLINE_CELL_M),
             max((1. + FISH_LENGTH_AGREE) * length, length + OUTLINE_CELL_M))
 
 
 def knows_middle(task_geometry):
-    """Whether the reference says how high the middle of the thing's outline lies over the table."""
+    """Whether the reference contains the height of the object's mask centre above the table."""
     return isinstance(task_geometry, dict) and task_geometry.get('outline_middle_height_mm') is not None
 
 
 def object_grasp_height_m(task_geometry):
-    """The demonstrated object height above table (m) read from v5 task_geometry
-    (grasp_jaw_mid_clearance_mm / 1000). On old v1..v4 refs lacking v5 grasp-point geometry,
-    preserves legacy 15 mm projection height with recorded reason. A reference that says how high the middle of the
-    thing's outline lies (outline_middle_height_mm: a thing that stands higher than it is gripped) gives that."""
+    """Height (m) above the table at which the object is projected: that of the demonstrated grasp, from v5
+    task_geometry (grasp_jaw_mid_clearance_mm / 1000). Old v1..v4 references without v5 grasp geometry keep the
+    previous projection height of 15 mm, with the reason recorded. A reference with the height of the mask centre
+    (outline_middle_height_mm: an object that is taller than its grasp height) gives that height."""
     if knows_middle(task_geometry):
         return float(task_geometry['outline_middle_height_mm']) / 1000., 'task_geometry.outline_middle_height_mm'
     if (isinstance(task_geometry, dict)
@@ -430,7 +442,7 @@ def _solve_box_qp_4d(H, g, a, b):
 
 @dataclass(frozen=True)
 class WristResponse:
-    """Measured response of the wrist-camera fish offset to the five arm joints: px per unit, [2, 5]."""
+    """Measured response of the object's offset in the wrist image to the five arm joints: px per unit, [2, 5]."""
     jacobian: np.ndarray
     pairs: int = 0
     source: str = ''
@@ -448,11 +460,11 @@ class WristResponse:
         object.__setattr__(self, 'inverse', weight @ searched.T @ np.linalg.inv(searched @ weight @ searched.T))
 
     def shift(self, joint_change):
-        """[..., 5] change of the arm joints -> [..., 2] change of the fish offset in px."""
+        """[..., 5] change of the arm joints -> [..., 2] change of the object's offset in px."""
         return np.asarray(joint_change, np.float64) @ self.jacobian.T
 
     def offset(self, shift_px):
-        """[..., 2] wanted change of the fish offset -> [..., 4] smallest change of the searched joints."""
+        """[..., 2] desired change of the object's offset -> [..., 4] minimum-norm change of the searched joints."""
         return np.asarray(shift_px, np.float64) @ self.inverse.T
 
 
@@ -468,8 +480,8 @@ def fit_response(joint_change, offset_change_px):
 
 
 def _swept(sides):
-    """12 x the second moments [2, 2] of the figure that one point covers when it is moved along each of `sides` [n, 2]
-    (a rectangle's two sides give its length and width squared)."""
+    """12 x the second moments [2, 2] of the region covered by a point that is moved along each of `sides` [n, 2] (for
+    the two sides of a rectangle: its squared length and width)."""
     sides = np.where(sides[:, 1:] < 0., -sides, sides)
     sides = sides[np.argsort(np.arctan2(sides[:, 1], sides[:, 0]))]
     corner = np.cumsum(np.concatenate((-.5 * sides.sum(0)[None], sides, -sides[:-1])), axis=0)
@@ -479,11 +491,11 @@ def _swept(sides):
 
 
 def _own_place(along, across, behind=(0., 0.)):
-    """The place of a thing on the table from its outline in a slanted picture -> its own (unit axis [2], length, width).
-    along, across [2]: where the outline's long and short axis in the picture run on the table, as long as they are. A
-    slanted view shortens one direction, so the longest direction there is neither of them but that of both together.
-    behind [2]: how far the thing's height moves its outline, which then also covers the table behind it: the thing is
-    the block that, moved by `behind`, covers what the outline does."""
+    """Position of an object on the table from its mask in an oblique view -> its own (unit axis [2], length, width).
+    along, across [2]: the long and the short axis of the mask, projected onto the table with their lengths. An
+    oblique view shortens one direction, so the longest direction on the table is neither of them but that of both
+    combined. behind [2]: displacement of the mask due to the height of the object, whose mask then also covers the
+    table behind it: the object is the rectangle that, swept along `behind`, covers the same region as the mask."""
     def root(spread):
         values, vectors = np.linalg.eigh(spread)
         return (vectors * np.sqrt(np.maximum(values, 0.))) @ vectors.T
@@ -500,13 +512,13 @@ def _own_place(along, across, behind=(0., 0.)):
 
 
 def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, height_m=None, middle=False):
-    """align_roll & _column_fish_point: the object on the table from a column finder record
+    """align_roll & _column_fish_point: the object on the table from a localization record of the external image
     (fcpg/v21_object_finder.LearnedColumnFinder: centre cog_px, axis_px, length_px and width_px in letterbox224
-    pixels): its outline's axes, the centre +- half its length and half its width, placed at height_m (demonstrated
-    object grasp height above table) by the column camera -> dict(centre [2], point [3], direction [2] (unit),
-    length_m, source='column'), base frame; None when unseen, missing/non-positive extent, off the table, shorter
-    than min_length_m, or longer than max_length_m. middle: height_m is the height of the thing's middle
-    (knows_middle), and what its height covers does not count (_own_place)."""
+    pixels): the axes of its mask, the centre +- half its length and half its width, projected at height_m (grasp
+    height of the demonstrations above the table) by the external camera -> dict(centre [2], point [3], direction [2]
+    (unit), length_m, source='column'), base frame; None if it is not visible, has a missing or non-positive extent,
+    is off the table, shorter than min_length_m or longer than max_length_m. middle: height_m is the height of the
+    object's centre (knows_middle), and the region covered due to its height is excluded (_own_place)."""
     if not record or not record.get('visible'):
         return None
     try:
@@ -550,14 +562,14 @@ def fish_on_table(camera, record, *, min_length_m=None, max_length_m=None, heigh
 
 def wrist_fish_on_table(camera, q, record, *, plane_z=None, wrist_camera=None, response=None,
                         min_length_m=None, max_length_m=None, max_distance_m=None, col_point=None, middle=False):
-    """The object's axis on the table from the wrist finder's record (LearnedObjectRelativeEncoder.last_record: cog_px,
-    theta_image, length_px, width_px, presence, cells) cast onto plane_z (the demonstrated grasp height) by the wrist
-    camera's calibration (wrist_camera) or, without one, by the fitted GeometricResponse. Valid when presence >=
-    record.get('presence_threshold', FOUND), cells >= MIN_CELLS, the jaws are within max_distance_m of the object on the
-    table (NEAR_FISH_MM; both col_point, when known, and the cast point) and the table length lies in (min_length_m,
-    max_length_m]
-    (min_length_m = grasp_jaw_gap_mm so a stub shorter than the object's own width cannot define its long axis).
-    middle: plane_z is the height of the thing's middle, as in fish_on_table (with a wrist_camera)."""
+    """The object's axis on the table from the localization record of the wrist image
+    (LearnedObjectRelativeEncoder.last_record: cog_px, theta_image, length_px, width_px, presence, cells), projected
+    onto plane_z (the demonstrated grasp height) by the calibration of the wrist camera (wrist_camera) or, without
+    one, by the fitted GeometricResponse. Valid if presence >= record.get('presence_threshold', FOUND), cells >=
+    MIN_CELLS, the gripper is within max_distance_m of the object on the table (NEAR_FISH_MM; both col_point, if
+    known, and the projected point) and the length on the table lies in (min_length_m, max_length_m] (min_length_m =
+    grasp_jaw_gap_mm, since a mask shorter than the object's own width does not define its long axis). middle:
+    plane_z is the height of the object's centre, as in fish_on_table (with a wrist_camera)."""
     from .v21_object_finder import FOUND, MIN_CELLS
     if not isinstance(record, dict) or not record.get('available', True):
         return None
@@ -647,16 +659,16 @@ def wrist_fish_on_table(camera, q, record, *, plane_z=None, wrist_camera=None, r
 
 
 def arc_from_across(fish, jaw_lines):
-    """align_roll: [n] how far the fish's ends (fish_on_table) are from lying across each jaw line [n, 2] (unit, on the
-    table), along the arc they turn on, m: half its length times the angle from across (0 for a fish lying in the gap;
-    for a small angle, how far it reaches along the jaw line on either side of its centre)."""
+    """align_roll: [n] distance of the object's ends (fish_on_table) from lying across each closing line [n, 2] (unit,
+    on the table), along the arc on which they turn, m: half its length times the angle from across (0 for an object
+    lying across the gap; for a small angle, its extent along the closing line on either side of its centre)."""
     cosine = np.abs(np.asarray(jaw_lines, np.float64) @ np.asarray(fish['direction'], np.float64))
     return .5 * fish['length_m'] * np.arcsin(np.clip(cosine, 0., 1.))
 
 
 def across_deg(fish, jaw_lines):
-    """[n] the angle (degrees, 0..90) between the fish's axis and each jaw line on the table; 90: the jaws close across
-    the fish."""
+    """[n] the angle (degrees, 0..90) between the object's axis and each closing line on the table; 90: the gripper
+    closes across the object."""
     cosine = np.abs(np.asarray(jaw_lines, np.float64) @ np.asarray(fish['direction'], np.float64))
     return np.degrees(np.arccos(np.clip(cosine, 0., 1.)))
 
@@ -672,9 +684,9 @@ def _rotation(rotvec):
 
 
 def _cast(theta, pose, pixel):
-    """Where the ray of each wrist pixel [n, 2] (picture coordinates) with the gripper at pose [n, 4, 4] (base frame)
-    meets the table plane: the point [n, 3] and its depth along the optical axis [n] (m; not positive where the ray
-    misses the table in front of the camera). theta: GEOMETRIC_NAMES."""
+    """Intersection of the ray of each wrist pixel [n, 2] (image coordinates), with the gripper at pose [n, 4, 4] (base
+    frame), with the table plane: the point [n, 3] and its depth along the optical axis [n] (m; not positive if the
+    ray misses the table in front of the camera). theta: GEOMETRIC_NAMES."""
     f, cx, cy = theta[:3]
     mount, offset, table = _rotation(theta[3:6]), theta[6:9], theta[9]
     ray = np.stack(((pixel[:, 0] - cx) / f, (pixel[:, 1] - cy) / f, np.ones(len(pixel))), axis=1)
@@ -686,10 +698,10 @@ def _cast(theta, pose, pixel):
 
 
 def geometric_shift(theta, pose_before, pose_after, offset_px):
-    """Image shift [n, 2] px of the fish whose offset from the jaw midpoint is offset_px [n, 2] at gripper pose
-    pose_before [n, 4, 4] (base frame) once the gripper is at pose_after: cast the fish pixel through a pinhole camera
-    fixed to the gripper frame onto the table plane, project it again. NaN where the ray misses the table in front of
-    the camera or the fish ends behind it. theta: GEOMETRIC_NAMES."""
+    """Image displacement [n, 2] px of the object whose offset from the gripper centre is offset_px [n, 2] at gripper
+    pose pose_before [n, 4, 4] (base frame) when the gripper moves to pose_after: the pixel of the object is
+    projected through a pinhole camera fixed to the gripper frame onto the table plane and back into the image. NaN
+    if the ray misses the table in front of the camera or the object is behind it afterwards. theta: GEOMETRIC_NAMES."""
     theta = np.asarray(theta, np.float64)
     f, cx, cy = theta[:3]
     mount, offset, jaw = _rotation(theta[3:6]), theta[6:9], theta[10:12]
@@ -706,12 +718,12 @@ def geometric_shift(theta, pose_before, pose_after, offset_px):
 
 @dataclass(frozen=True)
 class GeometricResponse:
-    """Joint-to-image response from geometry (docs/V21_SYSTEM_LEWM_CEM_AUDIT_20261013.md section 13). local() gives the
-    measured-response interface for one plan: central differences of geometric_shift around the planning pose and
-    the fish's offset; None when the geometry cannot place the fish or the local table does not see both image
-    directions. kinematics: anything with forward_gripper_poses(states [n, 6]) -> [n, 4, 4]. jaw: optional
-    q [6] -> jaw-midpoint pixel [2] from the robot's wrist calibration; then the fitted jaw midpoint is zero and the
-    fish pixel is its offset plus this calibrated midpoint."""
+    """Joint-to-image response from geometry. local() provides the interface of the measured response for one planning
+    step: central differences of geometric_shift about the planning configuration and the offset of the object; None
+    if the geometry cannot localize the object or the local table is not sensitive to both image directions.
+    kinematics: any object with forward_gripper_poses(states [n, 6]) -> [n, 4, 4]. jaw: optional q [6] -> pixel [2]
+    of the gripper centre from the wrist calibration of the robot; the fitted gripper centre is then zero, and the
+    pixel of the object is its offset plus this calibrated centre."""
     theta: np.ndarray
     kinematics: object
     pairs: int = 0
@@ -741,8 +753,9 @@ class GeometricResponse:
             return None
 
     def table_point(self, q, offset_px, plane_z=None):
-        """Cast wrist fish offset_px from the jaw midpoint at pose q onto plane_z (default theta[9]) ->
-        (point_m [3], mm_per_px), or (None, None) when the ray misses the plane in front of the camera."""
+        """Project the offset offset_px in the wrist image, relative to the gripper centre, at configuration q onto
+        plane_z (default theta[9]) -> (point_m [3], mm_per_px), or (None, None) if the ray misses the plane in front
+        of the camera."""
         q = np.asarray(q, np.float64)
         pixel = (np.asarray(offset_px, np.float64) + self.theta[10:12]
                  + (0. if self.jaw is None else np.asarray(self.jaw(q), np.float64)))
@@ -753,7 +766,7 @@ class GeometricResponse:
         return point[0], float(depth[0] * 1000. / self.theta[0])
 
     def cast_pixel(self, q, pixel, plane_z=None):
-        """Cast a letterbox224 wrist pixel at pose q onto plane_z (default theta[9]) -> point_m [3] or None."""
+        """Project a letterbox224 wrist pixel at joints q onto plane_z (default theta[9]) -> point_m [3] or None."""
         q = np.asarray(q, np.float64)
         px = np.asarray(pixel, np.float64).reshape(1, 2)
         if not np.isfinite(px).all():
@@ -766,8 +779,8 @@ class GeometricResponse:
 
 
 def calibrated_jaw_midpoint(wrist_reference, kinematics):
-    """q [6] -> jaw-midpoint pixel [2] in the letterbox224 wrist image, from the robot's wrist calibration (the same
-    projection the object finder's encoder (jaw_pair) uses for the policy's object token)."""
+    """q [6] -> pixel [2] of the gripper centre in the letterbox224 wrist image, from the wrist calibration of the robot
+    (the same projection as in the encoder of the object localization (jaw_pair) for the object token of the policy)."""
     from .so101_camera_calibration import ProjectionFit, predict_projection
     fits = json.loads(Path(wrist_reference).read_text())['fits']
     row = fits['wrist'] if isinstance(fits, dict) else next(r for r in fits if r.get('view') == 'wrist')
@@ -784,15 +797,16 @@ def calibrated_jaw_midpoint(wrist_reference, kinematics):
 
 @dataclass(frozen=True)
 class ColumnCamera:
-    """The column camera located in the robot base frame from the robot's own motion
-    (analysis/v21/column_self_calibration.py): a pinhole camera (params: rotation vector, translation, log focal length
-    at working_size; principal point at the picture centre) fitted so that the robot's mesh, placed by forward
-    kinematics, covers what moves in the column pictures. kinematics: anything with forward_anchors(states [n, 6]) ->
-    [n, 3, 3] (jaw midpoint first); to_model_units: [n, 6] measured positions -> the positions forward_anchors expects
-    (the joint conversion the camera was fitted with). to_hinges (align_roll's jaw line, with a kinematics that has
-    forward_anchors_qpos): [n, 6] measured positions -> MuJoCo hinge positions by the same conversion, not clipped to
-    the model's joint ranges. unclipped_jaw: the jaw midpoint by to_hinges as well. The robot's wrist turns further than
-    the official model's ranges; clipped to them, the jaws were placed up to 28 mm from where they were."""
+    """The external camera, located in the robot base frame from the robot's own motion
+    (analysis/v21/column_self_calibration.py): a pinhole camera (params: rotation vector, translation, log focal
+    length at working_size; principal point at the image centre) fitted so that the mesh of the robot, placed by
+    forward kinematics, covers the moving regions of the external images. kinematics: any object with
+    forward_anchors(states [n, 6]) -> [n, 3, 3] (gripper centre first); to_model_units: [n, 6] measured positions ->
+    the positions expected by forward_anchors (the joint conversion with which the camera was fitted). to_hinges
+    (closing line for align_roll, with kinematics that have forward_anchors_qpos): [n, 6] measured positions ->
+    MuJoCo hinge positions by the same conversion, not clipped to the joint ranges of the model. unclipped_jaw: the
+    gripper centre by to_hinges as well. The wrist of the robot rotates further than the ranges of the official
+    model; with clipping, the computed gripper position had an error of up to 28 mm."""
     params: np.ndarray
     working_size: tuple
     raw_size: tuple
@@ -806,7 +820,7 @@ class ColumnCamera:
     unclipped_jaw: bool = False
 
     def __post_init__(self):
-        if self.params is None:                                 # the arm and the table only: the two picture functions fail
+        if self.params is None:                                 # arm and table only: no image functions
             return
         params = np.asarray(self.params, np.float64)
         if params.shape != (7,) or not np.isfinite(params).all() or not np.isfinite(self.table_z):
@@ -817,13 +831,14 @@ class ColumnCamera:
         object.__setattr__(self, 'center', -rotation.T @ params[3:6])
 
     def fish_point(self, pixel_lb224, height_m=None):
-        """Letterbox224 column pixel of the object -> its centre on the table at height_m, base frame [3]; None on miss."""
+        """Letterbox224 pixel of the object in the external image -> its centre on the table at height_m, base frame
+        [3]; None if there is no intersection."""
         h_m = object_grasp_height_m(None)[0] if height_m is None else float(height_m)
         return self.point_on_plane(pixel_lb224, h_m)
 
     def point_on_plane(self, pixel_lb224, height_m):
-        """Letterbox224 column pixel -> where its ray meets the plane height_m above the table, base frame [3]; None
-        when the ray misses it."""
+        """Letterbox224 pixel of the external image -> intersection of its ray with the plane height_m above the table,
+        base frame [3]; None if there is none."""
         pixel = np.asarray(pixel_lb224, np.float64).reshape(-1)
         if pixel.shape != (2,) or not np.isfinite(pixel).all():
             return None
@@ -839,8 +854,8 @@ class ColumnCamera:
         return self.center + reach * direction if reach > 0 else None
 
     def project(self, points):
-        """Base-frame points [n, 3] -> letterbox224 column pixels [n, 2], NaN behind the camera (point_on_plane's
-        inverse)."""
+        """Base-frame points [n, 3] -> letterbox224 pixels [n, 2] of the external image, NaN behind the camera (inverse
+        of point_on_plane)."""
         points = np.asarray(points, np.float64).reshape(-1, 3)
         camera = points @ self.rotation.T + self.params[3:6]
         (raw_w, raw_h), (w, h) = self.raw_size, self.working_size
@@ -851,7 +866,7 @@ class ColumnCamera:
         return np.stack((raw[:, 0] * scale, raw[:, 1] * scale + (IMAGE - raw_h * scale) / 2.), 1)
 
     def jaw(self, states):
-        """[n, 6] measured positions -> jaw midpoints (between the fingertips) [n, 3], base frame."""
+        """[n, 6] measured positions -> gripper centres (fingertip midpoints) [n, 3], base frame."""
         states = np.asarray(states, np.float64).reshape(-1, 6)
         if self.unclipped_jaw and self.to_hinges is not None:
             return np.asarray(self.kinematics.forward_anchors_qpos(self.to_hinges(states)), np.float64)[:, 0]
@@ -860,9 +875,9 @@ class ColumnCamera:
         return np.asarray(self.kinematics.forward_anchors(states), np.float64)[:, 0]
 
     def jaw_line(self, states):
-        """align_roll: [n, 6] measured positions -> the jaw line on the table [n, 2] (unit, base frame; NaN where it
-        stands upright): the fixed fingertip minus the moving one with the jaws taken open (RELEASE_OPEN), the line they
-        close along."""
+        """align_roll: [n, 6] measured positions -> the closing line of the gripper on the table [n, 2] (unit, base
+        frame; NaN if it is vertical): the fixed fingertip minus the moving one, evaluated for an open gripper
+        (RELEASE_OPEN)."""
         states = np.array(states, np.float64).reshape(-1, 6)
         states[:, 5] = RELEASE_OPEN
         if self.to_hinges is not None:          # the robot's roll beyond the model's range still turns the line
@@ -876,7 +891,7 @@ class ColumnCamera:
         return np.where(size > 1e-3, line / np.maximum(size, 1e-12), np.nan)
 
     def jaw_gap_mm(self, q):
-        """Open tip-to-tip jaw separation (mm) at state q [6], from SO-101 forward kinematics."""
+        """Distance between the fingertips (mm) at state q [6], from the forward kinematics of the SO-101."""
         states = np.asarray(q, np.float64).reshape(-1, 6)
         if self.to_hinges is not None:
             anchors = np.asarray(self.kinematics.forward_anchors_qpos(self.to_hinges(states)), np.float64)
@@ -1119,7 +1134,7 @@ def _camera_jaw_pitch_and_jac_mm(camera, states, jaw_len_mm, need_jac=True):
 
 
 def load_column_camera(path, *, unclipped_jaw=False):
-    """The arm, the height of the table and, if the file says so (params), where the external camera stands."""
+    """The arm, the table height and, if contained in the file (params), the pose of the external camera."""
     data = json.loads(Path(path).read_text())
     if data.get('schema') not in (COLUMN_SCHEMA, ARM_SCHEMA):
         raise ValueError(f'{path} is not a {COLUMN_SCHEMA} or {ARM_SCHEMA} file')
@@ -1163,10 +1178,10 @@ def load_column_camera(path, *, unclipped_jaw=False):
 
 @dataclass(frozen=True)
 class BoxSolid:
-    """The box as a cuboid standing on the table, measured from the column picture (training overhaul doc section
-    17.118): centre (x, y), length, width and height in metres in
-    the column camera's base frame, turn in radians; overlap is the intersection over union of its outline with the
-    learned box finder's cells inside the picture, cells how many cells the finder gave."""
+    """The container as a cuboid standing on the table, measured from the external image: centre (x, y), length, width
+    and height in metres in the base frame of the external camera file, yaw in radians; overlap is the intersection
+    over union of its projection with the cells of the container localization network inside the image, cells the
+    number of these cells."""
     centre: tuple
     turn: float
     length: float
@@ -1184,15 +1199,15 @@ class BoxSolid:
 
 
 def footprint_margin_mm(solid, point):
-    """How far a point on the table (base frame, m; x, y) is inside the box solid's footprint: mm to the nearer of its
-    two sides, negative outside."""
+    """Distance (mm) of a point on the table (base frame, m; x, y) inside the footprint of the container to the nearer
+    of its two sides, negative outside."""
     dx, dy = np.asarray(point, np.float64).reshape(-1)[:2] - np.asarray(solid.centre, np.float64)
     c, s = np.cos(solid.turn), np.sin(solid.turn)
     return float(min(solid.length / 2. - abs(dx * c + dy * s), solid.width / 2. - abs(dy * c - dx * s)) * 1000.)
 
 
 def cuboid_corners(params, table_z):
-    """Centre x, y, turn, length, width, height (m, rad) of a cuboid on the table -> its eight corners [8, 3] (the four
+    """Centre x, y, yaw, length, width, height (m, rad) of a cuboid on the table -> its eight corners [8, 3] (the four
     on the table first)."""
     x, y, turn, length, width, height = (float(v) for v in params)
     c, s = np.cos(turn), np.sin(turn)
@@ -1217,19 +1232,20 @@ def _hull(points):
 
 
 def corner_pixels(camera, rows):
-    """The pixels [n, 8, 2] of the corners of n cuboids (cuboid_corners' params), asked for all at once."""
+    """The pixels [n, 8, 2] of the corners of n cuboids (parameters of cuboid_corners), computed in one call."""
     return camera.project(np.concatenate([cuboid_corners(r, camera.table_z) for r in rows])).reshape(-1, 8, 2)
 
 
 def box_outline(camera, params, grid, margin=0, floor=False, pixels=None):
-    """[grid + 2 margin, grid + 2 margin] bool: the cells of the letterbox224 column grid, extended by margin cells on
-    every side, inside the outline of the cuboid params (floor: of its floor only); None when a corner is behind the
-    camera. pixels: its corner_pixels [8, 2], if known.
+    """[grid + 2 margin, grid + 2 margin] bool: the cells of the letterbox224 grid of the external image, extended by
+    margin cells on every side, inside the projection of the cuboid params (floor: of its floor only); None if a
+    corner is behind the camera. pixels: its corner_pixels [8, 2], if known.
 
-    A cell belongs to the outline when its CENTRE ((j + .5) cell, (i + .5) cell) lies inside the projected hull -
-    the convention the finder's mask is made with (the projected true container reproduces the demonstrations' mask
-    cell for cell). The polygon fill used before sat half a cell off and counted edge cells in (about 40 cells too
-    many on a 500-cell container), which biased size, centre and turn of the fit."""
+    A cell belongs to the projection if its CENTRE ((j + .5) cell, (i + .5) cell) lies inside the projected hull: the
+    convention with which the mask of the localization network is made (the projection of the true container reproduces
+    the mask of the demonstrations cell by cell). The polygon fill used previously was displaced by half a cell and
+    included border cells (about 40 cells too many for a container of 500 cells), which biased dimensions, centre and
+    yaw of the fit."""
     pixels = (corner_pixels(camera, [params])[0] if pixels is None else pixels)[:4 if floor else 8]
     if not np.isfinite(pixels).all():
         return None
@@ -1258,13 +1274,13 @@ def box_outline(camera, params, grid, margin=0, floor=False, pixels=None):
 
 def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
                   length_m=None, width_m=None, height_m=None):
-    """The cuboid standing on the table whose outline in the column picture best covers the learned box finder's cells
-    (prob [grid, grid], probability >= found; fcpg/v21_object_finder.LearnedBoxFinder).
+    """The cuboid standing on the table whose projection into the external image best covers the cells of the container
+    localization network (prob [grid, grid], probability >= found; fcpg/v21_object_finder.LearnedBoxFinder).
 
-    When demonstrated container dimensions (length_m, width_m, height_m) are supplied from the task reference file,
-    only what changes between trials (centre x, y and yaw) is fitted (3 free parameters; BOX_SOLID_UNSEEN is omitted
-    when opening size is fixed). When none are supplied (old reference file or other task), the legacy 6-DOF search
-    runs bit-for-bit and records source='free_6dof'. None when the finder found no box."""
+    If the container dimensions of the demonstrations (length_m, width_m, height_m) are given by the task reference
+    file, only the pose (centre x, y and yaw; 3 free parameters) is fitted, and BOX_SOLID_UNSEEN is omitted since the
+    opening is fixed. Otherwise (old reference file or other task) the previous search over 6 parameters is used, with
+    source='free_6dof' in the record. None if no container was detected."""
     prob = np.asarray(prob, np.float64)
     grid = prob.shape[0]
     if prob.shape != (grid, grid):
@@ -1343,7 +1359,7 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
         return iou - BOX_SOLID_UNSEEN * unseen / target.sum()
 
     def search(turn_centre=None):
-        """The fit's search; turn_centre: only turns within a quarter turn's half (pi / 4) of it."""
+        """The search of the fit; turn_centre: only yaw angles within pi / 4 of it."""
         best, best_score = None, -1.
         for _ in range(BOX_SOLID_RESTARTS):
             mean, spread = (lo + hi) / 2., (hi - lo) / 3.
@@ -1374,8 +1390,8 @@ def fit_box_solid(camera, prob, *, found=.5, min_cells=2, seed=0,
 
     best, best_score = search()
     if fixed_floor and fixed[3] != fixed[4]:
-        # A nearly square footprint overlaps the mask almost as well a quarter turn away, and the search settles
-        # in whichever half it meets first. Both halves are searched; the better overlap is kept.
+        # A nearly square footprint has almost the same overlap after a rotation by 90 degrees, and the search converges
+        # to either solution. Both are searched; the better overlap is used.
         other, other_score = search(float(best[turn_pos]) + np.pi / 2.)
         if other_score > best_score:
             best, best_score = other, other_score
@@ -1406,7 +1422,7 @@ from fcpg.v21_grasp_family import select_grasp_family
 
 
 class AlignmentCEM:
-    """The search itself; knows nothing of the service. forecast(commands [n, 5, 6]) -> joints [n, 6, 6]."""
+    """The search itself, independent of the service. forecast(commands [n, 5, 6]) -> joints [n, 6, 6]."""
 
     def __init__(self, response, *, target_px=(0., 0.), seed=0,
                  lower=None, upper=None, clock=time.monotonic, steer_approach=False,
@@ -1421,15 +1437,18 @@ class AlignmentCEM:
                                                                      and column_camera is not None)):
             raise ValueError('align_roll is a bool and needs a GeometricResponse and '
                              'the column camera (the fish\'s axis and the jaw line on the table)')
-        self.align_roll = align_roll            # 11/03: also turn the wrist roll so the jaws close across the fish
-        # section 17.118: with a column camera, the box measured as a solid from the column picture (fit_box_solid, set
-        # by the adapter at a trial's first block) is what the shut jaws are aimed over, by forward kinematics
+        self.align_roll = align_roll            # also rotate the wrist roll so that the gripper closes across the
+                                                # object
+        # with an external camera: the container measured from the external image (fit_box_solid, set by the adapter at
+        # the first segment of a trial), above which the closed gripper is positioned by forward kinematics
         self.camera = column_camera
         self.box_solid = None
         # a calibrated wrist camera: cast(q [6], letterbox224 pixel, plane height) -> base-frame point [3] or None and
-        # mm_per_px(q, point); with it the wrist's fish is placed on the table exactly instead of by the fitted response
+        # mm_per_px(q, point); with it, the object in the wrist image is projected onto the table exactly instead of by
+        # the fitted response
         self.wrist_camera = wrist_camera
-        self._wrist_pixel = None                # the fish's pixel in this plan's wrist picture (plan's wrist_pixel)
+        self._wrist_pixel = None                # pixel of the object in the wrist image of this planning step
+                                                # (wrist_pixel of plan)
         self.max_roll_offset = float(max_roll_offset)
         if not np.isfinite(self.max_roll_offset) or self.max_roll_offset <= 0.:
             raise ValueError('max_roll_offset is a positive number of units')
@@ -1484,7 +1503,8 @@ class AlignmentCEM:
 
     @staticmethod
     def _is_near_fish(record, *, dist_mm=None):
-        """True when aiming at the fish within NEAR_FISH_MM on the table (same quantity as plan()'s far check)."""
+        """True if the target is the object and the gripper is within NEAR_FISH_MM of it on the table (same quantity as
+        the distance check of plan())."""
         if record.get('object') != 'fish':
             return False
         apart = record.get('column_fish_from_jaws_mm')
@@ -1504,8 +1524,8 @@ class AlignmentCEM:
             return bool(admissible(commands5))
 
     def candidates(self, proposal, offsets):
-        """The proposal plus each searched-joint offset ramped in over the five commands: [n, 4] -> [n, 5, 6]; a fifth
-        column (align_roll) is the wrist roll's."""
+        """The proposal plus each displacement of the searched joints, applied gradually over the five commands: [n, 4]
+        -> [n, 5, 6]; a fifth column (align_roll) is that of the wrist roll."""
         out = np.repeat(proposal[None], len(offsets), 0)
         out[:, :, list(SEARCH_JOINTS)] += RAMP[None, :, None] * offsets[:, None, :len(SEARCH_JOINTS)]
         if offsets.shape[1] > len(SEARCH_JOINTS):
@@ -1515,9 +1535,9 @@ class AlignmentCEM:
         return out
 
     def predicted_offset(self, q, token_px, forecast_q, response=None, state=PREFIX):
-        """Fish offset (px) at forecast state `state` (PREFIX, the block's end) of
-        each candidate: [n, 6, 6] -> [n, 2]. response: the table of this plan (a GeometricResponse's local table);
-        defaults to the measured WristResponse."""
+        """Offset of the object (px) at the predicted state `state` (PREFIX, the end of the segment) of each candidate:
+        [n, 6, 6] -> [n, 2]. response: the table of this planning step (the local table of a GeometricResponse);
+        default: the measured WristResponse."""
         response = self.response if response is None else response
         if isinstance(response, GeometricResponse):
             raise ValueError('a geometric response is linearized per plan: pass its local table')
@@ -1537,15 +1557,16 @@ class AlignmentCEM:
     def plan(self, q, proposal, token, forecast, admissible, *, commit=True, box_token=None, fish_point=None,
              jaw_height=None, box_from_wrist=False, fish_axis=None, last_sent=None, latch_event=None,
              wrist_pixel=None, lower_to_mm=None):
-        """-> (commands [5, 6], record). token: the fish's wrist token, box_token the box's in the same layout
-        (fcpg/v21_object_relative.py), None when unseen. fish_point: the fish on the table from the column picture (base
-        frame, m; section 17.118 d), None when the column finder does not see it. commit=False (shadow) leaves the
-        deferral count alone. jaw_height (section 17.140): joint states [n, 6] -> the jaws' heights above the table
-        (mm); with it a close at the fish waits until the jaws are low enough, and the search lowers them meanwhile.
-        fish_axis (align_roll): the fish on the table (fish_on_table, from the column picture); with it the search
-        also turns the wrist roll while the jaws are open and aimed at the fish. wrist_pixel: where the fish's centre lies
-        in the wrist picture (letterbox224), read only with a wrist_camera. lower_to_mm: over the box, the height above the
-        table (mm) the jaws are to come down to before they let go; None: how high stays the Actor's."""
+        """-> (commands [5, 6], record). token: the wrist token of the object, box_token that of the container in the
+        same layout (fcpg/v21_object_relative.py), None if not visible. fish_point: the object on the table from the
+        external image (base frame, m), None if it is not detected there. commit=False (shadow) leaves the deferral
+        count unchanged. jaw_height: joint states [n, 6] -> gripper heights above the table (mm); with it, a closing
+        command at the object is deferred until the gripper is low enough, and the search lowers it meanwhile.
+        fish_axis (align_roll): the object on the table (fish_on_table, from the external image); with it, the search
+        also rotates the wrist roll while the gripper is open and aimed at the object. wrist_pixel: pixel of the
+        object's centre in the wrist image (letterbox224), used only with a wrist_camera. lower_to_mm: above the
+        container, the height above the table (mm) to which the gripper is lowered before the release; None: the
+        height is determined by the Actor."""
         started = self.clock()
         self._wrist_pixel = None if wrist_pixel is None else np.asarray(wrist_pixel, np.float64).reshape(2)
         self._last_plane_context = None
@@ -1562,9 +1583,10 @@ class AlignmentCEM:
                              or getattr(latch, 'settled', True))
         latch_settling = bool(latch_holding and not latch_settled and latch_event != 'release')
         aim_box_latch = bool((latch_holding and latch_settled) or latch_event == 'release')
-        # The close gate governs the START of a close (open jaws q[5] >= open_grip);
-        # once already below open_grip without a latch, Actor squeeze passes so GripLatch sees kept_apart.
-        # What the Actor asks for is read on its own scale (OPEN_GRIP), however wide the thing holds the jaws apart.
+        # The closing check applies to the START of a closing motion (gripper open, q[5] >= open_grip); once the reading
+        # is below open_grip without a latch, the closing command of the Actor passes, so that GripLatch detects
+        # kept_apart. The command of the Actor is interpreted on its own scale (OPEN_GRIP), independent of the width of
+        # the object.
         closing = bool(not aim_box_latch and q[5] >= self.open_grip and (
             proposal[-1, 5] < q[5] - CLOSE_STEP or proposal[-1, 5] < OPEN_GRIP))
         record = dict(population=POPULATION, elites=ELITES, iterations=ITERATIONS, prefix=PREFIX, searched=False,
@@ -1596,11 +1618,11 @@ class AlignmentCEM:
             solid = bool(name == 'box' and self.grasped and self.box_solid is not None and self.camera is not None
                          and not box_from_wrist)
         record['held_source'] = held_source
-        # (trial 19: jaws shut on nothing are no carry; the solid is aimed at only after a grasp)
-        # section 17.118 d (trial 20): jaws open and the fish not in the wrist
-        # picture, the column camera's fish leads the jaws towards it until the wrist sees it and takes over; since
-        # 11/03 also while the jaws are further than NEAR_FISH_MM from it on the table, whatever
-        # the wrist reports (the column picture shows the whole table; the wrist far from the fish reported other things)
+        # The container is the target only after a grasp (a gripper closed on nothing transports nothing). With the
+        # gripper open and the object not visible in the wrist image, its position in the external image guides the
+        # gripper until the wrist camera detects it; likewise while the gripper is further than NEAR_FISH_MM from it on
+        # the table, whatever the wrist image reports (the external image shows the whole table; far from the object,
+        # the wrist localization reported other objects).
         apart_mm = None
         if name == 'fish' and fish_point is not None and self.camera is not None:
             try:
@@ -1622,7 +1644,7 @@ class AlignmentCEM:
                 jaw_mm = None
         travelling = bool(np.abs(proposal[:, :ARM] - q[:ARM]).max() > TRAVEL)
         record.update(object=name, box_seen=box is not None, grasped=self.grasped,
-                      grasp_seen=bool(grasp_seen),                      # mechanical kept-apart hold/grasp condition
+                      grasp_seen=bool(grasp_seen),                      # mechanical condition of a grasp (KEPT_APART)
                       travelling=travelling,
                       box_solid=None if self.box_solid is None else self.box_solid.describe(),
                       column_fish_mm=None if fish_point is None else
@@ -1669,7 +1691,8 @@ class AlignmentCEM:
         return selected, record
 
     def _roll_axis(self, fish_axis, record):
-        """align_roll: the fish on the table this plan turns the roll by, or None (with the reason recorded)."""
+        """align_roll: the object on the table used for the roll in this planning step, or None (with the reason
+        recorded)."""
         if not self.align_roll:
             return None
         try:
@@ -1964,9 +1987,9 @@ class AlignmentCEM:
         return x, r, iters, fk_calls, grads, lo_fk, hi_fk
 
     def _close_gate_check(self, q, target_xy_mm, mm_per_px, fish_size_px, fish_token_cs, fish_axis, *, pose=None):
-        """Physical close gate in the table plane (zero free constants): the measured jaw midpoint at `q` (or optional
-        override `pose`) must lie inside the 2D capture rectangle of open jaw gap G(q), pad width P, object (L, W) and
-        misalignment angle alpha."""
+        """Physical closing check in the table plane (without free constants): the measured gripper centre at `q` (or
+        the optional override `pose`) must lie inside the 2D capture rectangle given by the open gap G(q), the pad
+        width P, the object (L, W) and the misalignment angle alpha."""
         q_use = np.asarray(q if pose is None else pose, np.float64)
         jaw_xy = np.asarray(self.camera.jaw(q_use[None]), np.float64)[0, :2] * 1000.
         d = np.asarray(target_xy_mm, np.float64) - jaw_xy
@@ -1998,7 +2021,8 @@ class AlignmentCEM:
         elif self.align_roll and self.way_unknown < WAY_UNKNOWN_PLANS:
             alpha = None
             axis_source = 'none'
-        else:                                   # not asked for, or no camera will show it any more: as if it lay across
+        else:                                   # not requested, or not observable any more: assumed to lie across the
+                                                # gripper
             alpha = 0.
             axis_source = 'unknown' if self.align_roll else 'disabled'
         d_close = d_across = tol_close = tol_across = w_eff = None
@@ -2027,7 +2051,7 @@ class AlignmentCEM:
         return aimed, d, dist_mm, info
 
     def _plane_law_target(self, q, token_px, target_xy_mm, gate_close, jaw_height, record, response):
-        """Resolve table-plane target_xy_mm and mm_per_px from measured q (before any forecast)."""
+        """Resolve table-plane target_xy_mm and mm_per_px from measured q (before any prediction)."""
         aimed = record.get('aimed_by')
         obj = record.get('object')
         mm_per_px = None
@@ -2265,11 +2289,13 @@ class AlignmentCEM:
                 record.update(roll=dict(reason='jaw_line_upright'))
             else:
                 axis = fish_axis['direction']
-                normal = np.asarray((-axis[1], axis[0]))           # the jaw line lies across the fish along a normal
+                normal = np.asarray((-axis[1], axis[0]))           # the closing line is across the object along a
+                                                                   # normal
                 normal = normal if normal @ lines[0] >= 0 else -normal
                 turn = float(np.arctan2(lines[0, 0] * normal[1] - lines[0, 1] * normal[0], lines[0] @ normal))
                 yaw = np.arctan2(lines[1:, 1], lines[1:, 0])
-                rate = float(np.angle(np.exp(1j * (yaw[0] - yaw[1])))) / (2 * FD_STEP)   # jaw line turn, rad per unit
+                rate = float(np.angle(np.exp(1j * (yaw[0] - yaw[1])))) / (2 * FD_STEP)  # rotation of the closing line,
+                                                                                        # rad per unit
                 guess = (float(np.clip(turn / rate, -self.max_roll_offset, self.max_roll_offset))
                          if abs(rate) > 1e-4 else 0.)
                 roll = dict(scale=scale, rate=rate, turn=turn, guess=guess, line=lines[0])
@@ -2278,7 +2304,7 @@ class AlignmentCEM:
             if roll is None:
                 return np.zeros(len(path))
             distance = arc_from_across(fish_axis, self.camera.jaw_line(np.asarray(path)[:, state]))
-            # an upright forecast jaw line holds nothing across: the longest arc
+            # a vertical predicted closing line cannot grasp the object: the maximum arc
             return roll['scale'] * np.where(np.isfinite(distance), distance, .25 * np.pi * fish_axis['length_m'])
 
         def arc(path, state=PREFIX):
@@ -2302,19 +2328,20 @@ class AlignmentCEM:
         use_mid_band = bool(self._uses_jaw_mid_band() and self.camera is not None)
         height_mode = 'jaw_midpoint' if use_mid_band else 'legacy_lowest_anchor_no_v5_band'
         has_height_source = bool(use_mid_band or jaw_height is not None)
-        # The closing band and the grasp-point height are measured in the demonstrations with the jaws ON the
-        # object (closed frames). The same quantity is evaluated here in the same jaw state: the jaw-midpoint height
-        # this arm pose has at the demonstrated held reading. The fixed finger sets the grasp height; the present
-        # opening does not (open jaws read 3.4-6.1 mm higher at the same arm pose, which put the band's top below
-        # the table for wide-open jaws). XY aim stays at the present opening (the object sits in the open gap).
+        # The closing band and the grasp height were measured in the demonstrations with the fingers in contact with the
+        # object. The same quantity is evaluated here for the same gripper state: the height of the gripper centre in
+        # this arm configuration at the reading of the demonstrated grasp. The fixed finger determines the grasp height,
+        # not the present opening (an open gripper is 3.4-6.1 mm higher in the same arm configuration, which placed the
+        # upper end of the band below the table for a completely open gripper). The position in the table plane refers
+        # to the present opening (the object lies in the open gap).
         held_reading = (float(self.task_geometry['grasp_jaw_reading'])
                         if use_mid_band and self.task_geometry.get('grasp_jaw_reading') is not None else None)
         height_jaw_state = 'held_reading' if held_reading is not None else 'present_opening'
-        # Whether the jaws are DOWN is a statement about the table, so the close is gated with the quantity the
-        # table constraint itself uses: the gripper's lowest clearance above the table in its present state, against
-        # the highest such clearance at which the demonstrations were closing (same gate function, same present
-        # state). The grasp-point height above stays the pose the descent steers to; it cannot be the gate: with the
-        # moving finger underneath, the open fingertip reaches the table before the grasp point reaches its height.
+        # Whether the gripper has reached the grasp height is decided with the quantity used by the table constraint:
+        # the smallest clearance of the gripper above the table in its present state, compared with the largest such
+        # clearance at which the demonstrations closed (same function, same present state). The grasp height above
+        # remains the target of the descent; it cannot serve as the criterion: with the moving finger below, the open
+        # fingertip reaches the table before the grasp point reaches its height.
         if use_mid_band and jaw_height is not None:
             if self.task_geometry.get('v4_closing_band_high_mm') is None:
                 raise ValueError('task_geometry lacks v4_closing_band_high_mm (highest lowest-clearance of the '
@@ -2334,8 +2361,9 @@ class AlignmentCEM:
                 return float(grasp_z_mm(q_vec) - float(self.camera.table_z) * 1000.)
             return float(np.asarray(jaw_height(np.asarray(q_vec, np.float64)[None]), np.float64).reshape(-1)[0])
 
-        # Decide close deferral from measured q BEFORE any forecast/search so every
-        # scored candidate (paths[0], plane_err, close_heights, descended, h0_close, selector) uses the sent jaw.
+        # The deferral of closing is decided from the measured q BEFORE prediction and search, so that every scored
+        # candidate (paths[0], plane_err, close_heights, descended, h0_close, selector) uses the gripper command that is
+        # sent.
         pre_target = (self._plane_law_target(q, token_px, target_xy_mm, gate_close, jaw_height, record, response)
                       if is_plane_phase else None)
         pre_plane_ok = bool(pre_target is not None and pre_target[2] is not None
@@ -2424,8 +2452,8 @@ class AlignmentCEM:
         aimed_over_fish = bool(plane_active and aimed and has_height_source
                                and not lift and not self.grasped and near_fish)
         use_descend = bool(aimed_over_fish and has_closing_band)
-        # Until the jaws are aimed over it they must not touch the thing. How high that is, the Actor learned from the fish;
-        # a reference that says from where the demonstrations came down on their thing sets it for the whole approach.
+        # Before the gripper is aligned above the object it must not touch it. The Actor learned this height from the
+        # fish; a reference with the approach height of the demonstrations sets it for the whole approach.
         came_down_from = ((self.task_geometry or {}).get('approach_jaw_mid_clearance_mm')
                           if use_mid_band and record.get('object') == 'fish' else None)
         use_approach_floor = bool(plane_active and not aimed_over_fish and has_height_source and has_closing_band
@@ -2511,7 +2539,7 @@ class AlignmentCEM:
                 np.zeros(2, np.float64) if plane_fallback else target - predicted[0][0])
         mean, spread = need.copy(), np.maximum(np.abs(need) / 2., 4.)
         if commanded is not None:
-            rise = commanded - float(jaw_z_mm(paths[0][0, PREFIX]))             # the sag the LeWM forecasts
+            rise = commanded - float(jaw_z_mm(paths[0][0, PREFIX]))         # the sag predicted by the LeWM
             mean, spread = np.r_[mean, rise], np.r_[spread, max(abs(rise) / 2., 2.)]
         approach_floor_rise = 0.
         target_height_mm = None
@@ -2847,8 +2875,9 @@ class AlignmentCEM:
         return selected
 
     def _admit(self, q, proposal, selected, admissible, record, *, forecast=None):
-        """The selection when the physical gate admits it (commands and forecast), else the admissible candidate
-        nearest the Actor's proposal, else hold at the measured pose (all 6 joints if jaw-moving hold is refused)."""
+        """The selection if the safety check admits it (commands and prediction), otherwise the admissible candidate
+        closest to the Actor's proposal, otherwise holding the measured configuration (all 6 joints if holding with a
+        gripper motion is rejected)."""
         def check(cand):
             if not self._admit_check(admissible, cand):
                 return False
@@ -2884,24 +2913,28 @@ class AlignmentCEM:
 
 
 class GripLatch:
-    """The gripper rule of training overhaul doc section 17.45; joint 6 only.
+    """The grasp latch; joint 6 only.
 
-    A hold starts at the block whose plan sees the fish between shut jaws (the planner's grasp condition) with
-    something between them (read-back at least EMPTY_GRIP). The hold level starts SQUEEZE below the read-back, follows
-    the read-back down while the jaws settle, but never goes more than SQUEEZE_LIMIT below the grasp read-back (10/20
-    trial 1: a level that chased the read-back squeezed the fish out like soap). The jaw commands are the Actor's,
-    capped at the hold level and, from 11/03, held at most SQUEEZE_LIMIT below the grasp read-back as well (the
-    Actor's own squeeze pushed the fish out); the jaws never open on the way. The hold ends when the
-    Actor asks for open jaws (its last gripper command at least OPEN_GRIP) with the box in the wrist picture -- that
-    block opens to at least release_open (opens_to), ramped in -- or when nothing is held: the jaws met (read-back below
-    CLOSED_GRIP) or LOST_PLANS plans in a row do not see the fish between them; that block opens the jaws again in
-    the same way, for another grasp (section 17.140). Outside a hold the gripper is the Actor's (None). A release asked for where the adapter holds it back is held back, at most RELEASE_DEFERRALS times
-    in one hold; the arm stays the Actor's and CEM's. The adapter holds back while the jaws are not over the box solid
-    it measured, without one while they are more than RELEASE_HIGH_MM above the table (section 17.109: demonstration 0
-    let go inside the box at 34 mm, HLwb at 125-145 mm and on 10/26 trial 12 the fish fell outside the box; section
-    17.120: over the measured box the height no longer counts -- in trials 22-26 the Actor asked to open within 24 mm of
-    the box's centre at 80-110 mm, no model lowers the jaws into the box, so the height hold-back only waited out its
-    six deferrals, 7-16 s, and every fish fell into the box from 90-145 mm)."""
+    A hold begins at the segment whose plan detects the object between the closed fingers (the grasp condition of the
+    planner) with a remaining distance between them (reading of at least EMPTY_GRIP). The hold level begins SQUEEZE
+    below the reading and follows the reading downwards while the grasp settles, but never by more than SQUEEZE_LIMIT
+    below the reading at the grasp (a level that followed the reading without limit had squeezed the fish out of the
+    gripper). The gripper commands are those of the Actor, limited to the hold level and to at most SQUEEZE_LIMIT below
+    the reading at the grasp; the gripper never opens during the transport.
+
+    The hold ends when the Actor commands an open gripper (its last gripper command at least OPEN_GRIP) with the
+    container in the wrist image (this segment opens to at least release_open (opens_to), applied gradually), or when
+    nothing is held: the fingers touch (reading below CLOSED_GRIP), or LOST_PLANS consecutive plans do not detect the
+    object between them; this segment opens the gripper in the same way, for another grasp. Outside a hold the gripper
+    command is that of the Actor (None).
+
+    A release is deferred at most RELEASE_DEFERRALS times per hold if the adapter requests it; the arm remains under the
+    control of the Actor and the CEM. The adapter requests it while the gripper is not above the measured container or,
+    without a measured container, while it is more than RELEASE_HIGH_MM above the table (demonstration 0 released inside
+    the box at 34 mm; robot trials at 125-145 mm, one of them with the fish falling outside the box). Above the measured
+    container the height is no longer considered: in five robot trials the Actor commanded the release within 24 mm of
+    the box's centre at 80-110 mm, no model lowers the gripper into the box, so the deferrals only delayed the release
+    by 7-16 s, and every fish fell into the box from 90-145 mm."""
 
     def __init__(self, lower=0., *, encoder_resolution=None, hold_squeeze=None, grasp_jaw_reading=None):
         self.lower = float(lower)
@@ -2914,26 +2947,30 @@ class GripLatch:
     def reset(self):
         self.holding, self.command, self.grasp_reading, self.unseen, self.held_back = False, None, None, 0, 0
         self.settled, self.prev_reading, self.settling = False, None, 0
-        self.lowering = False                   # asked to let go, over the box, still too high
+        self.lowering = False                   # release requested above the container, still too high
         self.last_note = {}
 
     def step(self, reading, actor5, last_sent, box_seen, hold_back=False, *, over_box=None, commanded=None,
              too_high=False):
-        """One mechanical statement of whether something is held:
-        - Not holding: grasp when jaws were sent shut (last_sent < open_grip), read-back is in
-          [CLOSED_GRIP, open_grip), and kept apart from last_sent (the goal the servo holds now) by >= KEPT_APART, or
-          from the last command of the block before (commanded) by >= STOPPED_SHORT.
-        - Settled reading: grasp_reading tracks the closing jaws until two consecutive readings match
-          within the encoder's 1-tick resolution (encoder_resolution), or for SETTLE_PLANS plans, then locks.
-        - Hold command (v5): max(lower, grasp_reading - hold_squeeze) from the demonstrations' hold
-          frames (grasp_hold_squeeze_units). Old v1..v4 refs lacking hold_squeeze preserve legacy
-          behaviour with recorded squeeze_source='legacy_no_hold_squeeze'.
-        - Empty: withdrawn on reading < CLOSED_GRIP or LOST_PLANS plans with gap < KEPT_APART.
-        - Nothing held, a thing wider than the fish, and the Actor not asking to close: the jaws open as far as that thing
-          needs. The Actor leaves them where they are, and after a close that caught nothing that is too narrow.
-        - Too high (LET_GO_SLACK_MM): once the Actor asks to let go over the box the arm first comes down; asked once
-          is enough, for on the way down the jaws are where the Actor never let go.
-        -> (five gripper commands, or None for the Actor's; event: free / grasp / hold / release_held / release / empty)"""
+        """Decision whether an object is held:
+        - Not holding: a grasp is detected if the gripper was commanded to close (last_sent < open_grip), the reading is
+        in [CLOSED_GRIP, open_grip) and differs from last_sent (the present goal of the servo) by >= KEPT_APART, or from
+        the last command of the previous segment (commanded) by >= STOPPED_SHORT.
+        - Settled reading: grasp_reading follows the closing gripper until two consecutive readings agree within the
+        resolution of the encoder (encoder_resolution), or for SETTLE_PLANS plans, and is then fixed.
+        - Hold command (v5): max(lower, grasp_reading - hold_squeeze) from the frames of the demonstrations in which the
+        object is held (grasp_hold_squeeze_units). Old v1..v4 references without hold_squeeze keep the previous
+        behaviour, with squeeze_source='legacy_no_hold_squeeze' in the record.
+        - Empty: the hold is withdrawn at a reading < CLOSED_GRIP or after LOST_PLANS plans with a difference <
+        KEPT_APART.
+        - Nothing held, an object wider than the fish, and no closing command of the Actor: the gripper opens as far as
+        this object requires. The Actor leaves the opening unchanged, which is too narrow after an unsuccessful closing
+        motion.
+        - Too high (LET_GO_SLACK_MM): once the Actor commands the release above the container, the arm first descends;
+        one command is sufficient, since during the descent the gripper is in a region in which the Actor never
+        released.
+        -> (five gripper commands, or None for those of the Actor; event: free / grasp / hold / release_held / release /
+        empty)"""
         if isinstance(last_sent, (bool, np.bool_)):
             raise TypeError('GripLatch.step takes last_sent gripper command (float or None), not boolean grasp_seen')
         reading, actor5 = float(reading), np.asarray(actor5, np.float64).reshape(-1)
@@ -3025,10 +3062,11 @@ class GripLatch:
 
 
 def wrist_box_sides_px(box_token):
-    """Section 17.148: how far the box in the wrist picture (a token in the fish token's layout, against the hold
-    point) reaches to the left and to the right of the hold point along the picture's x, in letterbox224 pixels; None
-    when the box is not seen or the token carries no extent. Only the sideways reach: tilted up, the wrist reads
-    the box centred while the jaws are at its near wall (section 17.118), so forwards and back stay the column's."""
+    """Extent of the container in the wrist image (a token in the layout of the object token, relative to the grasp
+    point) to the left and to the right of the grasp point along the x axis of the image, in letterbox224 pixels;
+    None if the container is not visible or the token has no extent. Only the lateral extent is used: with the wrist
+    tilted up, the container appears centred while the gripper is above its near wall, so the forward direction is
+    taken from the external image."""
     box = _seen(box_token)
     if box is None or len(box) < 8 or not np.isfinite(box[4:8]).all() or max(box[4], box[5]) <= 0:
         return None
@@ -3046,7 +3084,7 @@ def _seen(token):
 
 
 class AlignmentCEMAdapter:
-    """Service wiring; the same small interface as fcpg/v21_c4_service.C4ServiceAdapter."""
+    """Connection to the service; the same small interface as fcpg/v21_c4_service.C4ServiceAdapter."""
     record_key = RECORD_KEY
 
     def __init__(self, mode, response, *, bf16=True, save_inputs=True, grip_latch=False, box_solid_camera=None,
@@ -3055,11 +3093,12 @@ class AlignmentCEMAdapter:
                  task_geometry=None, require_task_geometry=False, require_wall_height=False,
                  wrist_camera=None, max_roll_offset=MAX_ROLL_OFFSET, unclipped_jaw=False, encoder_resolution=None,
                  final_admission=False, hand_forecast=None):
-        """wrist_camera, max_roll_offset: AlignmentCEM's. unclipped_jaw: ColumnCamera's. encoder_resolution: one gripper
-        tick in units, instead of the calibration's. final_admission: a block the physical gate refuses after every other
-        rule is replaced by holding the measured pose, instead of ending the trial. hand_forecast: the network that says
-        where in an external picture the jaws would be seen at a place (fcpg/v21_hand_forecast.py), by which the planner
-        compares inside that picture; None: with the camera position of the box_solid_camera file."""
+        """wrist_camera, max_roll_offset: those of AlignmentCEM. unclipped_jaw: that of ColumnCamera.
+        encoder_resolution: one gripper tick in units, instead of that of the calibration. final_admission: a segment
+        that the safety check rejects after all other rules is replaced by holding the measured configuration instead
+        of ending the trial. hand_forecast: the end-effector projection network (fcpg/v21_hand_forecast.py), with
+        which the planner works in the coordinates of the external image; None: with the camera pose of the
+        box_solid_camera file."""
         if mode not in MODES:
             raise ValueError('alignment CEM mode must be shadow or control')
         if not isinstance(grip_latch, bool):
@@ -3074,8 +3113,8 @@ class AlignmentCEMAdapter:
         self.wrist_token_memory = wrist_token_memory
         self.wrist_memory = self.blank_pictures = None
         self.mirror, self.mirrored, self.actor_mirror = None, None, None
-        self.actor_sees = True                  # whether the Actor gets the pictures of this plan
-        self.actor_cue = False                  # or blank ones and the thing's outline
+        self.actor_sees = True                  # whether the Actor receives the images of this planning step
+        self.actor_cue = False                  # or masked ones with the object mask features
         self.wrist_camera = wrist_camera
         self.encoder_resolution = None if encoder_resolution is None else float(encoder_resolution)
         self.final_admission, self._final_hold = bool(final_admission), False
@@ -3092,9 +3131,9 @@ class AlignmentCEMAdapter:
         if self.column_camera is not None and self.column_camera.params is None and hand_forecast is None:
             raise ValueError(f'{box_solid_camera} does not say where the external camera stands: a hand_forecast is needed')
         self.box_solid_fit = None
-        self.grip_latch = grip_latch       # section 17.45: control executes it, shadow only records it
+        self.grip_latch = grip_latch       # executed in mode 'control', only recorded in 'shadow'
         self.latch = None
-        self.let_go = False                # section 17.120 trial 24: the latch let go over the box, no grasp since
+        self.let_go = False                # the latch has released above the container, no grasp since
         self.planner = None
         self.record = None
         self.offset5 = None
@@ -3102,10 +3141,10 @@ class AlignmentCEMAdapter:
         self.grip_override = None
         self.planned_at_s = None
         self.input_errors = 0
-        self.fish_axis = None              # the kept column fish on the table this trial (_fish_axis)
-        self.wrist_axis = None             # which way it lay when the wrist camera last showed that (_resolve_fish_axis)
-        self.grasp_s = None                # when the grip latch last took a grasp this trial (_fish_in_box)
-        self.column_reference_of = None    # the wrist text finder's column reference (_choose_wrist_reference)
+        self.fish_axis = None              # the stored object on the table from the external image (_fish_axis)
+        self.wrist_axis = None             # its last orientation from the wrist image (_resolve_fish_axis)
+        self.grasp_s = None                # time of the last grasp detected by the latch (_fish_in_box)
+        self.column_reference_of = None    # reference of the text-conditioned localization (_choose_wrist_reference)
         self._explicit_task_geometry = _validate_planner_task_geometry(task_geometry, require=False)
         self.require_task_geometry = bool(require_task_geometry)
         self.require_wall_height = bool(require_wall_height)
@@ -3167,13 +3206,13 @@ class AlignmentCEMAdapter:
             if self.column_camera is not None:
                 from .mirrored_actor import Mirror
                 self.mirror = Mirror(self.column_camera.to_hinges)
-        # A model that reads where the object goes (V21Config.place_relative, training overhaul doc section 17) carries
-        # that token in its state; the CEM then aligns to the very token the Actor sees. Earlier models: the service's
-        # DINO targets, as before.
+        # A model with a placement target input (V21Config.place_relative) contains this token in its state; the CEM
+        # then aligns to the same token as the Actor. Earlier models: the DINO targets of the service.
         reads_place = bool(getattr(service.owner.runtime.core.config, 'place_relative', False))
-        # section 17.117: a model of the 'hold' convention (the outline cues) reads its fish and place cues against where
-        # the demonstrations' jaws held the fish; the CEM keeps the jaw midpoint its grasp test (15 px), the grip latch
-        # and released_over_box were made with: the fish cue moved back to it, the box from the service's own targets
+        # A model of the 'hold' convention (mask features) has its object and placement features relative to the grasp
+        # position of the demonstrations; the CEM uses the gripper centre, for which its grasp test (15 px), the grasp
+        # latch and released_over_box were designed: the object feature is converted to it, the container comes from the
+        # targets of the service.
         encoder = getattr(service.owner, 'object_relative', None)
         self.hold_px = (np.asarray(encoder.hold_px, np.float64).reshape(2)
                         if getattr(encoder, 'convention', None) == 'hold' else None)
@@ -3279,9 +3318,9 @@ class AlignmentCEMAdapter:
             rt.configure_dynamics('lewm', owner=None)
 
     def _forecast(self, state, command_offsets):
-        """-> forecast(commands [n, 5, 6] numpy) -> [n, 6, 6] numpy: the system LeWM, as V21ResearchCore.predict
-        calls it, for n candidates at once; with dynamics 'commands', the source state followed by the five commands
-        themselves (the arm reaches each exactly: no sag, no lag)."""
+        """-> forecast(commands [n, 5, 6] numpy) -> [n, 6, 6] numpy: the prediction of the LeWM, called as by
+        V21ResearchCore.predict, for n candidates at once; with dynamics 'commands', the initial state followed by
+        the five commands themselves (perfect tracking: neither sag nor lag)."""
         if self.dynamics == 'commands':
             source = state.q.detach().double().cpu().numpy().reshape(-1)
 
@@ -3305,7 +3344,8 @@ class AlignmentCEMAdapter:
             n = len(commands)
             trace = CommandTrace(torch.as_tensor(np.asarray(commands), dtype=dtype, device=device), offsets.expand(n, -1),
                                  torch.ones(n, 5, dtype=torch.bool, device=device), 'planned', True)
-            if pictures is not None:     # 17.167: the state's last N per camera, one memory for every candidate
+            if pictures is not None:     # the last N images per camera in the state, one memory shared by all
+                                         # candidates
                 shared = expand_pictures(pictures, n)
                 visual = dict(patches=shared.features, patch_valid=shared.valid, memory=shared,
                               now_time=state.time.expand(n))
@@ -3331,8 +3371,8 @@ class AlignmentCEMAdapter:
         return None if token is None else token.detach().float().cpu().numpy().reshape(-1)
 
     def _observed_wrist_pixel(self, value, q):
-        """The fish token's centre back in letterbox224 pixels of the wrist picture (None: not seen): the token counts from
-        where the demonstrations' jaws held the fish (section 17.117), or from the jaw midpoint at q."""
+        """The centre of the object token in letterbox224 pixels of the wrist image (None: not visible); the token is
+        relative to the grasp position of the demonstrations or to the gripper centre at q."""
         if value is None or len(value) < 4 or not value[0] > .5:
             return None
         if self.hold_px is not None:
@@ -3343,8 +3383,9 @@ class AlignmentCEMAdapter:
         return np.asarray(value)[2:4] * IMAGE + np.asarray(encoder.jaw_pair(q), np.float64).reshape(2, 2).mean(0)
 
     def _jaw_layout(self, value, q):
-        """The fish token the CEM plans with, in the jaw-midpoint layout: a 'hold' cue (section 17.117) moved back to the
-        jaw midpoint at q, the same centre; size and axis fields as given (the CEM reads only the centre)."""
+        """The object token used by the CEM, relative to the gripper centre: a feature of the 'hold' convention is
+        converted to the gripper centre at q, with the same centre; dimensions and axis unchanged (the CEM reads only
+        the centre)."""
         hold = getattr(self, 'hold_px', None)
         if hold is None or value is None or len(value) < 4 or not value[0] > .5:
             return value
@@ -3363,7 +3404,7 @@ class AlignmentCEMAdapter:
         return length_bounds_m(geom)
 
     def _wrist_fish_axis(self, q, *, col_point=None, record=None):
-        """Table-plane object axis from the wrist finder when not held (follows latch) and near."""
+        """Table-plane axis of the object from the wrist image while it is near and not held (by the latch)."""
         if q is None or self.column_camera is None:
             return None
         q = np.asarray(q, np.float64).reshape(-1)
@@ -3396,11 +3437,11 @@ class AlignmentCEMAdapter:
             return None
 
     def _fish_axis(self):
-        """-> (the kept whole column fish for align_roll, or None; what this observation's column outline did).
-        A column outline is a valid AXIS iff its table length agrees with demonstrated object_length_mm within
-        +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). Position stays usable for any 0 < length_m <= 1.25*L, guarded so
-        a later short/occluded outline does not overwrite a previously kept whole outline. (None, None) without a
-        column camera."""
+        """-> (the stored complete object from the external image for align_roll, or None; how the mask of this
+        observation was used). A mask in the external image is a valid AXIS iff its length on the table agrees with
+        object_length_mm of the demonstrations within +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). Its position is used
+        for any 0 < length_m <= 1.25*L, but a later partial or occluded mask does not overwrite a stored complete
+        one. (None, None) without an external camera."""
         if self.column_camera is None:
             return None, None
         targets = getattr(self.service, 'targets', None) or {}
@@ -3435,8 +3476,8 @@ class AlignmentCEMAdapter:
         return col_axis, note
 
     def any_way(self):
-        """Whether the jaws may close on the thing whichever way it lies: with even its longest side between them they stop
-        below the reading from which they count as open (open_grip)."""
+        """Whether the gripper may close on the object in any orientation: even with its longest side between the
+        fingers, they stop below the reading from which the gripper counts as open (open_grip)."""
         geometry = self.task_geometry
         if self.column_camera is None or not knows_middle(geometry):
             return False
@@ -3444,9 +3485,10 @@ class AlignmentCEMAdapter:
                     < float(self.column_camera.jaw_gap_mm(np.r_[np.zeros(5), self.open_grip])))
 
     def _resolve_fish_axis(self, q):
-        """The object axis (single source order for roll law and close gate): (0) of a thing that may be taken any way,
-        the one the jaws lie across already, (1) wrist outline when valid, (2) kept whole column outline, (3) the last
-        valid wrist outline, until a grasp moves the thing, (4) None."""
+        """The object's axis (one order of sources for the roll and the closing check): (0) for an object that may be
+        grasped in any orientation, the present direction across the gripper, (1) the mask in the wrist image if
+        valid, (2) the stored complete mask of the external image, (3) the last valid mask of the wrist image, until
+        a grasp moves the object, (4) None."""
         col_axis, note = self._fish_axis()
         if getattr(self.planner, 'align_roll', False) and self.any_way():
             line = self.column_camera.jaw_line(np.asarray(q, np.float64)[None])[0]
@@ -3473,8 +3515,9 @@ class AlignmentCEMAdapter:
         return chosen, note
 
     def _place_token(self, state, q):
-        """Where the object goes, in the fish token's layout, or None when unseen: the state's own place token for a
-        model that reads it (self.place_source == 'actor_state'), else the service's targets (_box_token)."""
+        """The placement target in the layout of the object token, or None if not visible: the token in the state for a
+        model that reads it (self.place_source == 'actor_state'), otherwise from the targets of the service
+        (_box_token)."""
         if self.place_source != 'actor_state':
             return self._box_token(q)
         token = getattr(state, 'place_relative', None)
@@ -3484,11 +3527,11 @@ class AlignmentCEMAdapter:
         return value if len(value) == 8 and np.isfinite(value).all() and value[0] > .5 else None
 
     def _box_token(self, q):
-        """The box in the current wrist picture against the jaw midpoint, in the fish token's layout
-        [available, score, dx, dy, length, width, cos 2theta, sin 2theta] (fcpg/v21_object_relative.py), or None.
-        The drop zone record comes from the service's DINO targets of this observation (fcpg/v21_target_tracker.py
-        matches it in the wrist with the column registration's role prototype, or with the wrist-view registration
-        when the service has one); the jaw pair is the one the fish token is taken against."""
+        """The container in the present wrist image relative to the gripper centre, in the layout of the object token
+        [available, score, dx, dy, length, width, cos 2theta, sin 2theta] (fcpg/v21_object_relative.py), or None. The
+        drop zone record comes from the DINO targets of this observation in the service (fcpg/v21_target_tracker.py
+        matches it in the wrist image with the role prototype of its registration in the external image, or with its
+        registration in the wrist image if available); the gripper centre is the one used for the object token."""
         targets = getattr(self.service, 'targets', None) or {}
         record = ((targets.get('targets') or {}).get('drop_zone') or {}).get('wrist') or {}
         encoder = getattr(getattr(self.service, 'owner', None), 'object_relative', None)
@@ -3510,7 +3553,7 @@ class AlignmentCEMAdapter:
                          np.cos(2 * theta), np.sin(2 * theta)))
 
     def _save_input(self, state, record):
-        """What an offline replay of this block needs (the exact model state); never stops a block."""
+        """The data needed to replay this segment offline (the exact model state); never stops a segment."""
         try:
             from .v21_live_service import cpu_actual_state
             stamp = time.time_ns()
@@ -3549,13 +3592,13 @@ class AlignmentCEMAdapter:
 
     @staticmethod
     def _wrist_shows_it(state):
-        """Whether the wrist picture of this plan shows the thing: its outline is in the state."""
+        """Whether the object is detected in the present wrist image: its mask features are in the state."""
         from .wrist_token_memory import as_token, seen
         return seen(as_token(getattr(state, 'object_relative', None)))
 
     def _actor_mirror(self, state):
-        """The Mirror (fcpg/mirrored_actor.py) for a trial whose container stands on the arm's right, else None. Decided
-        once per trial, at the first plan after the container was measured."""
+        """The Mirror (fcpg/mirrored_actor.py) for a trial with the container to the right of the arm, otherwise None.
+        Decided once per trial, at the first planning step after the container was measured."""
         if not state.history.valid.any():
             self.mirrored = None                # a new trial: the planner still has the last one's container
             return None
@@ -3583,14 +3626,15 @@ class AlignmentCEMAdapter:
         return getattr(self, '_last_sent_grip', None)
 
     def _lost_into_the_box(self, over_box):
-        """The thing slipped out of the jaws over the box while no camera sees anything: it counts as let go there. Nothing
-        can show where else it went, and searching on, the arm took it out of the box again."""
+        """The object slipped out of the gripper above the container while no camera delivers an image: this counts as a
+        release. No observation can indicate another position, and when the search was continued, the arm removed the
+        object from the container again."""
         from .blank_pictures import any_picture
         return bool(over_box and not any_picture(self))
 
     def _sync_clearance_solid(self, *, holding):
-        """Register the measured container solid (and holding state) with the single clearance gate
-        (V177ClearanceGate). Missing container -> solid=None -> rule inactive (no error, no guess)."""
+        """Register the measured container (and whether an object is held) with the clearance check (V177ClearanceGate).
+        Without a measured container -> solid=None -> the rule is inactive."""
         gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
         if gate is None or not hasattr(gate, 'set_container_solid'):
             return
@@ -3738,7 +3782,7 @@ class AlignmentCEMAdapter:
             forecast_fn, admissible, commit=self.mode == 'control', box_token=box_token,
             fish_point=self._column_fish_point(), jaw_height=self._jaw_heights(),
             box_from_wrist=bool(beside and over_box is not False and margin is not None and margin > -NEAR_BOX_MM
-                                and lower_to_mm is None),       # the wrist picture says nothing about the height
+                                and lower_to_mm is None),       # the wrist image contains no height information
             fish_axis=fish_axis, last_sent=last_sent, latch_event=event, lower_to_mm=lower_to_mm,
             wrist_pixel=None if self.wrist_camera is None else self._observed_wrist_pixel(token, q))
         record.update(plan, available=True, box_token=None if box_token is None else box_token.tolist())
@@ -3750,9 +3794,9 @@ class AlignmentCEMAdapter:
         if reference is not None:
             record.update(wrist_reference_next=reference)
         if self.let_go and q[5] >= self.open_grip and not plan.get('released_over_box'):
-            # section 17.120 trial 24: the fish dropped straight below the open jaws still looks between them
+            # an object that fell straight down still appears between the open fingers
             record.update(released_over_box=True, released_over_box_by='grip_latch')
-        # 11/04 (sam31hb trial 1): the fish slipped out of the jaws over the box and lay in it; the trial searched on
+        # the object may have slipped out of the gripper above the container and lie in it
         in_box = self._fish_in_box()
         if in_box is not None:
             record.update(fish_in_box_margin_mm=in_box)
@@ -3783,8 +3827,9 @@ class AlignmentCEMAdapter:
             self._sync_clearance_solid(holding=bool(self.latch.holding) and event != 'release')
             used = 'actor'
             if jaw is not None:
-                # the rule's jaw; refused by the physical gate (a squeeze still at the table moves the tip down):
-                # the jaws stay at the read-back this block, never opening; refused again: the selection as it was
+                # the command of the latch; if the safety check rejects it (closing further at the table lowers the
+                # fingertip), the gripper keeps its reading for this segment, without opening; if this is rejected as
+                # well, the selection is unchanged
                 tries = [('rule', jaw)] + ([('reading', np.full(5, float(q[5])))]
                                            if event in ('grasp', 'hold', 'release_held') else [])
                 used = 'refused'
@@ -3810,9 +3855,9 @@ class AlignmentCEMAdapter:
                                         **getattr(self.latch, 'last_note', {}))
             self.let_go = event == 'release' or (self.let_go and event != 'grasp')
         if event == 'release' or record.get('released_over_box'):
-            # the arm stays where it lets go, while the jaws open and after it: in that half second it went up to 5 cm
-            # aside and dropped things over the rim, and on a plate, where the thing lies in plain sight, it went down to
-            # take it again
+            # the arm remains at the release position while the gripper opens and afterwards: within this half second it
+            # had moved by up to 5 cm and dropped objects over the rim, and above a plate, where the object remains
+            # visible, it descended to grasp it again
             still = np.asarray(selected).copy()
             still[:, :ARM] = q[:ARM]
             if admissible(still):
@@ -3826,12 +3871,13 @@ class AlignmentCEMAdapter:
         return chosen5
 
     def _choose_wrist_reference(self, q):
-        """11/03: where the wrist text finder takes its reference for the next exposure
-        (fcpg/v21_text_finder.TextWristEncoder.reference_of): the column picture's (the object named, wherever it lies)
-        while the jaws are open and further than NEAR_FISH_MM from the column fish; the wrist picture's own while they
-        are nearer or shut, where the object fills the wrist picture (made from the far column picture the reference
-        found it there in few cells or not at all: rolle trial 2 held the jaws 5-28 mm from the fish for 10 s without the
-        wrist seeing it, and the rolld/rolle trials saw no grasp). -> 'column' / 'wrist', None when there is no choice."""
+        """The source of the reference feature for the next exposure of the text-conditioned localization in the wrist
+        image (fcpg/v21_text_finder.TextWristEncoder.reference_of): the external image (the named object, wherever it
+        lies) while the gripper is open and further than NEAR_FISH_MM from the object in the external image; the
+        wrist image itself while the gripper is nearer or closed and the object fills the wrist image (with the
+        reference from the distant external image, the object was detected there in few cells or not at all: in one
+        robot trial the gripper remained 5-28 mm from the fish for 10 s without a detection in the wrist image). ->
+        'column' / 'wrist', None if there is no choice."""
         encoder = getattr(getattr(self.service, 'owner', None), 'object_relative', None)
         if getattr(self, 'column_reference_of', None) is None or encoder is None or self.column_camera is None:
             return None
@@ -3848,19 +3894,19 @@ class AlignmentCEMAdapter:
         return 'wrist' if near else 'column'
 
     def _column_fish_point(self):
-        """The fish on the table (base frame, m; section 17.118 d): the centre of the whole fish kept by _fish_axis
-        (11/03), None without a column camera or before an outline of the trial showed a whole fish. (Until 11/03 the
-        learned column finder's record of every observation, placed at the fish's half height: with no fish on the table
-        it outlined the robot's own parts behind its base, and the column led the arm out to them until the table gate
-        stopped it, rollh trial 4.)"""
+        """The object on the table (base frame, m): the centre of the complete object stored by _fish_axis, None without
+        an external camera or before a mask of the trial showed the complete object. (Previously the record of every
+        observation was used: with no fish on the table, the localization returned parts of the robot behind its
+        base, and the arm was guided towards them until the table check stopped it.)"""
         if self.column_camera is None or getattr(self, 'fish_axis', None) is None:
             return None
         return np.asarray(self.fish_axis['point'], np.float64)
 
     def _measure_box_solid(self):
-        """The box solid from this exposure's column picture (section 17.118): the learned box finder's column map of
-        the observation just made (LearnedBoxFinder.last_prob) fitted by fit_box_solid; at a trial's first block the arm
-        is at HOME and hides none of the box. Never stops a block: a failure leaves the wrist alignment as before."""
+        """The container measured from the external image of this exposure: the output of the container localization
+        network for the latest observation (LearnedBoxFinder.last_prob), fitted by fit_box_solid; at the first
+        segment of a trial the arm is at HOME and does not hide the container. Never stops a segment: after a failure
+        the alignment in the wrist image is used as before."""
         started = self.clock()
         finder = (getattr(self.service, 'object_finder', None) or {}).get('box')
         prob = (getattr(finder, 'last_prob', None) or {}).get('column')
@@ -3905,9 +3951,9 @@ class AlignmentCEMAdapter:
         return None if (val is None or not np.isfinite(float(val))) else float(val)
 
     def _over_box_solid(self, q):
-        """Whether the held object (as V177ClearanceGate already models held_object_solid) lies completely
-        inside the measured container's opening (margin >= 0, zero margin number). Falls back to jaw-point
-        footprint margin only when no held_object_solid is available, and None when no solid was measured."""
+        """Whether the held object (as modelled by V177ClearanceGate as held_object_solid) lies completely inside the
+        opening of the measured container (margin >= 0, without an additional margin). Falls back to the footprint
+        margin of the gripper centre if no held_object_solid is available, and None if no container was measured."""
         held_margin = self._held_object_opening_margin_mm(q)
         if held_margin is not None:
             self._last_over_box_info = (held_margin, 'gate_held_object_solid')
@@ -3920,8 +3966,8 @@ class AlignmentCEMAdapter:
         return bool(margin >= 0.)
 
     def _box_solid_margin_mm(self, q):
-        """Section 17.148: how far the jaws are inside the measured box solid's footprint (mm; the nearer of its
-        two sides, negative outside), None when no solid was measured or the jaws cannot be placed."""
+        """Distance (mm) of the gripper centre inside the footprint of the measured container to the nearer of its two
+        sides, negative outside; None if no container was measured or the gripper position is not available."""
         solid, camera = getattr(self.planner, 'box_solid', None), getattr(self.planner, 'camera', None)
         if solid is None or camera is None:
             return None
@@ -3934,18 +3980,18 @@ class AlignmentCEMAdapter:
         return footprint_margin_mm(solid, jaw)
 
     def _jaw_heights(self):
-        """Section 17.140: joint states [n, 6] -> the jaws' heights above the table (mm) by the service's own
-        clearance gate (the jaw clearance the records show), or None when the service has none."""
+        """Joint states [n, 6] -> gripper heights above the table (mm) from the clearance check of the service (the
+        clearance in the records), or None if the service has none."""
         gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
         if gate is None:
             return None
         return lambda states: np.asarray([gate.clearance_mm(s) for s in np.asarray(states, np.float64).reshape(-1, 6)])
 
     def _forget_grasp(self, event, clearance=None):
-        """Section 17.140 (17.138 p16-1, p16-5, p16-6): when the grip latch finds nothing held ('empty') the planner
-        no longer counts the grasp: it aims the reopened jaws at the fish again instead of taking them to the box, and
-        a later opening near the box is no released_over_box. 11/04: with the jaws more than DROPPED_ABOVE_MM above the
-        table (clearance, mm) the fish fell somewhere else: the kept whole fish is forgotten too (-> True)."""
+        """When the grasp latch detects that nothing is held ('empty'), the planner discards the grasp: it aims the
+        reopened gripper at the object again instead of moving it to the container, and a later opening near the
+        container is not a released_over_box. With the gripper more than DROPPED_ABOVE_MM above the table (clearance,
+        mm), the object fell to another position: the stored complete object is discarded as well (-> True)."""
         if event == 'empty' and self.planner is not None:
             self.planner.grasped = False
         if event == 'empty' and clearance is not None and clearance > DROPPED_ABOVE_MM:
@@ -3954,16 +4000,17 @@ class AlignmentCEMAdapter:
         return False
 
     def _fish_in_box(self):
-        """11/04: how far the whole fish an outline showed after the trial's last grasp lies inside the measured box
-        solid's footprint (mm, negative outside), None without a box solid, before a grasp or without such an outline."""
+        """Distance (mm) of the complete object, observed after the last grasp of the trial, inside the footprint of the
+        measured container (negative outside); None without a measured container, before a grasp or without such an
+        observation."""
         solid, kept = getattr(self.planner, 'box_solid', None), getattr(self, 'fish_axis', None)
         if solid is None or kept is None or getattr(self, 'grasp_s', None) is None or not kept['measured_s'] > self.grasp_s:
             return None
         return footprint_margin_mm(solid, kept['centre'])
 
     def _fish_in_box_by_wrist(self, plan):
-        """The same of the place on the table where the wrist camera sees the object: the external camera does not see into
-        a container with high walls."""
+        """The same for the position on the table at which the wrist camera detects the object: the external camera does
+        not see into a container with high walls."""
         solid, law = getattr(self.planner, 'box_solid', None), plan.get('plane_law') or {}
         if (solid is None or getattr(self, 'grasp_s', None) is None or law.get('target_source') != 'wrist_camera'
                 or law.get('target_xy_mm') is None):
@@ -3971,12 +4018,12 @@ class AlignmentCEMAdapter:
         return footprint_margin_mm(solid, np.asarray(law['target_xy_mm'], np.float64) / 1000.)
 
     def _jaw_mid_height_mm(self, q):
-        """How high the point between the fingertips is over the table (mm), as the planner measures it."""
+        """Height of the fingertip midpoint above the table (mm), as measured by the planner."""
         camera = self.planner.camera
         return 1000. * float(np.asarray(camera.jaw(np.asarray(q, np.float64).reshape(1, 6)), np.float64)[0, 2] - float(camera.table_z))
 
     def _jaw_clearance_mm(self, q):
-        """The jaws' height above the table (mm) by the service's own clearance gate, or None when it has none."""
+        """Gripper height above the table (mm) from the clearance check of the service, or None if it has none."""
         gate = getattr(getattr(self.service, 'owner', None), 'clearance', None)
         if gate is None:
             return None
@@ -4000,12 +4047,12 @@ class AlignmentCEMAdapter:
         )
 
     def _at_dispatch(self, actor5, state):
-        """Re-derive the pending block at the measured pose just before write, admitting it with the
-        SAME test (commands + expected forecast path) as planning. If refused:
-        (1) re-solve the same 1-parameter bisection family from the measured pose (~10 gate calls);
-        (2) if no container solid is active (table refusal), try Actor's block;
-        (3) otherwise hold at the MEASURED pose (all 6 joints equal to state.q: moves nothing and is
-            always admitted by the container solid, even when fit error puts start inside the solid)."""
+        """Re-derive the pending segment at the measured configuration immediately before it is sent, and admit it with
+        the SAME test (commands + predicted path) as at planning. If it is rejected:
+        (1) solve the same 1-parameter bisection family again from the measured configuration (~10 calls of the check);
+        (2) if no container is registered (rejection by the table), try the segment of the Actor;
+        (3) otherwise hold the MEASURED configuration (all 6 joints equal to state.q: no motion, always admitted by the
+        container check, even if a fitting error places the start inside the container)."""
         if self._final_hold:
             held = state.q[:, None, :].to(actor5).expand_as(actor5).clone()
             self.service.owner.runtime._physical(state.q, held)
@@ -4174,8 +4221,8 @@ class AlignmentCEMAdapter:
         return out
 
     def _jaws(self, block):
-        """The block with this plan's jaws: the gripper rule's five commands (section 17.45), the deferred close's
-        hold, else its own."""
+        """The segment with the gripper commands of this planning step: the five commands of the grasp latch, the hold
+        of a deferred closing command, or its own."""
         if self.grip_override is not None:
             jaw = torch.as_tensor(self.grip_override, dtype=block.dtype, device=block.device).reshape(1, 5, 1)
             return torch.cat((block[..., :ARM], jaw), -1)

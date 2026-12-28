@@ -1,4 +1,4 @@
-"""sim/cover.py: when a camera's lens is covered, for how long, and that the system notices it in the picture itself."""
+"""sim/cover.py: onset and duration of the occlusion, and its detection in the image itself."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,7 +17,7 @@ class Clock:
 
 
 def stand_in(away_mm=200., grip=30., touching=(False, False)):
-    """What Cover reads of a trial's owner; `place` moves the thing."""
+    """The attributes of the trial owner read by Cover; `place` displaces the object."""
     truth = dict(fish=[away_mm / 1000., 0., 0.], q=[0.] * 5 + [grip], pads=list(touching))
     robot = SimpleNamespace(truth=lambda: truth, env=SimpleNamespace(tcp=lambda: (np.zeros(3),)))
     owner = SimpleNamespace(io=SimpleNamespace(robot=robot, clock=Clock()), runtime=SimpleNamespace(executing=False),
@@ -32,7 +32,7 @@ def stand_in(away_mm=200., grip=30., touching=(False, False)):
 def test_the_first_look_is_free_and_then_these_cameras_are_covered(cameras, hidden):
     owner, _ = stand_in()
     cover = Cover(owner, cameras)
-    cover.before_capture()                                  # before the first block nothing has moved yet
+    cover.before_capture()                                  # before the first action segment
     assert not any(cover.hides(v) for v in ("wrist", "column"))
     owner.runtime.executing = True
     cover.before_capture()
@@ -50,7 +50,7 @@ def test_covered_when_the_open_jaws_come_near():
     place(59.)
     cover.before_capture()
     assert cover.hides("wrist") and cover.hides("column")
-    place(200.)                                             # it stays when the jaws go away again
+    place(200.)                                             # the occlusion persists when the gripper moves away
     cover.before_capture()
     assert cover.hides("wrist")
 
@@ -63,7 +63,7 @@ def test_covered_for_a_time():
     owner.io.clock.now += 3.9
     assert cover.hides("wrist")
     owner.io.clock.now += .2
-    cover.before_capture()                                  # and it does not come back
+    cover.before_capture()                                  # and it does not start again
     assert not cover.hides("wrist")
 
 

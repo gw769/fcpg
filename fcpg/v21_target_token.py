@@ -1,13 +1,14 @@
-"""The Actor's target input, second layout: where the jaws have to go next, measured from where they are.
+"""The target input of the Actor, second layout: the next target position relative to the current gripper position.
 
-Eight numbers: [1 when there is a target, turn about the pan axis, reach (0.1 m), 1 while the target is the fish, jaw height
-above the target height (0.1 m), cos 2d, sin 2d, 0]. The target is the fish until the grip latch holds it, then the box, then
-nothing once it is let go. d is how far the line between the fingertips is turned from the way the demonstrations took
-hold of the fish; it counts double, as a line has no direction.
+Eight numbers: [1 if there is a target, rotation about the pan axis, reach (0.1 m), 1 while the target is the fish,
+gripper height above the target height (0.1 m), cos 2d, sin 2d, 0]. The target is the fish until the grasp latch holds
+it, then the box, and none after the release. d is the angle between the line through the fingertips and the grasp
+direction of the demonstrations relative to the fish; it is doubled because a line has no sign.
 
-The places come from the pictures alone: the fish from the column finder's outline (its last place while the camera does
-not see it), its direction from the wrist finder's outline first, the box from the planner's fit of the column picture.
-The two target heights are the demonstrations'. fcpg/v21_place_goal.py is the first layout, which the robot service gives.
+The positions are obtained from the images alone: the fish from the mask in the external image (its last position while
+the camera does not see it), its orientation primarily from the mask in the wrist image, the box from the planner's fit
+to the external image. The two target heights are those of the demonstrations. fcpg/v21_place_goal.py is the first
+layout, used by the robot service.
 """
 from __future__ import annotations
 
@@ -24,8 +25,8 @@ LAYOUT = 'v2'
 
 
 def target_reference(model_root):
-    """The heights and the grasp angle a model learned its target input with (config.json), or None for a model with the
-    first layout."""
+    """The heights and the grasp angle with which the target input of a model was trained (config.json), or None for a
+    model with the first layout."""
     config = json.loads((Path(model_root) / 'config.json').read_text(encoding='utf-8'))
     layout = config.get('target_layout')
     if layout in (None, 'v1'):
@@ -49,16 +50,16 @@ class TargetToken:
         self.last = dict(target_token=[0.] * 8, target_kind='none')
 
     def note(self, record):
-        """After a plan: keep the input it was made with in its record, and the grip latch's release."""
+        """After a planning step: store the input used in its record, and the release reported by the grasp latch."""
         record.update(self.last)
         self.released = self.released or (record.get('grip_latch') or {}).get('event') == 'release'
 
     def read(self, adapter, targets, q):
-        """The input at the joints q [6]: from the finders' records of this exposure (targets) and what the planner
-        (fcpg/v21_alignment_cem.AlignmentCEMAdapter) knows of the box and the grip."""
+        """The input at the joints q [6]: from the localization results of this exposure (targets) and the planner's
+        knowledge (fcpg/v21_alignment_cem.AlignmentCEMAdapter) of the box and the grasp."""
         q = np.asarray(q, np.float64).reshape(6)
         fish = self._fish(adapter, targets)
-        if fish is not None and (fish['whole'] or not self.fish_whole):     # a part of the outline never replaces a whole one
+        if fish is not None and (fish['whole'] or not self.fish_whole):   # a partial mask never replaces a complete one
             self.fish_xy = np.asarray(fish['point'], np.float64)[:2]
         if fish is not None and fish['whole']:
             self.fish_whole, self.fish_direction = True, np.asarray(fish['direction'], np.float64)
@@ -75,11 +76,12 @@ class TargetToken:
             if seen_from_wrist is not None:
                 direction = seen_from_wrist['direction']
             if xy is not None and adapter.any_way():
-                out[5:7] = 1., 0.                               # the jaws are right whichever way they are turned
+                out[5:7] = 1., 0.                               # any orientation of the gripper is valid
             elif direction is not None:
                 line = self.camera.jaw_line(q[None])[0]
-                turned = 2. * (math.atan2(line[1], line[0]) - math.atan2(direction[1], direction[0]) - self.grasp_rad)
-                out[5:7] = math.cos(turned), math.sin(turned)
+                if np.isfinite(line).all():                     # undefined with one finger above the other
+                    turned = 2. * (math.atan2(line[1], line[0]) - math.atan2(direction[1], direction[0]) - self.grasp_rad)
+                    out[5:7] = math.cos(turned), math.sin(turned)
         if kind != 'none':
             jaws = self.camera.jaw(q[None])[0]
             out[:3] = self.frame.goal_vectors(jaws, np.r_[xy, self.height_m[kind]])[:3]
@@ -90,8 +92,8 @@ class TargetToken:
 
     @staticmethod
     def _fish(adapter, targets):
-        """The fish on the table from this exposure's column record, whole when its length agrees with the demonstrated
-        one (as the planner's own test)."""
+        """The position of the fish on the table from the external image of this exposure; complete if its length agrees
+        with that of the demonstrations (as in the planner's own test)."""
         record = ((targets.get('targets') or {}).get('pickup') or {}).get('column') or {}
         if record.get('view_source') != 'current_observation':
             return None

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The robot package: an Actor package (scripts/package_v21_fcpg_actor_candidate.py) with its LeWM replaced by a
-picture-memory LeWM (the last N pictures per camera, memory_pictures / memory_tokens, with the balanced and the
+image-memory LeWM (the last N images per camera, memory_pictures / memory_tokens, with the balanced and the
 control-setting inputs), then loaded the way the robot service loads it (fcpg.v21_runtime.load_runtime on the GPU) and
 checked:
-- every Actor/FCPG tensor equal to the package's, every LeWM tensor equal to the run's; the runtime keeps N pictures
+- every Actor/FCPG tensor equal to the package's, every LeWM tensor equal to the run's; the runtime keeps N images
   per camera in its states, empty at every new state, and gives the LeWM the service's setting [0, 1];
 - on the first 64 robot exam blocks, with their memories from the exam streams, the loaded LeWM forecasts as the run's
   LeWM (within 1e-5);
 - the service's rule (fcpg/v21_picture_memory.py write_pictures: each new exposure in, the oldest out, empty at every
-  new state) rebuilds every exam block's memory exactly: each state's blocks in order, their new pictures pushed one by
+  new state) rebuilds every exam block's memory exactly: each state's blocks in order, their new images pushed one by
   one, equal to the exam stream's memory of that block (tokens, joints, times, validity).
 Usage (V21_ENCODER=dinov3_vitl16): python scripts/package_v21_robot_lewm.py PACKAGE LEWM_RUN OUTPUT
        --exam EXAM.pt --memory EXAM-MEMORY.pt --arm-p ARM-P.json
@@ -55,7 +55,7 @@ def same(a, b):
 
 def service_rule_check(pack, stream, block_state, pictures):
     """Every exam block's memory by the service's rule against the exam stream's (robot_memory_index): each state starts
-    empty; block by block, each camera's pictures newer than the last one taken in enter one by one, oldest first."""
+    empty; block by block, each camera's images newer than the last one taken in enter one by one, oldest first."""
     memory, now = pack['data']['memory'], pack['data']['now']
     times, valid = memory['image_times'], memory['valid']
     differing, state, live, last = 0, None, None, None
@@ -85,10 +85,10 @@ def forbidden(*args, **kwargs):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('package', type=Path, help='the Actor package')
-    p.add_argument('run', type=Path, help='the picture-memory LeWM training run')
+    p.add_argument('run', type=Path, help='the image-memory LeWM training run')
     p.add_argument('output', type=Path)
     p.add_argument('--exam', type=Path, required=True, help='the robot exam pack (exam.pt)')
-    p.add_argument('--memory', type=Path, required=True, help="the exam pack's picture streams (exam-memory50.pt)")
+    p.add_argument('--memory', type=Path, required=True, help="the exam pack's image streams (exam-memory50.pt)")
     p.add_argument('--arm-p', type=Path, required=True, help='the arm P table of the robot sessions')
     args = p.parse_args()
     package, run, output = args.package, args.run, args.output

@@ -1,6 +1,6 @@
 """Colour-free live finder for the fish (training overhaul doc section 17.32).
 
-SAM 3, named with the object word of the task text, finds the thing to grasp in the camera pictures. It runs in its own
+SAM 3, named with the object word of the task text, finds the object to grasp in the camera images. It runs in its own
 process (scripts/serve_v21_sam3_finder.py: the sam3-tf environment on the A100) and the service asks it over a
 local Unix socket at every capture. This module is the service's side: the socket client, the geometry, and the pieces
 the service swaps in:
@@ -26,18 +26,18 @@ from with "fish" alone and the same threshold). Two conventions, by what the mod
   centre at that midpoint, as on 10/16-10/17;
 - 'hold' (the outline cue of fcpg/v21_outline_cue.py; T2, T2b): dx, dy from where the fish sits in the jaws of our
   training demonstrations 0 and 1 (the mean of their held centres; the exam demonstration 3 is not used), theta
-  against the picture's x axis.
+  against the image's x axis.
 The score field, too, as the model's training wrote it (SCORE_SOURCES; both Actors move with it, doc 17.32):
 - 'dino_pickup' ('jaw'): the colour-era token's score was not colour: the frozen DINO features' confirmation score of
-  the registered pickup in the same wrist picture (the old colour encoder asked
+  the registered pickup in the same wrist image (the old colour encoder asked
   VisualTargetTracker.locate_by_frozen_features('pickup', 'wrist', letterbox, jaw_pair_px)), and 1 when that does not
   see the object (232 robot states of 10/16: equal to 1e-4 in all 114 it saw, 1 in all 118 others,
-  analysis/v21/token_score_source_check.py). The same call on the same picture, here with no colour anywhere;
-- 'detection' ('hold'): the demonstrations' fish cues carry SAM 3's best "fish" score at THRESHOLD on that picture
+  analysis/v21/token_score_source_check.py). The same call on the same image, here with no colour anywhere;
+- 'detection' ('hold'): the demonstrations' fish cues carry SAM 3's best "fish" score at THRESHOLD on that image
   (analysis/v21/demo_fish_cues.py), the Archive cues 1 for an accepted outline (fcpg/v21_outline_cue.py): the anchor
-  word's best score on this picture when it has one, else 1 (the track alone has the fish).
-SAM 3 sees the camera's raw picture of the same exposure when the service has it (the demonstrations' cues were cut
-from 448-row pictures), else the letterbox.
+  word's best score on this image when it has one, else 1 (the track alone has the fish).
+SAM 3 sees the camera's raw image of the same exposure when the service has it (the demonstrations' cues were cut
+from 448-row images), else the letterbox.
 """
 import json
 import socket
@@ -90,7 +90,7 @@ MAGIC = b'S3F1'
 MAX_HEADER = 1 << 20
 IMAGE = 224.
 MIN_PIXELS = 4
-LETTERBOX_MATCH = 6.            # mean abs grey-level difference above which the raw picture is not this letterbox
+LETTERBOX_MATCH = 6.            # mean abs grey-level difference above which the raw image is not this letterbox
 
 
 # ---- the wire: MAGIC, two little-endian uint32 lengths, a JSON header, a binary payload ----
@@ -223,7 +223,7 @@ class FinderClient:
             raise RuntimeError(f"finder error: {reply.get('error')}")
 
     def find_many(self, rgb, prompts, threshold=THRESHOLD):
-        """Several prompts on one picture (one vision pass in the finder) -> ([(mask, score, prompt)], info)."""
+        """Several prompts on one image (one vision pass in the finder) -> ([(mask, score, prompt)], info)."""
         prompts = [str(p) for p in prompts]
         masks, scores, owners, info = self._find(rgb, dict(prompts=prompts, threshold=float(threshold)))
         return [(m, s, prompts[o]) for m, s, o in zip(masks, scores, owners)], dict(info, prompts=prompts)
@@ -251,7 +251,7 @@ def contour_px(mask, transform, limit=64):
 
 
 class PictureTransform:
-    """Maps the finder's picture to letterbox224: the identity for the letterbox itself, letterbox_v1 for a raw picture
+    """Maps the finder's image to letterbox224: the identity for the letterbox itself, letterbox_v1 for a raw image
     (fcpg/letterbox_geometry.py, the geometry the service's letterbox comes from)."""
 
     def __init__(self, picture_hw, raw):
@@ -345,7 +345,7 @@ def word_scores(found, prompts):
 
 
 def matching_raw(raw, letterbox):
-    """The raw picture (RGB) of the same exposure as `letterbox`, or None: the raw frame letterboxed must equal the
+    """The raw image (RGB) of the same exposure as `letterbox`, or None: the raw frame letterboxed must equal the
     letterbox up to resampling (also tried with the channels swapped, in case the camera layer keeps BGR)."""
     if raw is None:
         return None
@@ -363,7 +363,7 @@ def matching_raw(raw, letterbox):
 
 def demo_hold_reference(cue_report_path, demonstrations=(0, 1)):
     """Where the fish sits in the jaws, letterbox224 pixels: the mean of the held centres (reference_px) of our
-    training demonstrations' cues (analysis/v21/demo_fish_cues.py report). Their pictures (picture_hw) are the camera
+    training demonstrations' cues (analysis/v21/demo_fish_cues.py report). Their images (picture_hw) are the camera
     content of the 224 x 224 letterbox (4:3, bars top and bottom) resized to them (analysis/v21/demo_outline_feed.py
     unbar + fit), so a point maps back as x * 224 / w, y * 168 / h + 28."""
     import io
@@ -388,7 +388,7 @@ class Sam3ObjectRelativeEncoder:
     encode(wrist_letterbox224, q) -> token, jaw_pair(q), clear_observation(), describe(), last_record,
     last_policy_record, last_diagnostic_vector (the 'jaw' token, for the display and assistance cue). The jaw projection
     is the wrist calibration's (ProjectionFit on the wrist reference file). raw_frame: a callable returning the camera's raw
-    wrist picture of the exposure being encoded (TrialOwner.frames['wrist'] is set before encode is called).
+    wrist image of the exposure being encoded (TrialOwner.frames['wrist'] is set before encode is called).
     score_source: SCORE_SOURCES, by default the convention's (DEFAULT_SCORE_SOURCE); 'dino_pickup' needs dino_tracker,
     the colour-era encoder's VisualTargetTracker (its frozen-feature locate only; it holds no colour)."""
 
@@ -436,7 +436,7 @@ class Sam3ObjectRelativeEncoder:
         return np.asarray(predict_projection(self.wrist_fit, world, local, np.asarray([q[-1]]))[0, 1:3], np.float64)
 
     def picture(self, wrist_rgb_letterbox224):
-        """(picture, transform, picture source) for SAM 3: the matching raw picture when there is one."""
+        """(image, transform, image source) for SAM 3: the matching raw image when there is one."""
         letterbox = np.ascontiguousarray(wrist_rgb_letterbox224)
         raw = None
         if self.raw_frame is not None:
@@ -467,7 +467,7 @@ class Sam3ObjectRelativeEncoder:
         return record, info
 
     def track_record(self, wrist_rgb_letterbox224):
-        """The live track's mask on this picture (the finder anchors it on a detection of anchor_word at or above
+        """The live track's mask on this image (the finder anchors it on a detection of anchor_word at or above
         anchor_score and follows it with the SAM 3 video tracker in between), as a record with score 1 (an accepted
         outline, as the Archive outlines of fcpg/v21_outline_cue.py)."""
         picture, transform, source = self.picture(wrist_rgb_letterbox224)

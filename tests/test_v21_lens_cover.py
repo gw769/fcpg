@@ -1,4 +1,4 @@
-"""Paper-over-lens hold. No camera and no robot."""
+"""Detection of an occluded camera (paper on the lens). No camera and no robot."""
 import numpy as np
 
 from fcpg.v21_lens_cover import PAPER_RETENTION_S, PaperCoverHold, frame_is_covered

@@ -1,11 +1,12 @@
-"""Which of the forty tasks does a sentence of LIBERO-plus ask for?
+"""Mapping of an instruction of LIBERO-plus to one of the forty tasks.
 
-Most of its sentences are one of the forty with the name of the variant behind it: words that none of the forty uses
-are left aside. For the sentences it says in other words, words.json holds how well the words fit each of the forty
-tasks: a text model (bge-m3, trained further on our own ways to say the forty tasks) has read them once, and its
-answers are kept under a hash of the sentence. How well the first pictures fit each task is said by a small
-Transformer over the patches of both cameras; the task with the largest product is taken. The picture alone can never
-rule a task out."""
+Most of its instructions are one of the forty followed by the name of the variant: words that occur in none of the forty
+are ignored. For the paraphrased instructions, words.json contains the scores of all forty tasks: a text encoder
+(bge-m3, fine-tuned on our own paraphrases of the forty instructions) has been applied to them once, and its scores are
+stored under a hash of the instruction. A small Transformer over the patches of both cameras scores how well the first
+images match each task; the task with the largest product of both scores is selected. The images alone never exclude a
+task.
+"""
 import hashlib
 import re
 
@@ -14,8 +15,8 @@ from torch import nn
 
 from . import vision
 
-LEAST = 0.003                              # the picture's share counts for at least so much
-ONE_SCENE = (list(range(20, 30)), [30, 31])  # tasks on the same table: a picture cannot tell them apart
+LEAST = 0.003                              # lower bound of the image score
+ONE_SCENE = (list(range(20, 30)), [30, 31])  # tasks with the same scene, which the images cannot distinguish
 
 
 def words(text):
@@ -39,7 +40,7 @@ class Reader:
 
 
 class InView(nn.Module):
-    """[B, 2, 300, 1024] -> [B, 40]: which tasks fit the table in the first two pictures"""
+    """[B, 2, 300, 1024] -> [B, 40]: how well each task matches the first two images"""
 
     def __init__(self, dim=256, layers=2, heads=4, dropout=0.1):
         super().__init__()

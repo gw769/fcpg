@@ -1,19 +1,20 @@
-"""Pictures of the external camera from random places with the outlines of the thing and the container: what the object
-finder of that camera learns from (scripts/train_v21_external_finder.py).
+"""Training images of the object localization network for the external camera (scripts/train_v21_external_finder.py):
+random viewpoints, with the masks of object and container.
 
-Two scenes in three show a made-up thing, two to four simple bodies stuck together at random, a made-up container with
-three or five to eight walls, or both; the others the toy fish and the paper box. None of the 13 kinds of things and six
-kinds of containers of the exam (sim/objects.py) is ever the one to find, nor lies about. What the finder is told of them
-are the pictures of two demonstration scenes: the two in their own colours on the first demonstrations' table, seen from
-our robot's camera. In the scene itself one in two has another colour, and everything else is random, as in
-scripts/make_camera_pictures.py. In one of three scenes the two find no room on the table; it is left out.
+Two of three scenes contain a procedurally generated object (two to four primitive bodies joined at random), a
+procedurally generated container with three or five to eight walls, or both; the others contain the toy fish and the
+paper box. None of the 13 object types and six container types of the evaluation (sim/objects.py) occurs, neither as a
+target nor as a distractor. The network is conditioned on the images of two demonstration scenes: both objects in their
+original colours on the table of the first demonstrations, from the camera pose of our robot. In the scene itself, each
+of the two has another colour with probability 1/2, and everything else is randomized as in
+scripts/make_camera_pictures.py. In one of three scenes the two do not fit on the table; such a scene is omitted.
 
-python scripts/make_finder_pictures.py OUT --scenes 3000                            (about 60 pictures a minute and core)
+python scripts/make_finder_pictures.py OUT --scenes 3000                          (about 60 images per minute and core)
 python scripts/make_finder_pictures.py HELD_OUT --exam random_anywhere new_things_anywhere --indices 0 100
 
-OUT/part-KKK-JJ.npz: pictures [n, 168, 224, 3], outlines [n, 2, 64, 64] (the thing's and the container's share of each
-cell, 255 = all), cameras [n, 13], joints [n, 6], ids [n, 2]; shown, shown_patches [s, 4, 2, 14, 14]: the four pictures of
-the demonstration scenes of every scene of the file, in the order of shown_ids.
+OUT/part-KKK-JJ.npz: images [n, 168, 224, 3], outlines [n, 2, 64, 64] (fraction of each cell covered by the object and
+by the container, 255 = all), cameras [n, 13], joints [n, 6], ids [n, 2]; shown, shown_patches [s, 4, 2, 14, 14]: the
+four images of the demonstration scenes of every scene of the file, in the order of shown_ids.
 """
 from __future__ import annotations
 
@@ -45,7 +46,8 @@ SCENES_PER_FILE = 10
 
 
 def made_up_thing(rng):
-    """Two to four boxes, ellipsoids, capsules, cylinders and prisms in a row, each turned and shifted a little."""
+    """A procedurally generated object: two to four boxes, ellipsoids, capsules, cylinders and prisms in a row, each
+    slightly rotated and displaced."""
     colour = np.array(list(objects.COLORS.values())[int(rng.integers(len(objects.COLORS)))])
     geoms, meshes, along = [], [], 0.0
     several = rng.uniform() < 0.4
@@ -85,9 +87,9 @@ def made_up_thing(rng):
 
 
 def made_up_container(rng, need):
-    """Three or five to eight walls on a floor, upright or leaning outwards."""
+    """A procedurally generated container: three or five to eight walls on a floor, vertical or inclined outwards."""
     n = int(rng.choice((3, 5, 6, 7, 8)))
-    r = rng.uniform(max(0.05, need + 0.02), 0.085) * (0.7 if n == 3 else 1.0)           # to the middle of a wall
+    r = rng.uniform(max(0.05, need + 0.02), 0.085) * (0.7 if n == 3 else 1.0)           # to the centre of a wall
     wall, lean = float(np.exp(rng.uniform(math.log(0.006), math.log(0.11)))), rng.uniform(0.0, 0.35)
     names = list(objects.COLORS.values())
     outside, inside = (np.clip(np.array(names[int(rng.integers(len(names)))]) + rng.uniform(-0.06, 0.06, 3), 0.02, 0.98)
@@ -110,11 +112,11 @@ def made_up_container(rng, need):
                           rgba=[*outside.tolist(), 1.0]))
     outer = corner + wall * math.tan(lean)
     return dict(kind="bowl", color="random", words="container", geoms=geoms, meshes=[floor], inner=[0.7 * r, 0.7 * r],
-                height=wall, half_extent=float(outer + 0.004))         # "bowl": laid out as one round of this extent
+                height=wall, half_extent=float(outer + 0.004))         # "bowl": placed as a round object of this extent
 
 
 def lying_about(rng, fish, box, thing, container, count):
-    """Other made-up things on the table, clear of the two and of each other."""
+    """Procedurally generated distractors on the table, clear of object and container and of each other."""
     taken, out = [], []
     for k in range(count):
         spec = made_up_thing(rng)
@@ -132,7 +134,8 @@ def lying_about(rng, fish, box, thing, container, count):
 
 
 def scene_and_shown(number, base, surfaces):
-    """-> the scene, two demonstration scenes with its thing and container in their own colours, the random numbers."""
+    """-> the scene, two demonstration scenes with its object and container in their original colours, the random
+    parameters."""
     rng = np.random.default_rng([SEED, number])
     thing = None if rng.uniform() < 0.33 else made_up_thing(rng)
     container = (None if rng.uniform() < (0.8 if thing is None else 0.2) else
@@ -141,7 +144,7 @@ def scene_and_shown(number, base, surfaces):
     for _ in range(2):
         box, fish = exam._geometric_layout(rng, base, thing=thing, container=container)
         shown.append(tasks.fish_scene(fish, box=box, column=dict(base), thing=thing, container=container))
-    seen_from = base if rng.uniform() < 0.5 else exam.mirrored_column(base)              # the container left or right
+    seen_from = base if rng.uniform() < 0.5 else exam.mirrored_column(base)         # the container on the left or right
     box, fish = exam._geometric_layout(rng, seen_from, None, thing, container)
     kw = {}
     if rng.uniform() < 0.85:
@@ -165,7 +168,7 @@ def scene_and_shown(number, base, surfaces):
 
 
 def outlines(env):
-    """The thing's and the container's share of each cell of the finder's grid, and of each picture patch."""
+    """Fraction of each cell of the output grid, and of each image patch, covered by the object and by the container."""
     body = env.segmentation("column")
     fine, coarse = zip(*(targets(letterbox_coverage((body == env.body[name]).astype(np.float32)), grid=14)
                          for name in ("fish", "box")))
@@ -173,7 +176,7 @@ def outlines(env):
 
 
 def shown_pictures(scenes, rng):
-    """Two pictures of each demonstration scene: the arm at HOME and somewhere else."""
+    """Two images of each demonstration scene: the arm at HOME and in another configuration."""
     pictures, patches = [], []
     for scene in scenes:
         env = SimEnv(scene)
@@ -194,11 +197,11 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--scenes", type=int, default=3000)
     ap.add_argument("--first-scene", type=int, default=0)
-    ap.add_argument("--pictures", type=int, default=12, help="of every scene")
+    ap.add_argument("--pictures", type=int, default=12, help="images per scene")
     ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP",
-                    help="pictures to measure with instead: the scenes and cameras of these groups of sim/exam.py")
+                    help="images for evaluation instead: the scenes and viewpoints of these categories of sim/exam.py")
     ap.add_argument("--indices", type=int, nargs=2, default=(0, 100))
-    ap.add_argument("--shard", default="0/1", help="K/N: this process makes the K-th of N shares")
+    ap.add_argument("--shard", default="0/1", help="K/N: this process generates the K-th of N parts")
     args = ap.parse_args()
     share, shares = (int(v) for v in args.shard.split("/"))
     ready()
@@ -218,7 +221,7 @@ def main():
                 name = 100000 * exam.CATEGORIES.index(group) + number
             waiting += places.pictures_of(scene, rng, name, base, args.pictures, rng.uniform() < 0.5 and group is None,
                                           group is None, there=True, also=lambda env: outlines(env)[0])
-        except RuntimeError as error:                                        # no room on the table for these two
+        except RuntimeError as error:                                        # the two do not fit on the table
             left_out += 1
             print(f"scene {number} left out: {error}", flush=True)
         if waiting and (n % SCENES_PER_FILE == SCENES_PER_FILE - 1 or n == len(jobs) - 1):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """DINOv3 ViT-L/16 features of the 1.2M archive index's block endpoints (H0-H4, both camera slots), stored as 8-bit.
 
-Rows, row order and pictures are those of the two DINOv2 stores the 1.2M training roots read (old: the `reused`
+Rows, row order and images are those of the two DINOv2 stores the 1.2M training roots read (old: the `reused`
 blocks of the 320k parent; fresh: scripts/build_v21_fresh_endpoint_features.py; per partition sorted global frames), so
 a root's token sources (kind, source_row) address the new stores unchanged:
   - decode: fcpg.v21_cache_rebuild.episode_job, the recipe of both stores (recorded-time PTS decode, aspect letterbox
@@ -9,8 +9,8 @@ a root's token sources (kind, source_row) address the new stores unchanged:
     q/action identity check against the temporal index;
   - encoder: timm vit_large_patch16_dinov3.lvd1689m from the local safetensors, ImageNet normalization, fp32 weights
     and residual stream with fp16 autocast matrix products, forward_features (final norm), the 5 prefix tokens (class +
-    4 registers) dropped -> [196, 1024] per picture. Against fp32 on 512 archive pictures (10/21, precision_dinov3_l.py,
-    after the NERO sim session's finding): fp16 autocast median 0.19% / p99 0.93% / worst 10.6%, no overflow;
+    4 registers) dropped -> [196, 1024] per image. Against fp32 on 512 archive images (10/21, precision_dinov3_l.py):
+    fp16 autocast median 0.19% / p99 0.93% / worst 10.6%, no overflow;
     bf16 autocast 2.7% / 17% / 89% (the first runs used bf16; set aside as stray). The robot's V100 runs fp16 too;
   - storage: every token as int8 with its own fp16 scale (max |value| / 127, rounded to fp16 before quantizing), blocks
     of 64 rows: block-<first row>.v21z = int8 [n, 2, 196, 1024], scale-<first row>.v21z = fp16 [n, 2, 196]
@@ -20,7 +20,7 @@ a root's token sources (kind, source_row) address the new stores unchanged:
 Subcommands (home: the machine with the feature store; server: the one with the videos):
   jobs          (home)     one part's decode jobs in row order, dataset roots moved to --raw-prefix-to, and the DINOv2
                            store's identities and validity
-  extra-jobs    (home)     17.68: jobs for the pictures of the recordings an extended half-second index added (no
+  extra-jobs    (home)     17.68: jobs for the images of the recordings an extended half-second index added (no
                            DINOv2 reference); encode them like the rest. --new-recordings-only (17.90): of an index
                            over an extended temporal pool, only the recordings the pool's extension added (those of the
                            earlier --extra list already have their store)
@@ -28,12 +28,12 @@ Subcommands (home: the machine with the feature store; server: the one with the 
                            side extracts it onto the HDD: the server has no room for the store beside the videos) or into
                            a folder; a row range per partition (--resume-blocks / --stop-blocks, block counts) so
                            several GPUs share a part; at home the fresh part can read the stage 1 RGB cache of the
-                           DINOv2 build instead of decoding (--rgb-cache: the same pictures, checked bit for bit)
+                           DINOv2 build instead of decoding (--rgb-cache: the same images, checked bit for bit)
   resume-point  (home)     consecutive complete blocks per partition of a received part
   verify        (home)     every block decodes, identities match the DINOv2 store, valid wherever it was valid; optional
                            spot check against DINOv3-L recomputed from the fresh RGB cache
   check-dinov2  (home)     decode a few episodes of a part and run DINOv2-S/14 as the store was made: bit-equal tokens
-                           mean the decode gives the store's pictures
+                           mean the decode gives the store's images
 Never deletes anything; never reads fish data."""
 import argparse
 from collections import deque
@@ -115,10 +115,10 @@ def make_jobs(args):
 
 
 def make_extra_jobs(args):
-    """17.68: decode jobs for the pictures of the recordings an extended half-second
+    """17.68: decode jobs for the images of the recordings an extended half-second
     index added with --extra (scripts/build_v21_halfsecond_index.py), per partition in global frame order, written as
     a 'fresh' part so that encode and the training roots builder read it as they read the first store. There is no
-    DINOv2 store of these pictures: dinov2-view-valid.npy is all False, so encode compares nothing against it."""
+    DINOv2 store of these images: dinov2-view-valid.npy is all False, so encode compares nothing against it."""
     b = builder()
     manifest = json.loads((args.index / 'manifest.json').read_text())
     extra = manifest.get('extra') or {}
@@ -476,7 +476,7 @@ def verify(args):
 
 def spot_check(args, codec):
     """DINOv3-L recomputed on this machine from the fresh RGB cache (stage 1 of the DINOv2 build) for a few episodes,
-    against the received int8 tokens: cosine per picture."""
+    against the received int8 tokens: cosine per image."""
     import torch
     b = builder()
     device = torch.device('cuda:0')
@@ -587,7 +587,7 @@ def main():
     e.add_argument('--partitions', default='', help='comma list (default both)')
     e.add_argument('--rgb-cache', type=Path, default=None, help='read the stage 1 RGB cache instead of decoding')
     e.add_argument('--decode', choices=('in-order', 'keyframe-skip'), default='in-order',
-                   help='keyframe-skip seeks over frames between requests where a keyframe allows it (same pictures; '
+                   help='keyframe-skip seeks over frames between requests where a keyframe allows it (same images; '
                         'fcpg.v21_recorded_clock.decode_at_recorded_times_skipping)')
     e.add_argument('--tag', default='all', help='names this run\'s manifest (several runs may share a part)')
     r = sub.add_parser('resume-point')

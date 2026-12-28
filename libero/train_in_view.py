@@ -1,10 +1,11 @@
-"""Trains the network that says which of the forty tasks fit the table in the first two pictures (words.InView); only
-needed for sentences that LIBERO-plus says in other words.
+"""Training of the task consistency network (words.InView), which scores how well each of the forty tasks matches the
+first two images; only needed for the paraphrased instructions of LIBERO-plus.
 
 usage: python train_in_view.py --data FOLDER [FOLDER ...] --words models/words.json --out in_view.pt
 
-The more the scenes of the episodes differ (surfaces, light, camera, other things on the table), the better it knows
-what really belongs to a task."""
+The more the scenes of the episodes vary (surfaces, illumination, camera, distractors), the better the network isolates
+what is characteristic of a task.
+"""
 import argparse
 import json
 import time
@@ -25,7 +26,7 @@ def main():
     ap.add_argument("--words", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=3000)
-    ap.add_argument("--per-task", type=int, default=240, help="episodes of each task")
+    ap.add_argument("--per-task", type=int, default=240, help="episodes per task")
     ap.add_argument("--lr", type=float, default=3e-4)
     args = ap.parse_args()
     torch.manual_seed(0)
@@ -69,7 +70,7 @@ def main():
                 p = torch.cat([shares(net(look(1, slice(a, a + 128)))) for a in range(0, len(data[1][2]), 128)])
             net.train()
             true = p[torch.arange(len(p)), data[1][2]]
-            right = 100 * float((true >= p.max(1).values - 1e-6).float().mean())     # or a task of the same table
+            right = 100 * float((true >= p.max(1).values - 1e-6).float().mean())     # or a task with the same scene
             now = f"{time.strftime('%T')} step {step} loss {loss.item():.3f}"
             print(f"{now}, right for {right:.1f} % of those kept apart", flush=True)
     torch.save(dict(settings=net.config, model={k: v.cpu() for k, v in net.state_dict().items()}), args.out)
