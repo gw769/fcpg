@@ -44,6 +44,8 @@ Our own categories:
   new_things_color  new_things with object and container each in another random colour than in the demonstrations.
   ..._anywhere  random and new_things with an arbitrary external viewpoint: left of, right of or in front of the arm.
   ..._mirrored  random and new_things in the mirrored workspace: left and right exchanged.
+
+These short names are used in the result files; sim/names.py lists the names for the command line.
 """
 from __future__ import annotations
 

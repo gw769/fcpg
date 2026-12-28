@@ -10,7 +10,8 @@ of the two has another colour with probability 1/2, and everything else is rando
 scripts/make_camera_pictures.py. In one of three scenes the two do not fit on the table; such a scene is omitted.
 
 python scripts/make_finder_pictures.py OUT --scenes 3000                          (about 60 images per minute and core)
-python scripts/make_finder_pictures.py HELD_OUT --exam random_anywhere new_things_anywhere --indices 0 100
+python scripts/make_finder_pictures.py HELD_OUT --indices 0 100 \\
+    --exam randomized_arbitrary_viewpoint unseen_arbitrary_viewpoint
 
 OUT/part-KKK-JJ.npz: images [n, 168, 224, 3], outlines [n, 2, 64, 64] (fraction of each cell covered by the object and
 by the container, 255 = all), cameras [n, 13], joints [n, 6], ids [n, 2]; shown, shown_patches [s, 4, 2, 14, 14]: the
@@ -33,7 +34,7 @@ import numpy as np
 from fcpg.letterbox_geometry import letterbox_rgb_image
 from fcpg.v21_object_finder import letterbox_coverage, targets
 from scripts import make_camera_pictures as places
-from sim import exam, objects, tasks
+from sim import exam, names, objects, tasks
 from sim.demonstrations import _as_camera
 from sim.env import SimEnv
 from sim.ik import IK
@@ -198,8 +199,8 @@ def main():
     ap.add_argument("--scenes", type=int, default=3000)
     ap.add_argument("--first-scene", type=int, default=0)
     ap.add_argument("--pictures", type=int, default=12, help="images per scene")
-    ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP",
-                    help="images for evaluation instead: the scenes and viewpoints of these categories of sim/exam.py")
+    ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP", type=names.group,
+                    help="images for evaluation instead: the scenes and viewpoints of these groups (sim/names.py)")
     ap.add_argument("--indices", type=int, nargs=2, default=(0, 100))
     ap.add_argument("--shard", default="0/1", help="K/N: this process generates the K-th of N parts")
     args = ap.parse_args()

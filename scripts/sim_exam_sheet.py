@@ -1,8 +1,8 @@
-"""One image pair per evaluation category (items of sim/exam.py, at their initial configuration): the wrist and the
-external image as received by the system (in the noise category with the corruption of the external image).
+"""One image pair per group of the evaluation (items of sim/exam.py, at their initial configuration): the wrist and the
+external image as received by the system (in the group image_noise with the corruption of the external image).
 
-  MUJOCO_GL=egl python scripts/sim_exam_sheet.py OUT.png [--index 0] [--category plain --count 4]
-(--category: COUNT items of this category from INDEX on, instead of one item per category)
+  MUJOCO_GL=egl python scripts/sim_exam_sheet.py OUT.png [--index 0] [--category nominal --count 4]
+(--category: COUNT items of this group (sim/names.py) from INDEX on, instead of one item per group)
 """
 import argparse
 import sys
@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sim import exam, tasks  # noqa: E402
+from sim import exam, names, tasks  # noqa: E402
 from sim.env import SimEnv  # noqa: E402
 from sim.noise import apply  # noqa: E402
 
@@ -23,7 +23,7 @@ def items(category, index, count):
         try:
             item = exam.item(category, index)
         except RuntimeError as why:
-            print(f"{category} {index} left out: {why}")
+            print(f"{names.standard(category)} {index} left out: {why}")
         else:
             yield index, item
             count -= 1
@@ -34,7 +34,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--index", type=int, default=0)
-    ap.add_argument("--category", default=None)
+    ap.add_argument("--category", default=None, type=names.group, metavar="GROUP")
     ap.add_argument("--count", type=int, default=4)
     args = ap.parse_args()
     tiles = []
@@ -46,7 +46,7 @@ def main():
         env.close()
         if it["run"]["noise"]:
             column = apply(column, it["run"]["noise"], np.random.default_rng(0))
-        label = f"{c} {index}" + (f" ({it['run']['task']})" if c == "language" else "")
+        label = f"{names.standard(c)} {index}" + (f" ({it['run']['task']})" if c == "language" else "")
         for img, view in ((wrist, "wrist"), (column, "column")):
             im = Image.fromarray(img).resize((320, 240))
             ImageDraw.Draw(im).text((4, 4), f"{label} {view}", fill=(255, 255, 0))

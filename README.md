@@ -90,9 +90,10 @@ difference in this setting (*p* = 0.25). The simulated planner uses the exact po
 arm this pose comes from a calibration.
 
 ```bash
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/seen --categories plain layout --indices 20100 20200 --modes control
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/dark --categories plain layout --indices 20100 20200 --modes control \
-    --dark-from 60                                    # third row: also --kept-still; fourth row: only --no-world-model
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/nominal --categories nominal distractors --indices 20100 20200 \
+    --modes full                                      # fourth row: also --no-world-model
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/nominal-wrist --categories nominal distractors --indices 20100 20200 \
+    --modes full --wrist-failure-onset 60             # third row: also --no-propagation
 ```
 
 100 domain-randomized scenes with the fish and the box:
@@ -112,14 +113,14 @@ MUJOCO_GL=egl python scripts/sim_exam_run.py out/dark --categories plain layout 
 | mirrored workspace, both cameras occluded (late onset) | 71 / 74 |
 
 ```bash
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/random --categories random --indices 300 400 --modes control
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/random-dark --categories random --indices 300 400 --modes control \
-    --dark-from 60
-# occluded cameras: --cover external or both; late onset: --cover-from 60
-# perturbed viewpoint: --categories random_camera; the previous version of the system: --stored-camera --one-finder
-# arbitrary viewpoint: --categories random_anywhere; changing during the trial: also --camera-moves-every 5 (the camera
-# is displaced before the first image that is captured after 5 seconds)
-# mirrored workspace: --categories random_mirrored
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/randomized --categories randomized --indices 300 400 --modes full
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/randomized-wrist --categories randomized --indices 300 400 \
+    --modes full --wrist-failure-onset 60
+# occluded cameras: --occlude external or both; late onset: also --occlusion-onset 60
+# perturbed viewpoint: --categories randomized_viewpoint; previous version: --fixed-camera-pose --shared-localization
+# arbitrary viewpoint: --categories randomized_arbitrary_viewpoint; changing during the trial: also
+# --viewpoint-interval 5 (the camera is displaced before the first image that is captured after 5 seconds)
+# mirrored workspace: --categories randomized_mirrored
 # (scenes whose mirrored start pose the arm cannot reach are excluded; the denominator gives the number of scenes)
 ```
 
@@ -202,13 +203,13 @@ In the single success of the first control, the demonstrations showed a bar and 
 bottle and a bowl, which are similar in shape: both objects are elongated, both containers are round.
 
 ```bash
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/things --categories new_things --indices 200 300 --modes control
-MUJOCO_GL=egl python scripts/sim_exam_run.py out/things-both --categories new_things --indices 200 300 --modes control \
-    --references out/things/references --cover both   # or wrist, external; late onset: --cover-from 60
-# perturbed viewpoint: --categories new_things_camera (previous version: --stored-camera --one-finder); arbitrary
-# viewpoint: new_things_anywhere (changing during the trial: also --camera-moves-every 5); mirrored workspace:
-# new_things_mirrored; other colours: new_things_color
-# the two controls: --shown-instead 1, --invisible
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/unseen --categories unseen --indices 200 300 --modes full
+MUJOCO_GL=egl python scripts/sim_exam_run.py out/unseen-both --categories unseen --indices 200 300 --modes full \
+    --references out/unseen/references --occlude both   # or wrist, external; late onset: also --occlusion-onset 60
+# perturbed viewpoint: --categories unseen_viewpoint (previous version: --fixed-camera-pose --shared-localization);
+# arbitrary viewpoint: unseen_arbitrary_viewpoint (changing during the trial: also --viewpoint-interval 5);
+# mirrored workspace: unseen_mirrored; other colours: unseen_color
+# the two controls: --mismatched-demonstrations 1, --hidden-target
 ```
 
 **Image input of the Actor.** The Actor receives images while it searches for the object. Once the wrist camera
@@ -523,11 +524,18 @@ described in [libero/README.md](libero/README.md).
 
 `sim/` is a MuJoCo model of our workspace that executes the robot code of this repository in closed loop: the SO-101
 with our fingers, the servo response and both cameras fitted to the real robot, the fish and the box. The test scenes
-are organized in eighteen groups: one without perturbation; eight with a single perturbation (camera pose, initial
-state, language instruction, illumination, background, image noise, distractor objects, colours); four with domain
-randomization of background, positions and colours (the second with a perturbed external viewpoint, the third with a
-mirrored workspace, the fourth with an arbitrary external viewpoint); the same four with an unseen object and
-container; and one with colours of these two that differ from the demonstrations.
+are organized in eighteen groups:
+
+| Group | Scenes |
+|---|---|
+| `nominal` | no perturbation |
+| `viewpoint`, `initial_state`, `instruction`, `illumination`, `background`, `image_noise`, `distractors`, `color` | one perturbation each |
+| `randomized` | domain randomization of background, positions and colours |
+| `unseen` | the same with an unseen object and container |
+| `randomized_viewpoint`, `unseen_viewpoint` | perturbed external viewpoint |
+| `randomized_arbitrary_viewpoint`, `unseen_arbitrary_viewpoint` | arbitrary external viewpoint |
+| `randomized_mirrored`, `unseen_mirrored` | mirrored workspace |
+| `unseen_color` | object and container in colours that differ from their demonstrations |
 
 ```bash
 MUJOCO_GL=egl python scripts/sim_check_teacher.py out/teacher   # the scripted expert; needs no weights
@@ -536,9 +544,10 @@ MUJOCO_GL=egl python scripts/sim_exam_sheet.py out/items.png    # one pair of im
 
 Closed-loop evaluation needs the files under [Models](#models): `scripts/sim_trial.py` runs single trials,
 `scripts/sim_exam_run.py` many scenes, and `scripts/sim_exam_summary.py` compares the full system with the Actor
-alone. Simulated time is accounted for, not measured: every computation takes the time it took on our machine,
-independent of the speed of the host. On other machines single trials can still differ because of floating-point
-rounding.
+alone. The result files use shorter group names from earlier versions, which the command line accepts as well
+(`sim/names.py`). Simulated time is accounted for, not measured: every computation takes the time it took on our
+machine, independent of the speed of the host. On other machines single trials can still differ because of
+floating-point rounding.
 
 ## Repository structure
 
@@ -546,7 +555,7 @@ rounding.
 |---|---|
 | `fcpg/` | the library. The system consists of the `v21_*` modules: `v21_core.py` (reader, Actor and LeWM), `v21_memory.py` (FCPG reader), `v21_full_patch_lewm.py` (LeWM), `v21_picture_memory.py` (image memory), `v21_alignment_cem.py` and `v21_grasp_cem.py` (CEM planner), `wrist_token_memory.py` (propagation of the object position by proprioception), `v21_object_finder.py` (object localization), `v21_hand_forecast.py` (end-effector projection), `blank_pictures.py` (masking of the Actor's image input), `mirrored_actor.py` (Actor in the mirrored frame), `model_files.py` (paths of the weights), `v21_runtime.py` and `v21_live_service.py` (robot runtime and service). The `prod_v13` ... `prod_v20` modules remain because the v21 code depends on them |
 | `scripts/` | the entry points, see below; the other scripts are modules imported by them |
-| `tests/` | pytest: `python -m pytest tests/`. About 155 of 3,790 tests fail, in about 30 files; most of these still use stand-ins for older interfaces. Tests that need a GPU, other weights or an additional package are skipped |
+| `tests/` | pytest: `python -m pytest tests/`. About 155 of 3,800 tests fail, in about 30 files; most of these still use stand-ins for older interfaces. Tests that need a GPU, other weights or an additional package are skipped |
 | `adapters/`, `interfaces/`, `perception/` | the robot hardware (Feetech bus, cameras, safety) and its interfaces |
 | `configs/`, `config/` | camera layouts, camera types, task and robot settings |
 | `v10/` | the task contract used by the data loader |

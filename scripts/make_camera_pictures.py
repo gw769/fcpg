@@ -12,7 +12,7 @@ textures are the training set of sim/textures.py; the evaluation (sim/exam.py) u
 
 python scripts/make_camera_pictures.py OUT --scenes 1000                          (about 150 images per minute and core)
 python scripts/make_camera_pictures.py OUT_ROOMS --scenes 4000 --first-scene 10000 --rooms
-python scripts/make_camera_pictures.py HELD_OUT --exam random_camera new_things_camera --indices 0 100
+python scripts/make_camera_pictures.py HELD_OUT --exam randomized_viewpoint unseen_viewpoint --indices 0 100
 
 OUT/part-KKK-JJ.npz: images [n, 168, 224, 3] (the letterboxed image without its black bands), joints [n, 6] as read by
 the robot, cameras [n, 13] (axes right, down, forward; position; focal length at 640 x 480), ids [n, 2].
@@ -34,7 +34,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from fcpg.letterbox_geometry import letterbox_rgb_image
-from sim import exam, tasks
+from sim import exam, names, tasks
 from sim.env import SimEnv
 from sim.ik import IK, solve_down
 from sim.realcams import column_from_calibration
@@ -234,8 +234,8 @@ def main():
     ap.add_argument("--first-scene", type=int, default=0)
     ap.add_argument("--pictures", type=int, default=24, help="images per scene")
     ap.add_argument("--rooms", action="store_true", help="another table, room, mount and arm colour in every image")
-    ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP",
-                    help="images for evaluation instead: the scenes and viewpoints of these categories of sim/exam.py")
+    ap.add_argument("--exam", nargs="+", default=None, metavar="GROUP", type=names.group,
+                    help="images for evaluation instead: the scenes and viewpoints of these groups (sim/names.py)")
     ap.add_argument("--indices", type=int, nargs=2, default=(0, 100))
     ap.add_argument("--shard", default="0/1", help="K/N: this process generates the K-th of N parts")
     args = ap.parse_args()

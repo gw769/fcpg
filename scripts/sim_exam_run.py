@@ -1,13 +1,16 @@
-"""Runs evaluation items (sim/exam.py) with both systems: control (the full system) and shadow (the Actor alone), with
-the same scene, initial configuration, instruction, sensor noise and CEM seed. One line per (item, mode) in
-OUT/results.jsonl (outcome, whether the object is in the container after the trial, action segments, run time, the
-perturbation of the item); the records of the segments in OUT/rows/. Existing lines are skipped, so an interrupted
-run can be resumed. For the new_things categories the system first receives two scripted demonstrations with the
-object and the container of the item (sim/demonstrations.py; some minutes on a CPU) and stores the measured reference
-file in OUT/references/.
+"""Runs evaluation items (sim/exam.py) with one or both systems: full (the full system) and actor_only (the Actor
+alone), with the same scene, initial configuration, instruction, sensor noise and CEM seed. One line per item and
+system in OUT/results.jsonl (outcome, whether the object is in the container after the trial, action segments, run
+time, the perturbation of the item); the records of the segments in OUT/rows/. Existing lines are skipped, so an
+interrupted run can be resumed. For the groups with unseen objects the system first receives two scripted
+demonstrations with the object and the container of the item (sim/demonstrations.py; some minutes on a CPU) and stores
+the measured reference file in OUT/references/.
 
-  MUJOCO_GL=egl python scripts/sim_exam_run.py OUT --categories plain --indices 0 10 [--modes control shadow] [--shard 0/1]
-  (--indices FIRST STOP: items FIRST..STOP-1 of each category; --shard k/n: every n-th item from the k-th)
+  MUJOCO_GL=egl python scripts/sim_exam_run.py OUT --categories nominal --indices 0 10 [--modes full actor_only]
+  (--indices FIRST STOP: items FIRST..STOP-1 of each group; --shard k/n: every n-th item from the k-th)
+
+The groups are listed in sim/names.py. The result files, and the options of earlier versions, use the short names of
+sim/exam.py and sim/driver.py (plain, random, new_things, ...; control, shadow).
 """
 import argparse
 import json
@@ -18,6 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sim import names  # noqa: E402
 
 
 def code_version():
@@ -41,7 +45,7 @@ def done_keys(path):
 
 
 def show(system, folder, index):
-    """The reference file of a new_things item, made from its two demonstrations when it is not there yet."""
+    """The reference file of an item with an unseen object, made from its two demonstrations when it is missing."""
     from sim import demonstrations, exam
     path = folder / f"{index:03d}.npz"
     if not path.exists():
@@ -50,54 +54,63 @@ def show(system, folder, index):
     return path
 
 
-def main():
+def options():
+    """The parser of the command line; the second name of an option is its name in earlier versions."""
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--categories", nargs="+", required=True)
+    ap.add_argument("--categories", nargs="+", required=True, type=names.group, metavar="GROUP",
+                    help="groups of scenes (sim/names.py), e.g. nominal, randomized, unseen")
     ap.add_argument("--indices", type=int, nargs=2, required=True)
-    ap.add_argument("--modes", nargs="+", default=["control", "shadow"])
+    ap.add_argument("--modes", nargs="+", default=["control", "shadow"], type=names.system, metavar="SYSTEM",
+                    help="full: the full system; actor_only: the Actor alone (default: both)")
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--device", default="cuda:0", help="cpu is possible as well, at about two minutes per trial")
-    ap.add_argument("--dark-from", type=float, default=None, metavar="MM",
+    ap.add_argument("--wrist-failure-onset", "--dark-from", dest="dark_from", type=float, default=None, metavar="MM",
                     help="late onset: the wrist camera fails when the gripper is within this distance (mm) of the "
                          "object, to the end of the trial, and its image memory is cleared")
-    ap.add_argument("--kept-still", action="store_true",
-                    help="ablation, with --dark-from: the last object position in the wrist image is not propagated "
-                         "by proprioception")
-    ap.add_argument("--cover", choices=("wrist", "external", "both"), default=None,
+    ap.add_argument("--no-propagation", "--kept-still", dest="kept_still", action="store_true",
+                    help="ablation, with --wrist-failure-onset: the last object position in the wrist image is not "
+                         "propagated by proprioception")
+    ap.add_argument("--occlude", "--cover", dest="cover", choices=("wrist", "external", "both"), default=None,
                     help="occlude these cameras after the first action segment (early onset); images stored before "
                          "remain in memory")
-    ap.add_argument("--cover-from", type=float, default=None, metavar="MM",
+    ap.add_argument("--occlusion-onset", "--cover-from", dest="cover_from", type=float, default=None, metavar="MM",
                     help="late onset: occlude them only when the gripper is within this distance (mm) of the target "
                          "object")
-    ap.add_argument("--cover-seconds", type=float, default=None, metavar="S",
+    ap.add_argument("--occlusion-duration", "--cover-seconds", dest="cover_seconds", type=float, default=None,
+                    metavar="S",
                     help="duration of the occlusion (default: to the end of the trial)")
-    ap.add_argument("--camera-moves-every", type=float, default=None, metavar="S",
+    ap.add_argument("--viewpoint-interval", "--camera-moves-every", dest="camera_moves_every", type=float,
+                    default=None, metavar="S",
                     help="displace the external camera to a new viewpoint after the first action segment and then "
                          "every S seconds of robot time")
     ap.add_argument("--random-motion", type=float, default=None, metavar="S",
                     help="prolonged occlusion: interrupt the task after the first action segment by S seconds of "
-                         "random joint motion; with --cover, the cameras are occluded meanwhile and to the end of the "
-                         "trial")
+                         "random joint motion; with --occlude, the cameras are occluded meanwhile and to the end of "
+                         "the trial")
     ap.add_argument("--no-world-model", action="store_true",
                     help="ablation: assume perfect tracking of all commands instead of using the prediction of the "
                          "LeWM")
-    ap.add_argument("--stored-camera", action="store_true",
+    ap.add_argument("--fixed-camera-pose", "--stored-camera", dest="stored_camera", action="store_true",
                     help="assume the external camera at the calibrated pose of our robot's camera instead of using "
                          "the end-effector projection network")
-    ap.add_argument("--one-finder", action="store_true",
+    ap.add_argument("--shared-localization", "--one-finder", dest="one_finder", action="store_true",
                     help="localize the objects in the external image with the network of the wrist camera instead of "
                          "the one fine-tuned for the external camera")
-    ap.add_argument("--items", nargs="+", default=None, metavar="CATEGORY:INDEX",
-                    help="only these items (of --categories and --indices), e.g. plain:5 noise:12")
-    ap.add_argument("--shown-instead", type=int, default=0, metavar="N",
-                    help="control for the new_things categories: use the demonstrations of the N-th next item, with a "
-                         "different object and container")
-    ap.add_argument("--invisible", action="store_true",
+    ap.add_argument("--items", nargs="+", default=None, metavar="GROUP:INDEX", type=names.item,
+                    help="only these items (of --categories and --indices), e.g. nominal:5 image_noise:12")
+    ap.add_argument("--mismatched-demonstrations", "--shown-instead", dest="shown_instead", type=int, default=0,
+                    metavar="N", help="control for unseen objects: use the demonstrations of the N-th next item, with "
+                                      "a different object and container")
+    ap.add_argument("--hidden-target", "--invisible", dest="invisible", action="store_true",
                     help="control: the target object is present but not rendered in any camera image")
     ap.add_argument("--references", default=None, metavar="FOLDER",
-                    help="folder of the reference files of the new_things categories (default: OUT/references)")
-    args = ap.parse_args()
+                    help="folder of the reference files of the unseen objects (default: OUT/references)")
+    return ap
+
+
+def main():
+    args = options().parse_args()
     cover = (None if args.cover is None else
              dict(cameras=args.cover, start_mm=args.cover_from, seconds=args.cover_seconds))
     out = Path(args.out)
@@ -107,7 +120,7 @@ def main():
     from sim import exam
     jobs = [(c, i) for c in args.categories for i in range(*args.indices)]
     if args.items:
-        wanted = {(s.split(":")[0], int(s.split(":")[1])) for s in args.items}
+        wanted = set(args.items)
         jobs = [j for j in jobs if j in wanted]
     jobs = jobs[k::n]
     done = done_keys(results)

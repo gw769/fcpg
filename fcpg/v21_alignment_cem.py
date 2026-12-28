@@ -3,47 +3,49 @@
 One action segment: the frozen FCPG reader and the Actor propose five commands; the CEM (32 candidates, 8 elites, 3
 iterations) searches around this proposal; the LeWM (the FCPG-conditioned joint-response model,
 fcpg/v21_full_patch_lewm.py) predicts the joint trajectory of every candidate; the candidates are ranked by the
-alignment of gripper and object at the predicted state after the commands that are executed before the next image (all
-five of the segment). The deviation from the Actor's proposal has no weight in the cost.
+alignment of gripper and target at the predicted state after the commands that are executed before the next image (all
+five of the segment). The deviation from the Actor's proposal has no weight in the cost, but the proposal is kept
+unless a candidate has a lower predicted cost.
 
-Alignment: the paper's "currently available object-gripper geometry, augmented by the measured joint-to-image response".
-The wrist object token of the policy (object centre minus gripper centre in the wrist image, at the planning
-configuration) is propagated by a linear response fitted on completed action segments of the robot
-(scripts/fit_v21_wrist_response.py). It is relative to the gripper, never to a demonstration image, and therefore
-independent of the positions of object and container on the table. With GeometricResponse (a
-v21-wrist-geometric-response-v1 file from scripts/fit_v21_wrist_geometric_response.py) the response is computed from
-geometry instead of one fixed table: forward kinematics of the robot, a pinhole wrist camera fixed to the gripper frame
-and the object on the table plane, linearized at every planning step about the planning configuration and the offset of
-the object (error 7.6 px against 10.0 px with the fixed table, on held-out segments). If this geometry cannot localize
-the object (its ray misses the table), the Actor's proposal is executed unchanged.
+Target: with the gripper open the object to be grasped, while an object is held the container. If no position of the
+target is available, nothing is planned and the Actor's proposal is executed.
 
-Design decisions of this implementation that are not part of the paper:
-- The search space is the desired image displacement (2 numbers). A candidate is the Actor's proposal plus the
-minimum-norm joint displacement for it, applied gradually over the five commands and bounded by MAX_OFFSET. A free
-search over all joints would leave the three directions that the cost does not observe to random drift.
-- The search refines the approach, it does not steer it: while the Actor itself moves an arm joint by more than TRAVEL
-in the segment, its proposal is executed unchanged. The measured response comes from the last phase before the grasp and
-is not reliable in height; therefore shoulder lift, elbow and wrist flex may deviate only half as far as the pan joint.
-With steer_approach=True these segments are searched as well while the gripper is open, as in the paper; for the
-container they are still skipped. In robot trials the approach of the Actor alone rotated too little and descended
-beside the fish, and the geometric response predicts the direction of the image displacement well for large motions too
-(median cosine 0.9).
-- Closing the gripper is admitted only if the alignment at the measured configuration q is within close_tolerance_px
-(the Actor had closed the gripper with the fish at a distance of 30-120 px). After max_deferrals consecutive deferrals
-the closing command is executed, so that a trial cannot stall.
-If the target is not visible, nothing is planned either.
+Alignment in the table plane (plane law): the target is a position on the table in the base frame. For the object it
+comes from the wrist image, projected with the calibration of the wrist camera, or from the external image: the
+position at which the gripper would appear at the pixel of the object, according to the end-effector projection network
+(fcpg/v21_hand_forecast.py) or, without it, to a calibrated camera pose. While the images are missing, the last position
+is propagated by proprioception. For the container it is the centre of its cuboid (below). A candidate is a desired
+displacement of the gripper at the end of the segment (mm: horizontal, and vertical where a height is required) and of
+the wrist roll; inverse kinematics converts it to joint displacements, which are applied gradually over the five
+commands. The cost (mm) is the horizontal distance of the predicted gripper position from the target, plus the
+deviations from the grasp height and the grasp pitch of the demonstrations, from an orientation of the gripper across
+the long axis of the object (align_roll) and, during transport, from the commanded height.
 
-Target: with the gripper open (reading of at least OPEN_GRIP) the object to be grasped, with the gripper closed the
-container, which is detected in the same wrist image with the role prototype of the drop zone from its registration in
-the external image, or with its registration in the wrist image if available (fcpg/v21_target_tracker.py), and
-represented in the layout of the object token relative to the same gripper centre. It is aligned exactly like the object
-(same response, same bounds, same role of the search). While the Actor is still closing the gripper nothing is searched,
-so that the arm follows the Actor until the grasp is completed, and no closing command is deferred for the container.
-The gripper command remains that of the Actor.
+Alignment in the wrist image: the variant of the paper ("currently available object-gripper geometry, augmented by the
+measured joint-to-image response"), still used for a container that is only visible in the wrist image. The object token
+(object centre minus gripper centre, at the planning configuration) is propagated by a linear response fitted on
+completed action segments of the robot (scripts/fit_v21_wrist_response.py) or, with GeometricResponse
+(scripts/fit_v21_wrist_geometric_response.py), by geometry: forward kinematics of the robot, a pinhole wrist camera
+fixed to the gripper frame and the object on the table plane (error 7.6 px against 10.0 px with the fixed table, on
+held-out segments). A candidate is a desired image displacement (2 numbers); the minimum-norm joint displacement for it
+is bounded by MAX_OFFSET. A free search over all joints would leave the directions that the cost does not observe to
+random drift.
 
-Admission: a selection that the safety check of the robot service would reject is replaced by the admissible candidate
-closest to the Actor's proposal (displacements within MAX_OFFSET, smallest first), otherwise by holding the present
-configuration.
+Approach: with steer_approach=True (the configuration of this system) the approach to the object is searched in every
+segment. Without it, the Actor's proposal is executed unchanged while the Actor itself moves an arm joint by more than
+TRAVEL in the segment. In robot trials the approach of the Actor alone rotated too little and descended beside the
+fish.
+
+Closing: a closing command at the object is admitted only if the measured gripper centre lies inside the capture
+rectangle given by the opening of the gripper, the width of the fingertips, the dimensions of the object and the angle
+between them (_close_gate_check), and if the gripper is low enough; the Actor had closed the gripper with the fish at a
+distance of 30-120 px. Otherwise the command is deferred and the alignment continues. The number of deferrals is not
+limited: if a finger rests on the object, a trial can remain in this state until its segments are exhausted. While the
+gripper is closing nothing is searched, so that the arm follows the Actor until the grasp is completed. The gripper
+command remains that of the Actor, except for the grasp latch.
+
+Admission: the candidates are checked in the order of their cost. A selection that the safety check of the robot
+service would reject is replaced by an admissible one, otherwise by holding the present configuration.
 
 End of a trial: after an object was held, released_over_box is recorded at the first segment that starts with the
 gripper open again, the object no longer between the fingers and the container in the wrist image;
@@ -51,26 +53,23 @@ fcpg/v21_capped_trial.py then ends the trial. It is a report of the planner, not
 robot trials it was triggered in the three in which the fish was placed in the box, at the segment of the release, and
 in none of the others. The external image cannot be used instead: its mask of the drop zone covers only part of the box,
 so that a fish in the box is never inside it. With the grasp latch in control, the adapter also records it at a segment
-that starts with the gripper open after the latch has released (which it does only on an opening command of the Actor
-with the container in the wrist image), until the next grasp: an object that falls straight down into the container may
-still appear between the open fingers in the wrist image.
+that starts with the gripper open after the latch has released, until the next grasp: an object that falls straight down
+into the container may still appear between the open fingers in the wrist image.
 
-Grasp latch (GripLatch, adapter option grip_latch): the only hand-written control rule, for joint 6 only. In 4 of 7
-robot trials the gripper command of the Actor opened slowly during the lift, and the fish slipped; in the 2 successful
-ones it remained at the reading until the box was reached. From the grasp on, the gripper is therefore held slightly
-below its reading (never opening) until the Actor commands an open gripper with the container in the wrist image, or
-until nothing is held any more.
+Grasp latch (GripLatch, adapter option grip_latch): a hand-written control rule for joint 6 only. In 4 of 7 robot trials
+the gripper command of the Actor opened slowly during the lift, and the fish slipped; in the 2 successful ones it
+remained at the reading until the box was reached. From the grasp on, the gripper is therefore held slightly below its
+reading (never opening) until the Actor commands an open gripper above the container, or until nothing is held any more.
 
-Container: with box_solid_camera the adapter measures the container from the external image. A cuboid on the table is
-fitted to the cells detected by the container localization network (fit_box_solid: position, dimensions and height; no
-manually set height), once at the first segment of a trial. With the gripper closed, the candidates are then ranked by
-the horizontal distance (mm, forward kinematics) of the predicted gripper position from the centre of the cuboid, within
-the same MAX_OFFSET of the Actor's proposal. The reason: with the wrist tilted up, the box appears centred in the wrist
-image while the gripper is still above its near wall. Neither a path nor a height is prescribed; the wrist image remains
-responsible for the object, the grasp, released_over_box and the container condition of the grasp latch. While an object
-is transported, the search also covers the gripper height, and every mm by which the LeWM predicts the gripper to end
-below the last command of the Actor costs SAG_WEIGHT (the loaded arm ended 5-10 mm below its commands in every segment),
-so that the arm ends at the height commanded by the Actor.
+Container: with box_solid_camera the adapter measures the container in the external image. A cuboid on the table is
+fitted to the cells detected by the container localization network (fit_box_solid), once at the first segment of a
+trial; its dimensions are those of the demonstrations if the reference file contains them, otherwise they are fitted
+too. While an object is held, the candidates are ranked by the horizontal distance of the predicted gripper position
+from the centre of the cuboid. The reason: with the wrist tilted up, the box appears centred in the wrist image while
+the gripper is still above its near wall. The search also covers the gripper height, and every mm by which the LeWM
+predicts the gripper to end below the last command of the Actor costs SAG_WEIGHT (the loaded arm ended 5-10 mm below its
+commands in every segment). For the release above the container the gripper is lowered to the release height of the
+demonstrations.
 
 Modes: 'shadow': the commands of the Actor are executed, the planner is only recorded. 'control': the selection of the
 planner is executed. At dispatch the plan is updated as in fcpg/v21_c4_service.py: the Actor at the measured
@@ -105,7 +104,8 @@ PREFIX = 5                                     # commands executed before the ne
                                                # 2.4-2.8, and the arm oscillated from side to side
 ARM = 5
 SEARCH_JOINTS = (0, 1, 2, 3)                   # pan, lift, elbow, wrist flex; wrist roll and the gripper stay the Actor's
-MAX_OFFSET = np.asarray((8., 4., 4., 3.))      # wrist/box non-law pixel search & _admit repair only (units)
+MAX_OFFSET = np.asarray((8., 4., 4., 3.))      # only for the alignment in the wrist image and for the
+                                               # replacement of rejected selections (units)
 # align_roll: the gripper should close across the long axis of the object. The two demonstrations never rotate the
 # wrist, so neither the Actor nor a search over four joints does. While the gripper is open and aimed at the object, the
 # search therefore also rotates the wrist roll, and the cost of a candidate contains, besides the offset, the distance

@@ -1,4 +1,4 @@
-"""Summary of the closed-loop evaluation: per category, the items evaluated with both systems, the successes of each
+"""Summary of the closed-loop evaluation: per group, the items evaluated with both systems, the successes of each
 system (the object is in the container and the gripper is open after the trial), the discordant pairs b (only the
 full system succeeds) and c (only the Actor), z = (b - c) / sqrt(b + c), and the conclusion (the full system is
 better if it succeeds more often and z >= 2, worse if z <= -2, otherwise no difference).
@@ -8,10 +8,12 @@ better if it succeeds more often and z >= 2, worse if z <= -2, otherwise no diff
 import argparse
 import json
 import math
+import sys
 from collections import defaultdict
 from pathlib import Path
 
-ORDER = ("plain", "camera", "robot_init", "language", "light", "background", "noise", "layout")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sim import names  # noqa: E402
 
 
 def main():
@@ -28,7 +30,7 @@ def main():
     for (c, i, m), r in trials.items():
         by[(c, i)][m] = r
     table = []
-    for c in ORDER:
+    for c in names.GROUPS.values():
         items = [v for (cc, _), v in sorted(by.items()) if cc == c and "control" in v and "shadow" in v]
         if not items:
             continue
@@ -41,9 +43,10 @@ def main():
                    "full system worse" if z <= -2 else "no difference")
         table.append(dict(category=c, items=len(items), full=sum(full), actor=sum(actor), b=b, c=cc_, z=z,
                           verdict=verdict))
-    print(f"{'category':12s} {'items':>5s} {'full':>9s} {'actor':>9s} {'b':>3s} {'c':>3s} {'z':>6s}  verdict")
+    print(f"{'group':30s} {'items':>5s} {'full':>9s} {'actor':>9s} {'b':>3s} {'c':>3s} {'z':>6s}  verdict")
     for t in table:
-        print(f"{t['category']:12s} {t['items']:5d} {t['full']:4d} {100 * t['full'] / t['items']:3.0f}% "
+        print(f"{names.standard(t['category']):30s} {t['items']:5d} "
+              f"{t['full']:4d} {100 * t['full'] / t['items']:3.0f}% "
               f"{t['actor']:4d} {100 * t['actor'] / t['items']:3.0f}% {t['b']:3d} {t['c']:3d} {t['z']:6.2f}  "
               f"{t['verdict']}")
     if args.json:

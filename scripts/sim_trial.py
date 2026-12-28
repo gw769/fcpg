@@ -1,6 +1,6 @@
 """Single trials of the robot system in the simulation (sim.driver).
 
-  MUJOCO_GL=egl python scripts/sim_trial.py OUT --placement 0.29 0.07 67 --seed 1 [--dark-from 60]
+  MUJOCO_GL=egl python scripts/sim_trial.py OUT --placement 0.29 0.07 67 --seed 1 [--wrist-failure-onset 60]
 Writes OUT/trials.jsonl (one line per trial: outcome, whether the fish is in the box, action segments and their records)
 and OUT/<mode>-<seed>.png (the wrist and external images received by the system at every segment).
 """
@@ -15,21 +15,23 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sim import names  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--modes", nargs="+", default=["control"], help="control: the full system; shadow: the Actor alone")
+    ap.add_argument("--modes", nargs="+", default=["control"], type=names.system, metavar="SYSTEM",
+                    help="full: the full system (default); actor_only: the Actor alone")
     ap.add_argument("--placement", type=float, nargs=3, default=[0.29, 0.07, 67.0], help="fish x y yaw(deg)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="cuda:0", help="cpu is possible as well, at about two minutes per trial")
-    ap.add_argument("--dark-from", type=float, default=None, metavar="MM",
+    ap.add_argument("--wrist-failure-onset", "--dark-from", dest="dark_from", type=float, default=None, metavar="MM",
                     help="late onset: the wrist camera fails when the gripper is within this distance (mm) of the "
                          "object, to the end of the trial, and its image memory is cleared")
-    ap.add_argument("--kept-still", action="store_true",
-                    help="ablation, with --dark-from: the last object position in the wrist image is not propagated "
-                         "by proprioception")
+    ap.add_argument("--no-propagation", "--kept-still", dest="kept_still", action="store_true",
+                    help="ablation, with --wrist-failure-onset: the last object position in the wrist image is not "
+                         "propagated by proprioception")
     ap.add_argument("--no-world-model", action="store_true",
                     help="ablation: assume perfect tracking of all commands instead of using the prediction of the "
                          "LeWM")
