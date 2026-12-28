@@ -121,7 +121,9 @@ The same scenes, evaluated with version 2026.12 and with the new grasp execution
   all commands. The ablation was repeated on the 100 scenes with unseen objects of the [comparison with the
   baselines](#comparison-with-baselines): 91 successes with and 83 without the prediction under occlusion of both
   cameras (*p* = 0.08), 91 and 92 with both cameras available (*p* = 1.00). Over all 200 scenes the numbers are 185
-  and 166 under occlusion (*p* = 0.001), 185 and 189 with both cameras available (*p* = 0.48).
+  and 166 under occlusion (*p* = 0.001), 185 and 189 with both cameras available (*p* = 0.48). With the images
+  rendered on the graphics card instead of by the software renderer, the scenes 500 to 599 yield 89 successes with and
+  84 without the prediction under occlusion (*p* = 0.27), 97 and 95 with both cameras available (*p* = 0.73).
 - **Object categories.** The scenes contain 13 object categories with 7 or 8 objects each. In the weakest category 6
   of 8 trials succeed with both cameras available and 6 of 8 with both cameras occluded (version 2026.12: 4 of 8 and 3
   of 7).
@@ -723,8 +725,12 @@ Closed-loop evaluation needs the files under [Models](#models): `scripts/sim_tri
 `scripts/sim_exam_run.py` many scenes, and `scripts/sim_exam_summary.py` compares the full system with the Actor
 alone. The result files use shorter group names from earlier versions, which the command line accepts as well
 (`sim/names.py`). Simulated time is accounted for, not measured: every computation takes the time it took on our
-machine, independent of the speed of the host. On other machines single trials can still differ because of
-floating-point rounding.
+machine, independent of the speed of the host. Single trials can still differ between machines because of
+floating-point rounding and of the OpenGL renderer. Unless stated otherwise, the SO-101 results in this README,
+including those of the baselines, were rendered with the software renderer of Mesa
+(`__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`). With rendering on the graphics card,
+the default of the commands above, version 2026.12.1 succeeds in 97 of the 100 scenes with unseen objects (500 to 599)
+with both cameras available and in 89 with both cameras occluded, instead of 94 and 94.
 
 ## Repository structure
 
