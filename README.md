@@ -44,11 +44,15 @@ evaluation uses held-out data only: closed-loop trials in simulation, two public
 on held-out recordings of the real arm with the images of one or both cameras removed for 0.5 to 16 seconds.
 
 This repository contains one version of the system: the code, a simulator of our workspace, and a checkpoint that runs
-in the simulator (see [Models](#models)). It is version 2026.12.1; the results of the previous version, 2026.12, are
-listed separately and can be reproduced with [its release](../../releases/tag/2026.12). The planner in this version
-and the networks for the external camera have been evaluated in simulation only, not on the real arm. The same four
-components, trained for the Franka arm of the LIBERO benchmarks, are in [`libero/`](libero), with [models of their
-own](../../releases/tag/2026.12-libero).
+in the simulator (see [Models](#models)). It is version 2026.12.2, which adds the [service for the real
+arm](#robot-service) and a retrained [object localization network for the external
+camera](#uncalibrated-external-camera) to version 2026.12.1. Most tables contain the results of version 2026.12.1,
+from which the present version does not differ significantly in the simulator ([Version 2026.12.2](#version-2026122));
+those of version 2026.12 are listed separately. Both can be reproduced with their releases
+([2026.12.1](../../releases/tag/2026.12.1), [2026.12](../../releases/tag/2026.12)). The planner has been evaluated in
+simulation only, not on the real arm; the object localization in the external camera has also been evaluated on
+recorded images of the real arm. The same four components, trained for the Franka arm of the LIBERO benchmarks, are in
+[`libero/`](libero), with [models of their own](../../releases/tag/2026.12-libero).
 
 ## Evaluation protocol
 
@@ -79,7 +83,7 @@ networks are unchanged. A new task still takes two demonstrations. The version w
 and 400 to 499, frozen, and then evaluated once on new scenes (500 to 599 in each group). The objects, containers,
 tables and rooms of these scenes had not been used before. (An intermediate version had been evaluated once on the
 scenes 400 to 499, with 87 successes in 100 trials with unseen objects against 76 of version 2026.12. The analysis of
-its failures led to the present version, so these scenes count as development scenes.)
+its failures led to version 2026.12.1, so these scenes count as development scenes.)
 
 | Condition | Fish and box | Unseen object and container |
 |---|---|---|
@@ -101,15 +105,40 @@ its failures led to the present version, so these scenes count as development sc
 The conditions are defined under [Evaluation protocol](#evaluation-protocol); the denominator of the mirrored
 workspace is the number of scenes whose mirrored initial pose the arm can reach.
 
+### Version 2026.12.2
+
+Version 2026.12.2 uses the object localization network for the external camera that was fine-tuned on simulated and
+real images ([Uncalibrated external camera](#uncalibrated-external-camera)). It also detects occlusions by the content
+of the image, uses the axis of incomplete object masks, and plans for containers that are narrower than the object
+([Robot service](#robot-service)). After all decisions had been made, this version and version 2026.12.1 were
+evaluated once on the scenes 700 to 799 of each group, on which no version had been run before (occlusion with early
+onset):
+
+| System | Unseen, both cameras available | Unseen, both cameras occluded | Fish, both cameras available | Fish, both cameras occluded |
+|---|---|---|---|---|
+| version 2026.12.1 | 94 / 100 | 83 / 100 | 99 / 100 | 97 / 100 |
+| **version 2026.12.2** | **94 / 100** | **87 / 100** | **99 / 100** | **97 / 100** |
+| version 2026.12.2 w/o LeWM prediction | 95 / 100 | 80 / 100 | – | – |
+
+- **Versions.** They do not differ significantly in any condition (smallest *p* = 0.22): the changes concern images of
+  the real arm and situations that do not occur in these scenes. With unseen objects and both cameras occluded, version
+  2026.12.1 succeeds less often on these scenes than on the scenes 500 to 599 (94 of 100) and on those of the
+  [comparison with the baselines](#comparison-with-baselines) (91 of 100); over all 300 scenes it is 268 of 300 (89 %).
+- **LeWM prediction.** Under occlusion, the prediction of the LeWM raises the number of successes from 80 to 87 of 100
+  (10 scenes succeed only with the prediction, 3 only without it; *p* = 0.09). Together with the 200 scenes that were
+  evaluated with version 2026.12.1, these are 272 successes with and 246 without the prediction in 300 scenes (36 scenes
+  against 10; *p* < 0.001). With both cameras available there is no significant difference (279 and 284 of 300; *p* =
+  0.40).
+
 ### Contribution of the changes
 
-The same scenes, evaluated with version 2026.12 and with the new grasp execution:
+The scenes 500 to 599, evaluated with version 2026.12 and with the new grasp execution of version 2026.12.1:
 
 | System | Unseen, both cameras available | Unseen, both cameras occluded | Fish, both cameras available | Fish, both cameras occluded |
 |---|---|---|---|---|
 | version 2026.12 | 76 / 100 | 73 / 100 | 100 / 100 | 94 / 100 |
-| + committed grasp execution (current version) | 94 / 100 | 94 / 100 | 100 / 100 | 98 / 100 |
-| current version w/o LeWM prediction | 97 / 100 | 83 / 100 | 100 / 100 | 99 / 100 |
+| + committed grasp execution (version 2026.12.1) | 94 / 100 | 94 / 100 | 100 / 100 | 98 / 100 |
+| version 2026.12.1 w/o LeWM prediction | 97 / 100 | 83 / 100 | 100 / 100 | 99 / 100 |
 
 - **Generalization to unseen objects.** With both cameras available the success rate rises from 76 to 94 of 100 (23
   scenes succeed only with the new version, 5 only with the old one; *p* < 0.001), with both cameras occluded from 73
@@ -158,15 +187,15 @@ that the center of its mask lies at another height than in the external image; b
 demonstrations. An object that has not been localized yet is also accepted at a detection score below the threshold if
 both finders for the external image give the same position (within 8 of 224 pixels).
 
-**Joint training on real and simulated data (not adopted).** The LeWM of this version is that of version 2026.12,
-trained on real recordings only. A second LeWM was trained from random initialization on the same real data together
-with simulated rollouts (16 action sequences from each of 17,309 states near an object). It predicts the outcome of
-simulated grasps better (area under the ROC curve 0.699 against 0.493; held-out object categories 0.699 against
-0.536), but equally well with the images of another state (0.704 and 0.686), so that the prediction does not rest on
-the shape of the object. It is less accurate on real recordings (3.04 against 2.86 mm on 535 action segments of our
-arm; area under the ROC curve 0.893 against 0.968 for closing motions of other arms), and in closed loop 176 of 200
-trials succeed against 183 with the released LeWM (development scenes 400 to 499). Repeating the last training stage
-with a higher learning rate did not help (3.85 mm).
+**Joint training on real and simulated data (not adopted).** The LeWM of versions 2026.12.1 and 2026.12.2 is that of
+version 2026.12, trained on real recordings only. A second LeWM was trained from random initialization on the same
+real data together with simulated rollouts (16 action sequences from each of 17,309 states near an object). It
+predicts the outcome of simulated grasps better (area under the ROC curve 0.699 against 0.493; held-out object
+categories 0.699 against 0.536), but equally well with the images of another state (0.704 and 0.686), so that the
+prediction does not rest on the shape of the object. It is less accurate on real recordings (3.04 against 2.86 mm on
+535 action segments of our arm; area under the ROC curve 0.893 against 0.968 for closing motions of other arms), and
+in closed loop 176 of 200 trials succeed against 183 with the released LeWM (development scenes 400 to 499). Repeating
+the last training stage with a higher learning rate did not help (3.85 mm).
 
 ```bash
 MUJOCO_GL=egl python scripts/sim_exam_run.py out/unseen --categories unseen --indices 500 600 --modes full
@@ -251,9 +280,27 @@ training image was rendered from the camera pose of our robot: a network trained
 viewpoint and returned its projections even for images of other scenes.
 
 Object appearance depends on the viewpoint. The external camera therefore has its own object localization network,
-fine-tuned from the one for both cameras on simulated images from all directions (`scripts/make_finder_pictures.py`).
-These images show the fish, the paper box, and objects and containers composed at random from geometric primitives;
-the 13 object and six container categories of the test scenes are not among them.
+fine-tuned from the one for both cameras on simulated images from all directions (`scripts/make_finder_pictures.py`)
+together with real images. The simulated images show the fish, the paper box, and objects and containers composed at
+random from geometric primitives; the 13 object and six container categories of the test scenes are not among them. The
+real images are the wrist images of the Archive recordings and the external images of demonstrations 0 and 1, both with
+the masks of the object. The container is learned from the simulated images only: both demonstrations show it at the
+same place, and a network trained with its real masks learned that place (container found in 447 of the 566 images
+below, instead of 565).
+
+Real images are necessary in this training. They were added after version 2026.12.1, whose network was fine-tuned on
+simulated images only. On 566 external images of 60 grasps of the real arm, none of which was used for training:
+
+| Network for the external camera | Detections on another object |
+|---|---|
+| the network for both cameras, without fine-tuning | 14 / 566 |
+| fine-tuned on simulated images only (version 2026.12.1) | 75 / 543 |
+| **fine-tuned on simulated and real images** | **1 / 534** |
+
+The denominators are the images with a detection. In the simulator the two fine-tuned networks do not differ
+significantly: in 900 paired trials (unseen objects and fish, with and without occlusion, arbitrary and changing
+viewpoints), the system succeeds 857 times with the previous network and 855 times with the new one. The results in the
+other tables were obtained with the previous network.
 
 In both demonstrations of the fish stage the container is on the left of the arm. If it is on the right, the Actor
 operates in the mirrored frame: joint positions, image patch grids, object features and target are mirrored, and its
@@ -283,17 +330,23 @@ yield mirrored projections (with a larger error, because the arm itself is not s
 different scene has to yield wrong ones. With the arm removed the error increases but the prediction does not fail,
 since the table and the empty region at the position of the arm are still visible.
 
+On real images the error is larger. On images of our robot the median error is 8.7 px (images of 224 x 224 px; 3.5 px on
+simulated images), measured against camera poses for which the silhouette of the arm model coincides with the
+segmented arm. On 2,724 images of 94 public SO-101 data sets it is 20 px, measured against poses registered in the same
+way. A network trained additionally on 18,696 recorded images of 619 other public data sets reduces this error to 8 px,
+but it is less accurate on our robot (11 px) and is not used.
+
 ### Unseen objects and containers
 
 100 domain-randomized scenes, each with a different object and a different container: 13 object categories (cube,
 block, cylinder, hexagonal prism, ball, cone, stone, L-shape, T-shape, mug, bottle, bar, disk) and six container
-categories (box, tray, bowl, plate, basket, mat), each instance with its own size and colour. No network is trained on
-them. Before each trial the system receives two demonstrations by a scripted expert with this object and this
-container on the table of the original demonstrations. It extracts from them the appearance features and the
-dimensions of both, the grasp pose, and the approach and release heights (`sim/demonstrations.py`). The object masks
-in the demonstration images are ground truth from the simulator; for real demonstrations they would have to be
-annotated or produced by a segmentation model. In the test scene the object and the container have the same appearance
-as in their demonstrations; everything else is randomized.
+categories (box, tray, bowl, plate, basket, mat), each instance with its own size and colour. Every container is wide
+enough for its object in any orientation. No network is trained on them. Before each trial the system receives two
+demonstrations by a scripted expert with this object and this container on the table of the original demonstrations.
+It extracts from them the appearance features and the dimensions of both, the grasp pose, and the approach and release
+heights (`sim/demonstrations.py`). The object masks in the demonstration images are ground truth from the simulator;
+for real demonstrations they would have to be annotated or produced by a segmentation model. In the test scene the
+object and the container have the same appearance as in their demonstrations; everything else is randomized.
 
 | Condition | Success |
 |---|---|
@@ -557,7 +610,7 @@ programs. The models are in [a separate release](../../releases/tag/2026.12-libe
 
 ## Ablation study
 
-All results of this section were obtained with version 2026.12; the ablation of the LeWM in the current version is
+All results of this section were obtained with version 2026.12; the ablation of the LeWM in the later versions is
 listed under [Contribution of the changes](#contribution-of-the-changes). The scenes of the preceding section were
 evaluated again with components removed. *W/o LeWM prediction*: the planner assumes perfect tracking of all commands
 instead of using the trajectory predicted by the LeWM. *Actor only*: neither LeWM nor CEM planner. Ten trials that had
@@ -601,14 +654,14 @@ been aborted by exhausted GPU memory were repeated.
 
 ## Open-loop prediction on the real arm
 
-This version of the system has not been run on the real arm, so no grasp success rates on hardware are available. The
-LeWM was evaluated on recordings of the arm: 535 action segments of 0.5 s from six autonomous sessions, recorded on a
-later day than all training data and partly with a blue tube instead of the fish. The LeWM receives the joint
-positions, the five commands and the image memory as recorded, and predicts the joint trajectory of the segment. An
-occlusion is simulated by removing from the memory the images of the last 0.5 to 16 seconds; older images remain. In
-four of the sessions only the wrist camera was recorded, so that 132 segments (two sessions) have images of both
-cameras. The recordings had been used before to select between versions of the LeWM; they are unseen by the model, but
-not by us.
+The system with the CEM planner of versions 2026.12.1 and 2026.12.2 has not been run on the real arm, so no grasp
+success rates on hardware are available. The LeWM was evaluated on recordings of the arm: 535 action segments of 0.5 s
+from six autonomous sessions, recorded on a later day than all training data and partly with a blue tube instead of
+the fish. The LeWM receives the joint positions, the five commands and the image memory as recorded, and predicts the
+joint trajectory of the segment. An occlusion is simulated by removing from the memory the images of the last 0.5 to
+16 seconds; older images remain. In four of the sessions only the wrist camera was recorded, so that 132 segments (two
+sessions) have images of both cameras. The recordings had been used before to select between versions of the LeWM;
+they are unseen by the model, but not by us.
 
 Mean error of the predicted gripper position:
 
@@ -669,15 +722,16 @@ evaluation and the robot service also need the data and files listed under [Not 
 
 ## Models
 
-Put the files of [the release](../../releases/tag/2026.12) into `models/` in this repository, or into any folder given
-by the environment variable `FCPG_MODELS`:
+Put the files of [release 2026.12](../../releases/tag/2026.12) into `models/` in this repository, or into any folder
+given by the environment variable `FCPG_MODELS`, and replace `external-finder.pt` by the file attached to [release
+2026.12.2](../../releases/tag/2026.12.2):
 
 | File | Content |
 |---|---|
 | `checkpoint/` | FCPG reader, Actor and LeWM (17 million parameters) |
 | `object-finder.pt` | object localization network: localizes the fish and the box in both images (2 million parameters) |
-| `external-finder.pt` | the same for the external camera, fine-tuned on images from all directions |
-| `object-finder-references.npz` | reference features and dimensions of the simulated fish and box, from two scripted demonstrations in the simulator |
+| `external-finder.pt` | the same for the external camera, fine-tuned on simulated images from all directions and on real images |
+| `object-finder-references.npz` | reference features and dimensions of the simulated fish and box, from two scripted demonstrations in the simulator; for a real arm they are computed from its own demonstrations, see [Robot service](#robot-service) |
 | `hold-reference.npz` | pose of the fish in the closed gripper, from the two demonstrations on the real arm |
 | `hand-forecast.pt` | end-effector projection network: predicts the pixel of the gripper in an external image for a queried position (17 million parameters) |
 | `arm-and-table.json` | conversion of the joint readings to angles, and the height of the table; no camera parameters |
@@ -732,6 +786,73 @@ including those of the baselines, were rendered with the software renderer of Me
 the default of the commands above, version 2026.12.1 succeeds in 97 of the 100 scenes with unseen objects (500 to 599)
 with both cameras available and in 89 with both cameras occluded, instead of 94 and 94.
 
+## Robot service
+
+`scripts/serve_so101_v21_research.py` runs the system on the arm, as an HTTP service with a dashboard on the local
+machine. The option `--released-system control` selects the configuration of the simulator (`fcpg/released_system.py`):
+the checkpoint of the release with its target input, the same object localization, CEM planner and table check. With
+`--released-system shadow` the plan is computed and recorded, and the Actor alone moves the arm. `--alignment-dynamics
+commands` removes the prediction of the LeWM, as in the ablation above.
+
+**This configuration has not been run on the real arm.** It was tested with the simulated arm in place of the hardware
+(`sim/service.py`): trials are started as from the dashboard, and the arm returns to its initial pose in between. On
+the scenes 500 to 549, 50 of 50 trials with the fish and 47 of 50 with unseen objects succeed; the evaluation program
+of the simulator succeeds in 49 and 47 of the same scenes.
+
+Three files describe the arm and the task:
+
+- `arm-and-table.json` in the model folder: the joint calibration of the arm, the height of the table, and optionally
+  the offsets of the joint zero positions (`joint_zero_offsets_deg`). After the usual manual calibration, the zero
+  positions of the joints can differ from those of the arm model; an offset of a few degrees displaces the computed
+  position of the gripper by centimetres. For our arm the offsets are 0, 0, -8.1, -4.5 and 5.8 degrees (rotation,
+  lift, elbow, wrist flex, wrist roll). The released file contains the joint calibration of our arm without the
+  offsets, since the simulated arm has none.
+- `--alignment-response`: the geometry of the wrist camera on the gripper. For our arm it was determined together with
+  the offsets from earlier recordings, without a calibration motion.
+- `--finder-references`: appearance and dimensions of the object and the container, measured on two demonstrations
+  recorded with the same arm. No network is trained. This step is necessary. In 275 wrist images from 55 earlier grasps
+  of the real fish (gripper open, fingertips within 60 mm of the grasp position), the fish is localized 79 times with
+  the reference file of the simulated fish, and 275 times with that of the two real demonstrations.
+
+```bash
+export V21_ENCODER=dinov3_vitl16 V21_DINOV2=off CUDA_VISIBLE_DEVICES=1
+python scripts/measure_demonstrations.py references.npz --wrist CACHE --external CACHE --episodes 0 1 \
+    --masks object-wrist.npz object-external.npz container-wrist.npz container-external.npz \
+    --alignment-response wrist-camera.json --container-mm LENGTH WIDTH WALL_HEIGHT
+python scripts/serve_so101_v21_research.py --released-system control --model-output models/checkpoint \
+    --alignment-response wrist-camera.json --finder-references references.npz --output out/session \
+    --enable-hardware --robot-port /dev/serial/by-id/... --wrist-device /dev/v4l/by-id/... \
+    --external-device /dev/v4l/by-id/...
+```
+
+The system detects an occlusion in the image itself (`fcpg/v21_lens_cover.py`), independent of the brightness of the
+occluder, by two criteria. An occluder on the lens is out of focus, and its image has no sharp edge: of 10,495 images
+recorded on the real arm without occlusion, this criterion rejects one, an overexposed image without content. An
+occluder at a distance from the lens is in focus and is recognized by its content: an image whose mean patch feature
+has a cosine similarity below 0.7 to every stored image of the same camera is treated as missing. In 91 recorded trials
+of the real arm (2,516 images per camera) this criterion rejects no external image and three wrist images: the
+overexposed image, one in which the wall of the box hides gripper and object, and one at 0.695. In the simulator, a
+folded, printed sheet in front of both cameras was tested on 100 scenes with unseen objects: 95 trials succeed with
+late onset and 87 with early onset, against 77 and 74 without the second criterion. An occluder that hides only a part
+of the image was not tested.
+
+The containers of the simulated scenes are wide enough for the object in any orientation. A container that is narrower
+than the object is long requires a certain orientation at the release. The planner therefore rotates such an object
+along the longer side of the container during the transport. In the simulator, with the toy fish (104 mm) and a box of
+124 x 76 mm (inside), 47 of 50 trials succeed; without the rotation 24 do, and in most others the gripper waits above
+the container until the end of the trial.
+
+The offsets reduce the error of the positions estimated from the first external image of 12 recorded trials, measured
+against the wrist images, from 29 to 17 mm for the fish and from 31 to 14 mm for the centre of the box (medians). In a
+simulated copy of these trials with the same layouts, dimensions and joint offsets, 102 of 120 trials succeed without
+and 114 of 120 with the offsets in the file (40 trials each with both cameras available, with both occluded from the
+first segment on, and with the measured effect of the real images on the projection network added; exact McNemar test,
+p = 0.008).
+
+The arm moves only on a request of the operator (initial pose, single segment or trial). Before execution, every
+planned path is checked for collisions with the table, the container and the arm itself. The checks assume the
+dimensions of our gripper; supervise the arm at all times.
+
 ## Repository structure
 
 | Folder | Content |
@@ -753,7 +874,8 @@ with both cameras available and in 89 with both cameras occluded, instead of 94 
 | `scripts/train_v21_fcpg_actor.py` | trains the FCPG reader and the Actor: Archive stage, then fish stage |
 | `scripts/package_v21_fcpg_actor_candidate.py` | packages a fish-stage checkpoint of the Actor |
 | `scripts/package_v21_robot_lewm.py` | adds a LeWM to an Actor package and verifies it in the way the robot service loads it |
-| `scripts/serve_so101_v21_research.py` | the robot service (HTTP); `scripts/canary_so101_v21_research.py` checks a service without moving the arm; `--committed-grasp` selects the grasp execution of version 2026.12.1, which has not been tested on the real arm |
+| `scripts/serve_so101_v21_research.py` | the robot service (HTTP), see [Robot service](#robot-service); `--released-system` runs the checkpoint of the release, which has not been tested on the real arm; `scripts/canary_so101_v21_research.py` checks a service without moving the arm |
+| `scripts/measure_demonstrations.py` | measures appearance and dimensions of the object and the container on two demonstrations of the real arm; the result is the reference file of the robot service |
 | `scripts/exam_v21_lewm_robot.py` | open-loop evaluation of the LeWM on held-out action segments of the real arm, with the images of one or both cameras removed for 0.5 to 16 s |
 | `scripts/eval_v21_lewm_demo3.py` | open-loop evaluation of the LeWM on the held-out demonstration (demo 3) and the Archive validation rows |
 | `scripts/select_v21_camera_layout_sources.py` | selects which recordings are used with both cameras and which with the external camera only |
@@ -761,7 +883,7 @@ with both cameras available and in 89 with both cameras occluded, instead of 94 
 | `scripts/make_camera_pictures.py` | renders images with randomized external camera poses for the end-effector projection network |
 | `scripts/train_v21_hand_forecast.py` | trains the end-effector projection network |
 | `scripts/make_finder_pictures.py` | renders such images with masks of procedurally generated objects and containers, for object localization in the external camera |
-| `scripts/train_v21_external_finder.py` | fine-tunes the object localization network of the external camera |
+| `scripts/train_v21_external_finder.py` | fine-tunes the object localization network of the external camera on simulated and real images |
 | `scripts/sim_exam_run.py` | closed-loop evaluation in the simulator; its options select occlusion, viewpoint changes, prolonged occlusion and the ablations |
 
 ## Training details
@@ -772,7 +894,7 @@ with both cameras available and in 89 with both cameras occluded, instead of 94 
 | FCPG reader and Actor | random initialization, the same recordings (6 passes over the Archive rows), then 8,000 further Archive updates |
 | Actor, fish stage | 2,000 updates of 64 rows, half Archive, half fish, with frozen reader and LeWM. In about 95 % of the fish rows the trajectory of demonstration 0 or 1 is transformed geometrically to other positions of the fish and the box |
 | Object localization | 4,000 updates on frozen DINOv3-L features of the Archive recordings and of demonstrations 0 and 1 |
-| Object localization, external camera | the network above, 12 further passes over 24,372 images of 2,031 randomized simulated scenes from all directions, with the fish, the paper box, and procedurally generated objects and containers |
+| Object localization, external camera | the network above, 12 further passes over 24,372 images of 2,031 randomized simulated scenes from all directions, with the fish, the paper box, and procedurally generated objects and containers; every batch also contains about 170 queries on real images: Archive wrist images and the external images of demonstrations 0 and 1 |
 | End-effector projection | 293,800 images of 14,950 randomized simulated scenes, 13,950 of them with a different table, room and arm colour in every image; in about one of six images the arm is in or near its initial pose; every 50th scene is held out; 25 passes over the frozen DINOv3-L features |
 
 Demonstration 3 is held out for evaluation. A recording is used with both cameras if its wrist camera has the same
@@ -784,8 +906,8 @@ mounting orientation as ours, and with the external camera only otherwise.
   segments of the robot, and the parent checkpoint and the servo response file that the training programs read;
 - the training code of two steps: the geometric transformation of the demonstrations in the fish stage of the Actor,
   and the object localization network;
-- robot service support for this checkpoint: the service does not yet compute the target input of the checkpoint
-  (`fcpg/v21_target_token.py`) and refuses to load it;
+- the program that determines the geometry of the wrist camera and the offsets of the joint zero positions from
+  recordings of the arm; the robot service reads its results (`--alignment-response`, `arm-and-table.json`);
 - configurable paths: some older modules still default to local folders.
 
 ## Citation

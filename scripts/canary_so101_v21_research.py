@@ -24,7 +24,7 @@ from fcpg.v21_memory import VisualObservation
 from fcpg.v21_saved_observation import load_saved_column
 from fcpg.v21_hardware_bridge import V21TransactionBridge
 from fcpg.v21_capture import capture_actual_views, CameraDeliveryUnavailable
-from fcpg.v21_lens_cover import PaperCoverHold, frame_is_covered
+from fcpg.v21_lens_cover import PaperCoverHold, view_is_blocked, frame_is_covered
 from fcpg.v21_source_evidence import SourceEvidenceStore, object_token_provenance
 from fcpg.v21_actuator_history import history_for
 from fcpg.v21_training import write_json
@@ -153,6 +153,9 @@ class TrialOwner:
     _physical_check = V203HardwareService._physical_check
     _lease_check = V203HardwareService._lease_check
     close = V203HardwareService.close
+
+    def prepare_kinematics(self):
+        """Changes to the kinematics and the table check before the hardware is opened (fcpg/released_system.py)."""
 
     def _halt(self):
         from fcpg.v21_hardware_state import verified_hold
@@ -313,6 +316,7 @@ class TrialOwner:
             self.active_views = ('wrist',)
         self.kinematics = established.SO101MuJoCoKinematics(established.DEFAULT_KINEMATICS_MODEL)
         self.clearance = clearance_gate(self.kinematics, clearance_floor_mm, clearance_plan_mm)
+        self.prepare_kinematics()
         self.runtime = load_runtime(root, task, device=device, physical_check=self._physical_check,
                                     lease_check=self._lease_check, max_plan_age_s=float(max_plan_age_s),
                                     arm_p_coefficient=self.arm_p_coefficient)     # 17.153: the LeWM's setting
@@ -462,17 +466,15 @@ class TrialOwner:
         valid = acquired.measurement_available.copy()
         cover_now = time.monotonic()
         cover_status = {}
-        for index, view in enumerate(("wrist", "column")):
-            if not bool(valid[index]):
-                cover_status[view] = dict(covered=False, retained_real_frame=False,
-                                          age_s=None, within_paper_window=False)
-                continue
-            covered = frame_is_covered(rgb[index])
-            decision = self.lens_cover.update(view, rgb[index], covered, cover_now)
+
+        def occluded(index, is_covered=True):
+            """An image of an occluder counts as a missing one; its last valid predecessor is kept for the records."""
+            view = ("wrist", "column")[index]
+            decision = self.lens_cover.update(view, rgb[index], is_covered, cover_now)
             cover_status[view] = {key: decision[key] for key in
                                   ("covered", "retained_real_frame", "age_s", "within_paper_window")}
-            if not covered:
-                continue
+            if not is_covered:
+                return
             valid[index] = False
             q_images[index] = 0
             times[index] = 0
@@ -481,6 +483,14 @@ class TrialOwner:
                 retained = self.lens_cover.retained_rgb(view)
                 if retained is not None:
                     rgb[index] = retained
+
+        for index, view in enumerate(("wrist", "column")):
+            if not bool(valid[index]):
+                cover_status[view] = dict(covered=False, retained_real_frame=False,
+                                          age_s=None, within_paper_window=False)
+                continue
+            if frame_is_covered(rgb[index]):
+                occluded(index)
         self.lens_cover_status = cover_status
         self.frames = acquired.raw_frames
         dino = None
@@ -514,6 +524,12 @@ class TrialOwner:
                 policy_tokens = np.zeros((2, PATCHES, DIM), np.float16)
                 if valid.any():
                     policy_tokens[valid] = self.model_tokens.encode(pictures[valid])
+        for index in np.flatnonzero(valid):
+            occluded(index, view_is_blocked((tokens if policy_tokens is None else policy_tokens)[index],
+                                            getattr(getattr(self.runtime, 'state', None), 'memory', None), int(index)))
+            for made in (dino, tokens, prefix, policy_tokens):
+                if made is not None and not valid[index]:
+                    made[index] = 0
         # a learned finder or judge made on the model's encoder reads these (fcpg/v21_live_service.py, 17.56)
         self.last_model_tokens = tokens
         self.last_token_joints = q_images          # the joints each was taken at (fcpg/v21_hand_forecast.py)

@@ -5,6 +5,7 @@ The executor changes neither commands nor joint limits and creates no Actor
 transition. Actual readback protection is never weakened.
 """
 from dataclasses import replace
+from itertools import product
 from types import SimpleNamespace
 import hashlib
 import json
@@ -24,9 +25,15 @@ PENDING_HOME_RECEIPT_SCHEMA = 'v21-home-physical-settled-receipt-v1'
 
 def home_clearance_gate(owner):
     gate = owner.clearance
-    return replace(gate, planned_clearance_mm=max(
+    home = replace(gate, planned_clearance_mm=max(
         gate.planned_clearance_mm,
         gate.readback_clearance_mm + HOME_TRACKING_RESERVE_MM))
+    solids = getattr(gate, '_solid_state', None)
+    if solids is not None:
+        # The planner of the trial registered the container and the arm itself with the clearance check, and the check
+        # before every command applies them. The path is planned with them too; otherwise it is refused there.
+        object.__setattr__(home, '_solid_state', solids)
+    return home
 
 
 # Training overhaul doc section 17.91: a trial that stops on the read-back floor (the arm ends
@@ -138,6 +145,65 @@ def lift_below_floor(owner, output=None, *, clock=time.monotonic):
     return finish('cap', f'the {LIFT_MAX_CHANGE:.0f}-unit cap reached at {best:.2f} mm')
 
 
+ABOVE_RIM_MM = 60.                     # height of the fingertips above the rim of the container while the base turns
+RAISE_CHANGES = (-20., -10., 0., 10., 20.)  # changes of J2-J4 in one chunk (units)
+TRACKING_UNITS = 1.5                   # while it moves, a joint is up to this far behind or ahead of its command
+
+
+def follows(gate, source, commands):
+    """True if the path keeps clear of the container and of the arm's own body, also with J2 and J3 behind or ahead of
+    their commands: before every command the check is repeated from the measured position, and refuses the rest of a
+    path that only just passed when it was planned."""
+    for change in product((0., TRACKING_UNITS, -TRACKING_UNITS), repeat=2):
+        path = np.array(commands, np.float64)
+        path[:, 1:3] = np.clip(path[:, 1:3] + change, -100., 100.)
+        try:
+            gate.require_container_clearance(np.asarray(source, np.float64), path)
+        except RuntimeError:
+            return False
+    return True
+
+
+def leave_container(owner, current, target):
+    """The first part of HOME after a trial, when the planner has registered a container: raise the fingertips above its
+    rim, then turn the base back. -> the next five commands, or None: no container, the base is at HOME already, or no
+    such motion passes the check; the established route (plan_home_chunk) follows."""
+    solids = getattr(getattr(owner, 'clearance', None), '_solid_state', None)
+    source, target = np.asarray(current, np.float32), np.asarray(target, np.float32)
+    if getattr(solids, 'solid', None) is None or abs(float(source[0] - target[0])) <= 15.:
+        return None
+    gate = home_clearance_gate(owner)
+
+    def passes(endpoint):
+        commands = np.linspace(source, endpoint, 6)[1:].astype(np.float32)
+        try:
+            gate.require_policy_path(source, commands)
+        except RuntimeError:
+            return None
+        return commands
+    height = gate.clearance_mm(source)
+    if height >= 1000. * solids.wall_height_m + ABOVE_RIM_MM:
+        endpoint = source.copy()
+        endpoint[0] += np.clip(target[0] - source[0], -20., 20.)
+        return passes(endpoint)
+    place = lambda q: 1000. * np.asarray(gate.kinematics.forward_anchors(q))[0, :2]
+    candidates = []
+    for change in product(RAISE_CHANGES, repeat=3):
+        endpoint = source.copy()
+        endpoint[1:4] = np.clip(source[1:4] + np.float32(change), -100., 100.)
+        gain = gate.clearance_mm(endpoint) - height
+        if gain >= 5.:
+            candidates.append((gain - float(np.linalg.norm(place(endpoint) - place(source))), endpoint))
+    narrow = None
+    for _, endpoint in sorted(candidates, key=lambda item: item[0], reverse=True):
+        commands = passes(endpoint)
+        if commands is not None:
+            if follows(gate, source, commands):
+                return commands
+            narrow = commands if narrow is None else narrow
+    return narrow
+
+
 def plan_home_chunk(owner, current, target):
     """Reuse the established HOME planner with a separate, stricter buffer.
 
@@ -152,7 +218,17 @@ def plan_home_chunk(owner, current, target):
     planner = SimpleNamespace(clearance=gate, io=owner.io,home_joint_step=20.)
     commands = V203HardwareService._home_step(planner, current, target)
     gate.require_policy_path(current, commands)
-    return commands
+    if follows(gate, current, commands):
+        return commands
+    # The elbow folds the gripper towards the shoulder: it waits until the shoulder lift is back.
+    first = np.array(target, np.float32)
+    first[2] = current[2]
+    try:
+        waiting = V203HardwareService._home_step(planner, current, first)
+        gate.require_policy_path(current, waiting)
+    except RuntimeError:
+        return commands
+    return waiting if follows(gate, current, waiting) else commands
 
 
 def _settled_register_state(owner, final):

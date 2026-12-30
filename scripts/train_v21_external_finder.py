@@ -1,7 +1,8 @@
-"""Fine-tuning of the object localization network for the external camera, on the images of
-scripts/make_finder_pictures.py.
+"""Fine-tuning of the object localization network for the external camera, on the simulated images of
+scripts/make_finder_pictures.py and, together with them, on real images.
 
-python scripts/train_v21_external_finder.py models/external-finder.pt --images TRAIN --held-out HELD_OUT --work WORK
+python scripts/train_v21_external_finder.py models/external-finder.pt --images TRAIN --recordings REAL \\
+    --held-out HELD_OUT --work WORK
 
 The training starts from models/object-finder.pt, the network for both cameras (fcpg/v21_object_finder.py; same
 architecture, same loss), which remains in use for the wrist camera. For each image the network is queried for the
@@ -12,6 +13,15 @@ live system; their tokens are stored in WORK.
 --held-out: images of evaluation scenes (never used for training); --references names the folder with the reference
 files of their unseen objects (sim/demonstrations.py); the fish and the paper box have
 models/object-finder-references.npz.
+
+--recordings: without real images the fine-tuning improves the localization in simulated images of all viewpoints and
+impairs it in real ones: on 566 external images of 60 grasps of the real arm (not used for training), 2.5 % of the
+detections lie on another object before the fine-tuning, 8.9 % after it, and 0.2 % if real images are added. REAL
+contains training images of models/object-finder.pt, encoded, with their masks: archive_* (wrist images of public
+recordings of the robot; every grasp has its own reference feature) and column_* (the external images of the two real
+demonstrations with the masks of the object). In every step REAL_BATCH of these queries are added. The container is
+learned from the simulated images only: in the two demonstrations it stands at one place, and with their masks of it the
+network learned that place (container found in 447 instead of 565 of the 566 images).
 """
 from __future__ import annotations
 
@@ -22,8 +32,9 @@ import sys
 import time
 from pathlib import Path
 
-os.environ.setdefault("V21_ENCODER", "dinov3_vitl16")
-os.environ.setdefault("V21_DINOV2", "off")
+if __name__ == "__main__":                      # before the encoder is imported; an importing process keeps its own setting
+    os.environ.setdefault("V21_ENCODER", "dinov3_vitl16")
+    os.environ.setdefault("V21_DINOV2", "off")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
@@ -34,6 +45,8 @@ from fcpg import model_files
 from fcpg import v21_object_finder as finder
 
 BATCH, RATE, WARM_UP = 96, 4e-4, 200
+REAL_BATCH = dict(own=64, other=32, target=16, object=24, object_absent=12)
+UNLIKE = .5                         # two grasps show different objects if the cosine similarity of their features is lower
 
 
 def encode(folder, work, device):
@@ -105,6 +118,82 @@ class Pictures:
         return self.tokens[rows].float() * self.scales[rows].float()[..., None]
 
 
+class Recordings:
+    """Real images with masks: tokens, the fraction of each cell covered by the object, and the reference features."""
+
+    def __init__(self, folder, device, seed=0):
+        self.device, self.rng = device, np.random.default_rng(seed)
+        with np.load(folder / "archive.npz") as z:
+            grasp, usable = z["grasp"], z["grasp_usable"] & ~z["grasp_exam"]
+            rows = np.flatnonzero(z["keep"] & usable[grasp])
+            self.collection = z["grasp_collection"]
+            look = np.float32(z["grasp_description"])
+            self.references = torch.from_numpy(z["grasp_reference"]).to(device)
+        self.look = look / np.maximum(np.linalg.norm(look, axis=1, keepdims=True), 1e-6)
+        self.grasps, self.grasp = np.flatnonzero(usable), grasp[rows]
+        self.archive = self._load(folder, "archive", rows)
+        with np.load(folder / "column.npz") as z:
+            shown = np.flatnonzero(np.isin(z["episode"], (0, 1)))
+            episode = z["episode"][shown]
+        self.object = self._load(folder, "column", shown)
+        self.object_told = self._told(self.object, episode)
+
+    def _load(self, folder, name, rows):
+        """(int8 tokens, their scales, covered fractions) of these rows on the device."""
+        source, cover = (np.load(folder / f"{name}_{k}.npy", mmap_mode="r") for k in ("tokens", "cover"))
+        tokens = torch.empty((len(rows), 196, 1024), dtype=torch.int8, device=self.device)
+        scales = torch.empty((len(rows), 196), device=self.device)
+        for at in range(0, len(rows), 1024):
+            t = torch.from_numpy(np.asarray(source[rows[at:at + 1024]])).to(self.device).float()
+            scale = (t.abs().amax(-1) / 127.).clamp(min=1e-6)
+            tokens[at:at + len(t)], scales[at:at + len(t)] = torch.round(t / scale[..., None]).to(torch.int8), scale
+        return tokens, scales, torch.from_numpy(np.asarray(cover[rows])).to(self.device)
+
+    def _told(self, images, episode):
+        """The reference feature from the images of the first demonstration, of the second, and of both."""
+        tokens, scales, cover = images
+        patches = finder.area_pool(cover.float() / 255., 14).flatten(1)
+        out = []
+        for which in ((0,), (1,), (0, 1)):
+            use = torch.from_numpy(np.isin(episode, which)).to(self.device)
+            weight = patches[use][..., None]
+            out.append((tokens[use].float() * scales[use][..., None] * weight).sum((0, 1)) / weight.sum())
+        return torch.stack(out)
+
+    def _unlike(self, grasp):
+        """A grasp of another collection with an object of different appearance."""
+        for _ in range(64):
+            other = int(self.rng.choice(self.grasps))
+            if self.collection[other] != self.collection[grasp] and self.look[grasp] @ self.look[other] < UNLIKE:
+                return other
+        return None
+
+    def batch(self):
+        """-> tokens [n, 196, 1024], reference features [n, 1024], masks [n, 64, 64] (zero: the object is absent)."""
+        tokens, told, masks = [], [], []
+
+        def add(source, rows, references, there=True):
+            rows = torch.as_tensor(rows, device=self.device)
+            tokens.append(source[0][rows].float() * source[1][rows][..., None])
+            told.append(references)
+            masks.append(source[2][rows].float() / 255. * float(there))
+        archive = lambda n: self.rng.integers(len(self.grasp), size=n)  # noqa: E731
+        strangers = lambda n: self.references[torch.as_tensor(self.rng.choice(self.grasps, n), device=self.device)]  # noqa: E731
+        demonstrated = lambda n: self.rng.integers(len(self.object[0]), size=n)  # noqa: E731
+        target = lambda n: self.object_told[torch.as_tensor(self.rng.integers(3, size=n), device=self.device)]  # noqa: E731
+        rows = archive(REAL_BATCH["own"])
+        add(self.archive, rows, self.references[torch.as_tensor(self.grasp[rows], device=self.device)])
+        pairs = [(int(r), self._unlike(int(self.grasp[r]))) for r in archive(REAL_BATCH["other"])]
+        pairs = [v for v in pairs if v[1] is not None]
+        if pairs:
+            rows, others = zip(*pairs)
+            add(self.archive, list(rows), self.references[torch.as_tensor(others, device=self.device)], False)
+        add(self.archive, archive(REAL_BATCH["target"]), target(REAL_BATCH["target"]), False)
+        add(self.object, demonstrated(REAL_BATCH["object"]), target(REAL_BATCH["object"]))
+        add(self.object, demonstrated(REAL_BATCH["object_absent"]), strangers(REAL_BATCH["object_absent"]), False)
+        return torch.cat(tokens), torch.cat(told), torch.cat(masks)
+
+
 def exam_references(folder):
     """scene id of make_finder_pictures.py --groups -> [2, 1024] external reference features of object and container."""
     def of(number):
@@ -127,7 +216,7 @@ def told_of(data, scenes, which):
     return (both * weight[..., None]).sum(1) / weight.sum(1, keepdim=True).clamp(min=1.)
 
 
-def loss_of(model, data, rows):
+def loss_of(model, data, rows, recordings=None):
     n, device = len(rows), rows.device
     which = torch.cat((torch.zeros(n, dtype=torch.long), torch.ones(n, dtype=torch.long), torch.randint(0, 2, (n,)))).to(device)
     scenes = data.scene[rows].repeat(3)
@@ -140,8 +229,10 @@ def loss_of(model, data, rows):
     ask = torch.cat((torch.ones(2 * n, dtype=torch.bool, device=device), ~same)) & (told.abs().sum(-1) > 0)
     tokens = data.read(rows)
     tokens = tokens * (torch.rand(tokens.shape[:2], device=device) > .1 * torch.rand(n, 1, device=device))[..., None]
-    out = model.forward_full(tokens.repeat(3, 1, 1)[ask], told[ask])
-    wanted = wanted[ask]
+    tokens, told, wanted = tokens.repeat(3, 1, 1)[ask], told[ask], wanted[ask]
+    if recordings is not None:
+        tokens, told, wanted = (torch.cat(v) for v in zip((tokens, told, wanted), recordings.batch()))
+    out = model.forward_full(tokens, told)
     there = wanted.sum((1, 2)) >= 1.
     grid = (torch.arange(finder.OUT, device=device) + .5) / finder.OUT
     mass = wanted.sum((1, 2)).clamp(min=1e-6)
@@ -174,6 +265,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
     ap.add_argument("--images", "--pictures", dest="pictures", type=Path, nargs="+", required=True)
+    ap.add_argument("--recordings", type=Path, default=None, help="folder with the encoded real images")
     ap.add_argument("--held-out", type=Path, nargs="*", default=[])
     ap.add_argument("--references", type=Path, default=None)
     ap.add_argument("--work", type=Path, required=True, help="folder in which the tokens are stored")
@@ -189,6 +281,7 @@ def main():
     scenes = np.unique(data.ids[:, 0])
     aside = np.isin(data.ids[:, 0], scenes[::50])                               # every 50th scene is held out
     train, other = (torch.from_numpy(np.flatnonzero(m)).to(device) for m in (~aside, aside))
+    recordings = None if args.recordings is None else Recordings(args.recordings, device)
     model, blob = finder.load(model_files.FINDER, device)
     average, _ = finder.load(model_files.FINDER, device)
 
@@ -210,7 +303,7 @@ def main():
             if len(rows) < BATCH:
                 continue
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss = loss_of(model, data, rows)
+                loss = loss_of(model, data, rows, recordings)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)

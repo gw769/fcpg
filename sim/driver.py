@@ -38,9 +38,6 @@ from .clock import SECONDS, Clock, run_on
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "Pick up the red fish toy and place it in the cardboard box"
-MAX_BLOCKS = 32
-SERVICE = dict(clearance_floor_mm=-10.0, normal_follow_budget_s=0.4, maximum_lateness_s=0.2)  # as on the robot
-MAX_ROLL_OFFSET = 40.                           # units; the robot service uses 20
 
 
 def import_release():
@@ -52,7 +49,7 @@ def import_release():
         sys.path.insert(0, str(ROOT))
     import scripts.canary_so101_v21_research as canary
     import scripts.serve_so101_prod_v17_7 as established
-    from fcpg import model_files, v21_alignment_cem as cem
+    from fcpg import model_files, released_system as released, v21_alignment_cem as cem, v21_home as home
     from fcpg.letterbox_geometry import letterbox_rgb_image
     from fcpg.v21_hardware_bridge import V21TransactionBridge
     from fcpg.v21_live_encoder import ModelTokens, forbid_dinov2
@@ -137,10 +134,9 @@ def make_owner_class(R):
     import numpy as np
     import torch
     from . import so101
+    SERVICE = R.released.SERVICE
 
-    class SimOwner(R.canary.TrialOwner):
-        shim = target = None                 # the localization results and the target input of the Actor (System)
-
+    class SimOwner(R.released.TargetInput, R.canary.TrialOwner):
         def __init__(self, root, output, task, device, robot, clock):
             super().__init__(root, output, task, device, open_hardware=False, **SERVICE)
             self.dino = None
@@ -165,22 +161,15 @@ def make_owner_class(R):
                 maximum_lateness_s=SERVICE["maximum_lateness_s"])
 
         def capture(self):
-            """The image capture of the robot, with the target input of the Actor from the localization results of these
-            images."""
+            """The image capture of the robot, with occluded or moved cameras."""
             blackout = self.io.blackout
             for change in (blackout, self.io.cover, self.io.moving_camera):
                 if change is not None:
                     change.before_capture()
             endpoint = super().capture()
-            self.shim.refresh_targets()
-            vector = self.target.read(self.shim.c4, self.shim.targets, endpoint.q[0].detach().cpu().numpy())
-            self.last_place_goal = vector.tolist()
-            goal = torch.as_tensor(vector, device=endpoint.q.device)[None]
-            self.last_endpoint = self.shim.exposure = dataclasses.replace(
-                endpoint, observation=dataclasses.replace(endpoint.observation, place_goal=goal))
             if blackout is not None:
                 blackout.after_capture()
-            return self.last_endpoint
+            return endpoint
 
         def _halt(self):
             """verified_hold: the servos hold the measured pose, and the arm comes to rest."""
@@ -239,8 +228,8 @@ def make_shim_class(R):
     class ServiceShim:
         """The attributes of V21LiveService that the localization networks and the CEM adapter read."""
         _install_object_finder = R.V21LiveService._install_object_finder
-        _learned_targets = R.V21LiveService._learned_targets
         _holding_now = R.V21LiveService._holding_now
+        refresh_targets = R.V21LiveService.refresh_targets
 
         def __init__(self, root, output, task, owner, clock, wrist_reference, forbidden):
             self.root, self.output, self.task, self.owner, self.clock = Path(root), Path(output), task, owner, clock
@@ -249,24 +238,9 @@ def make_shim_class(R):
             self.targets = dict(display_only=True, control_input=False, targets={}, available=False)
             self.exposure = None                              # the capture the targets belong to
 
-        def refresh_targets(self):
-            """The target half of V21LiveService._publish (fcpg/v21_live_service.py), once per capture."""
-            if self.exposure is not None and self.exposure is self.owner.last_endpoint:
-                return
-            obs = self.owner.last_endpoint.observation
-            avail = obs.measurement_available[0].tolist()
-            times = obs.image_times[0].tolist()
-            sources = {v: "current_observation" if a else "unavailable" for v, a in zip(("wrist", "column"), avail)}
+        def _learned_targets(self, view_sources):
             with self.clock.operation("targets"):
-                t = self._learned_targets(sources)
-            consumer = ("alignment_cem_wrist_drop_zone" if self.c4 is not None and self.c4.mode == "control"
-                        and getattr(self.c4, "place_source", None) == "service_targets" else None)
-            t.update(display_only=consumer is None, control_input=consumer is not None, available=True,
-                     control_consumer=consumer)
-            for views in t["targets"].values():
-                for view, rec in views.items():
-                    rec.update(image_time_s=times[("wrist", "column").index(view)], view_source=sources[view])
-            self.targets, self.exposure = t, self.owner.last_endpoint
+                return R.V21LiveService._learned_targets(self, view_sources)
 
     return ServiceShim
 
@@ -300,7 +274,6 @@ class System:
         R.established.DEFAULT_WRIST_DEVICE = str(self.output / "sim-wrist.device")
         R.established.DEFAULT_COLUMN_DEVICE = str(self.output / "sim-column.device")
         from sim import tasks
-        from sim.wrist_camera import measure_as_encoders
         self.tasks, self.clock, self.task = tasks, Clock(), TASK
         self.dynamics, self.kept_still = "lewm" if world_model else "commands", kept_still
         self.planner_options = dict(committed_grasp=committed_grasp)
@@ -308,8 +281,6 @@ class System:
         Owner, Shim = make_owner_class(R), make_shim_class(R)
         robot = self._robot(tasks.fish_scene(tasks.DEMO_PLACEMENT, column=self._column()))
         self.owner = Owner(files.CHECKPOINT, self.output, TASK, device, robot, self.clock)
-        measure_as_encoders(self.owner.kinematics)
-        self.owner.clearance = self._table_gate(self.owner.clearance)
         self.external_finder = None if one_finder else files.EXTERNAL_FINDER
         self.hand_forecast, self.arm_and_table = None, files.ARM_AND_TABLE
         if stored_camera:
@@ -322,7 +293,7 @@ class System:
             self.hand_forecast = load_hand_forecast(files.HAND_FORECAST, self.owner.device)
         self.shim = Shim(files.CHECKPOINT, self.output, TASK, self.owner, self.clock, R.WRIST_REFERENCE, forbidden)
         self.use_references(files.FINDER_REFERENCES)
-        self.owner.shim, self.owner.target = self.shim, R.TargetToken(self.arm_and_table, reference)
+        self.owner.localizer, self.owner.target = self.shim, R.TargetToken(self.arm_and_table, reference)
         if dark_from_mm is not None:
             from .blackout import Blackout
             self.owner.io.blackout = Blackout(self.owner, dark_from_mm)
@@ -340,28 +311,8 @@ class System:
     def use_references(self, path):
         """Target object and container of the following trials: the reference file of two demonstrations
         (models/object-finder-references.npz, or one of sim/demonstrations.py)."""
-        files = self.R.model_files
-        with self.np.load(path, allow_pickle=False) as z:
-            hold = path if "report" in z.files else files.HOLD_REFERENCE       # grasped object in the wrist image
-        self.shim.object_finder = self.shim._install_object_finder(dict(
-            kind="learned", model=files.FINDER, column_model=files.FINDER, box_model=files.FINDER,
-            external_model=self.external_finder,
-            references=Path(path), hold_reference=hold,
-            require_geometry=True, require_closing_band=True, require_wall_height=True))
-
-    def _table_gate(self, gate):
-        """The table clearance check of the robot with the joints as measured by its encoders, and the table at the
-        height at which the fingertips touch it in that frame."""
-        np, R = self.np, self.R
-        camera = R.cem.load_column_camera(R.model_files.ARM_AND_TABLE)
-        kinematics = R.established.SO101MuJoCoKinematics(R.established.DEFAULT_KINEMATICS_MODEL)
-
-        def forward_anchors(states):
-            states = np.asarray(states, np.float64)
-            anchors = kinematics.forward_anchors_qpos(camera.to_hinges(states.reshape(-1, 6)))
-            return np.asarray(anchors).reshape(*states.shape[:-1], 3, 3)
-        kinematics.forward_anchors, kinematics._to_hinges = forward_anchors, camera.to_hinges
-        return dataclasses.replace(gate, kinematics=kinematics, table_z_mm=round(camera.table_z * 1000., 3))
+        self.shim.object_finder = self.shim._install_object_finder(
+            self.R.released.finder_options(Path(path), external_model=self.external_finder))
 
     def external_cameras(self, pictures, states):
         """The image functions of the planner for recorded external images (letterbox224), each with the joint reading
@@ -407,13 +358,9 @@ class System:
         from sim.wrist_camera import WristCamera, wrist_response
         R, owner, env = self.R, self.owner, self.owner.io.robot.env
         a = R.cem.AlignmentCEMAdapter(
-            mode, wrist_response(env, owner.kinematics), bf16=False, save_inputs=save_inputs, dynamics=self.dynamics,
-            grip_latch=True, steer_approach=True, align_roll=True, wrist_token_memory=True,
-            require_task_geometry=True, require_wall_height=True, final_admission=True,
-            box_solid_camera=self.arm_and_table, unclipped_jaw=True, wrist_camera=WristCamera(env),
-            max_roll_offset=MAX_ROLL_OFFSET, hand_forecast=self.hand_forecast,
-            **self.planner_options,
-            encoder_resolution=R.cem.gripper_encoder_resolution(kinematics=owner.kinematics)[0])
+            mode, wrist_response(env, owner.kinematics), save_inputs=save_inputs, dynamics=self.dynamics,
+            **R.released.planner_options(owner.kinematics, WristCamera(env), self.hand_forecast, self.arm_and_table,
+                                         **self.planner_options))
         a.attach(self.shim)
         if self.kept_still:
             from .blackout import keep_still
@@ -496,7 +443,7 @@ class System:
             raise RuntimeError(f"not at the start pose before the trial: {q.tolist()}")
         from .prolonged_occlusion import prediction_error
         blocks, outcome, error, started, motion = [], "budget_exhausted", None, self.clock(), None
-        for block in range(1, (MAX_BLOCKS if max_blocks is None else max_blocks) + 1):
+        for block in range(1, (self.R.released.MAX_BLOCKS if max_blocks is None else max_blocks) + 1):
             if block == 2 and self.random_motion is not None:
                 motion = self.random_motion.run(seed)
             look_again = blackout is not None and blackout.begin(block)

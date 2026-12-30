@@ -23,6 +23,7 @@ from .v21_alignment_cem import (fish_on_table, knows_middle, length_bounds_m, ob
 from .v21_place_goal import UNIT_M, LivePlaceGoal
 
 LAYOUT = 'v2'
+TRAINING_TABLE_M = -0.0305               # the table in the base frame of the training data, to which the heights refer
 
 
 def target_reference(model_root):
@@ -41,7 +42,8 @@ class TargetToken:
     def __init__(self, column_camera, reference):
         live = LivePlaceGoal.from_column_camera(column_camera, unclipped_jaw=True)
         self.frame, self.camera, self.pan_scale = live.frame, live.camera, live.pan_scale
-        self.height_m = {kind: float(reference[f'{kind}_height_m']) for kind in ('fish', 'box')}
+        raised = self.camera.table_z - TRAINING_TABLE_M
+        self.height_m = {kind: float(reference[f'{kind}_height_m']) + raised for kind in ('fish', 'box')}
         self.grasp_rad = math.radians(float(reference['grasp_jaw_to_fish_axis_deg']))
         self.reset()
 
@@ -62,8 +64,7 @@ class TargetToken:
         fish = self._fish(adapter, with_confirmed(targets) if self.fish_xy is None else targets)
         if fish is not None and (fish['whole'] or not self.fish_whole):   # a partial mask never replaces a complete one
             self.fish_xy = np.asarray(fish['point'], np.float64)[:2]
-        if fish is not None and fish['whole']:
-            self.fish_whole, self.fish_direction = True, np.asarray(fish['direction'], np.float64)
+            self.fish_whole, self.fish_direction = fish['whole'], np.asarray(fish['direction'], np.float64)
         seen_from_wrist = adapter._wrist_fish_axis(
             q, col_point=adapter._column_fish_point() if fish is None else fish['point'])
 
@@ -91,15 +92,15 @@ class TargetToken:
         self.last = dict(target_token=out.tolist(), target_kind=kind)
         return out
 
-    @staticmethod
-    def _fish(adapter, targets):
-        """The position of the fish on the table from the external image of this exposure; complete if its length agrees
-        with that of the demonstrations (as in the planner's own test)."""
+    def _fish(self, adapter, targets):
+        """The fish on the table from the external image of this exposure; complete if its length agrees with that of
+        the demonstrations, and before anything is known up to twice that length (as in the planner's own test)."""
         record = ((targets.get('targets') or {}).get('pickup') or {}).get('column') or {}
         if record.get('view_source') != 'current_observation':
             return None
         geometry = adapter.task_geometry
         shortest, longest = length_bounds_m(geometry)
-        fish = fish_on_table(adapter.column_camera, record, max_length_m=longest,
+        fish = fish_on_table(adapter.column_camera, record,
+                             max_length_m=2. * longest if self.fish_xy is None else longest,
                              height_m=object_grasp_height_m(geometry)[0], middle=knows_middle(geometry))
-        return None if fish is None else dict(fish, whole=bool(fish['length_m'] >= shortest))
+        return None if fish is None else dict(fish, whole=bool(shortest <= fish['length_m'] <= longest))

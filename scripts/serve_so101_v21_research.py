@@ -102,6 +102,18 @@ def make_server(address, app):
     return server
 
 
+# What --released-system fixes: these options select another planner, other models or another image source.
+RELEASED_FIXES = frozenset("""normal_follow_budget_s trial_max_blocks column_memory wrist_only enable_visual_alignment
+    enable_column_dino_fg_calibration resume_auxiliary_state grounding_correction head_grasp grasp_target
+    camera_condition camera_address raw_actor lewm_cem_objective lewm_cem_candidate_parameterization
+    lewm_cem_action_scale lewm_shadow_checkpoint lewm_control_checkpoint wrist_grasp_calibration temporal_profile
+    c4_planner alignment_cem alignment_fp32 alignment_steer_approach alignment_roll committed_grasp
+    alignment_box_solid grip_latch alignment_wrist_token_memory wrist_drop_zone place_goal_column_camera object_finder
+    object_finder_model column_finder_model box_finder_model text_finder text_finder_phrase text_finder_weights
+    sam3_hold_reference explore_actor
+    hardware_maximum_lateness_s""".split())
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--host', choices=('127.0.0.1','localhost'), default='127.0.0.1')
@@ -110,6 +122,9 @@ def build_parser():
     p.add_argument('--output', type=Path, default=DEFAULT_ROOT/'live')
     p.add_argument('--task', default=TASK)
     p.add_argument('--enable-hardware', action='store_true')
+    p.add_argument('--robot-port', help='serial port of the arm, /dev/serial/by-id/...')
+    p.add_argument('--wrist-device', help='wrist camera, /dev/v4l/by-id/...')
+    p.add_argument('--external-device', help='external camera, /dev/v4l/by-id/...')
     p.add_argument('--device', default='cuda:0')
     p.add_argument('--trial-max-blocks', type=int, choices=range(1,33), default=16,
                    help='maximum policy blocks in one capped trial')
@@ -170,9 +185,14 @@ def build_parser():
     p.add_argument('--c4-planner', choices=('shadow', 'control'))
     # fcpg/v21_alignment_cem.py: the paper's CEM on the system LeWM (Actor proposes, LeWM forecasts every
     # candidate, ranking by jaw-to-fish alignment at the forecast prefix state). shadow = recorded only.
+    p.add_argument('--released-system', choices=('shadow', 'control'),
+                   help='the released system as in the simulator (fcpg/released_system.py): the published models, target '
+                        'input, object localization and CEM planner; with --alignment-response. shadow: the plan is '
+                        'computed and recorded, the Actor moves the arm')
     p.add_argument('--alignment-cem', choices=('shadow', 'control'))
     p.add_argument('--alignment-response', type=Path,
-                   help='measured wrist response from scripts/fit_v21_wrist_response.py (needed by --alignment-cem)')
+                   help='geometry of the wrist camera of this arm, schema v21-wrist-geometric-response-v1 (needed by '
+                        '--released-system and --alignment-cem)')
     p.add_argument('--alignment-fp32', action='store_true', help='forecast in FP32 instead of BF16 autocast')
     p.add_argument('--alignment-dynamics', choices=('lewm', 'commands'), default='lewm',
                    help='what forecasts the arm for every candidate: the system LeWM, or (an ablation of the LeWM) the '
@@ -327,7 +347,18 @@ def main(argv=None):
             p.error('--explore-actor runs on the unassisted Actor only')
         args.lewm_cem = False
         print(json.dumps(dict(event='v21_explore_actor', seed=args.explore_seed, old_lewm_cem='off')), flush=True)
-    if (args.alignment_cem is None) != (args.alignment_response is None):
+    if args.released_system is not None:
+        # its configuration is fixed: nothing that selects another planner, other models or another image source
+        given = [a.option_strings[0] for a in p._actions if a.dest in RELEASED_FIXES
+                 and getattr(args, a.dest) != p.get_default(a.dest)]
+        if given:
+            p.error('--released-system fixes its own configuration; not together with ' + ', '.join(given))
+        if args.alignment_response is None:
+            p.error('--released-system needs the wrist camera of this arm (--alignment-response)')
+        args.lewm_cem = False
+        print(json.dumps(dict(event='v21_released_system', mode=args.released_system,
+                              models=str(args.model_output))), flush=True)
+    elif (args.alignment_cem is None) != (args.alignment_response is None):
         p.error('--alignment-cem and --alignment-response are given together')
     if args.grip_latch and args.alignment_cem is None:
         p.error('--grip-latch is part of --alignment-cem')
@@ -379,6 +410,11 @@ def main(argv=None):
     serving.set(); worker.start()
     try:
         if args.enable_hardware:
+            from scripts import serve_so101_prod_v17_7 as established
+            for name, given in (('DEFAULT_ROBOT_PORT', args.robot_port), ('DEFAULT_WRIST_DEVICE', args.wrist_device),
+                                ('DEFAULT_COLUMN_DEVICE', args.external_device)):
+                if given is not None:
+                    setattr(established, name, given)
             try:
                 service_kwargs = ({} if args.lewm_cem_candidate_parameterization is None else
                     dict(lewm_cem_candidate_parameterization=args.lewm_cem_candidate_parameterization))
@@ -410,6 +446,14 @@ def main(argv=None):
                                                    **(dict(committed_grasp=True) if args.committed_grasp else {}),
                                                    **(dict(box_solid_camera=args.alignment_box_solid)
                                                       if args.alignment_box_solid is not None else {})))
+                service_kwargs = dict(normal_follow_budget_s=args.normal_follow_budget_s,
+                                      trial_max_blocks=args.trial_max_blocks, **service_kwargs)
+                if args.released_system is not None:
+                    from fcpg.released_system import service_options
+                    from fcpg.v21_alignment_cem import load_response
+                    service_kwargs.update(service_options(args.released_system, load_response(args.alignment_response),
+                                                          device=args.device, references=args.finder_references,
+                                                          dynamics=args.alignment_dynamics))
                 if args.explore_actor:
                     service_kwargs.update(explore_actor=True, explore_seed=args.explore_seed)
                 if args.home_state is not None:
@@ -435,7 +479,8 @@ def main(argv=None):
                 if (args.text_finder or args.text_finder_phrase or args.text_finder_weights) and (
                         args.object_finder != 'learned' or not args.text_finder):
                     raise SystemExit('--text-finder (and its phrase / weights) comes with --object-finder learned')
-                if args.finder_references is not None and (args.object_finder != 'learned' or args.text_finder):
+                if args.finder_references is not None and args.released_system is None and (
+                        args.object_finder != 'learned' or args.text_finder):
                     raise SystemExit('--finder-references comes with --object-finder learned and not --text-finder')
                 if args.object_finder == 'sam3':
                     service_kwargs.update(object_finder=dict(
@@ -462,7 +507,7 @@ def main(argv=None):
                     alignment_motion_enabled=args.enable_visual_alignment,wrist_reference=args.wrist_reference,
                     column_dino_fg_calibration=args.enable_column_dino_fg_calibration,
                     wrist_only=args.wrist_only,gripper_check_enabled=args.enable_gripper_follow_check,
-                    normal_follow_budget_s=args.normal_follow_budget_s,gripper_force=args.gripper_force,
+                    gripper_force=args.gripper_force,
                     grounding_correction=args.grounding_correction,grounding_px_per_unit=args.grounding_px_per_unit,
                     head_grasp=args.head_grasp,grasp_target=args.grasp_target,
                     record_policy_inputs=args.record_policy_inputs,alignment_scope=args.alignment_scope,
@@ -472,8 +517,7 @@ def main(argv=None):
                     wrist_grasp_calibration=args.wrist_grasp_calibration,
                     lewm_cem_action_scale=args.lewm_cem_action_scale,
                     lewm_shadow_checkpoints=args.lewm_shadow_checkpoint,
-                    lewm_shadow_parent_sha256=args.lewm_shadow_parent_sha256,
-                    trial_max_blocks=args.trial_max_blocks, **service_kwargs)
+                    lewm_shadow_parent_sha256=args.lewm_shadow_parent_sha256, **service_kwargs)
             except Exception as exc:
                 # Failed IO construction already releases its lease. Keep a
                 # truthful, non-controlling dashboard available for diagnosis.

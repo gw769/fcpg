@@ -21,7 +21,7 @@ def stand_in(away_mm=200., grip=30., touching=(False, False)):
     truth = dict(fish=[away_mm / 1000., 0., 0.], q=[0.] * 5 + [grip], pads=list(touching))
     robot = SimpleNamespace(truth=lambda: truth, env=SimpleNamespace(tcp=lambda: (np.zeros(3),)))
     owner = SimpleNamespace(io=SimpleNamespace(robot=robot, clock=Clock()), runtime=SimpleNamespace(executing=False),
-                            shim=SimpleNamespace(c4=SimpleNamespace(open_grip=15.)))
+                            localizer=SimpleNamespace(c4=SimpleNamespace(open_grip=15.)))
 
     def place(mm):
         truth["fish"] = [mm / 1000., 0., 0.]

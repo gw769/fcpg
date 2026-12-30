@@ -19,7 +19,7 @@ def adapter():
     a = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
     a.planner, a.column_camera, a.clock = cem(), camera(), iter(range(100)).__next__
     a.service, a.fish_axis, a.grasp_s, a.task_geometry = Service(), None, None, dict(TEST_TASK_GEOM)
-    a.nearly_inside = 0
+    a.nearly_inside = a.protruding = 0
     return a
 
 
@@ -32,7 +32,7 @@ def test_a_hold_lost_above_the_table_forgets_the_kept_fish():
     assert np.allclose(a._column_fish_point()[:2], 0., atol=1e-9)           # still led to the table
     assert a._forget_grasp('empty', DROPPED_ABOVE_MM - 10.) is False and a.fish_axis is not None   # at the table: kept
     assert a._forget_grasp('empty', 166.) is True and a.fish_axis is None
-    assert a._fish_axis()[1]['outline'] == 'position_only'                    # next outline sets position again
+    assert a._fish_axis()[1]['outline'] == 'incomplete'                       # next outline sets position again
     assert a._column_fish_point()[0] == pytest.approx(48 * MM)
     assert a._forget_grasp('hold', 166.) is False and a.fish_axis is not None
 
@@ -86,6 +86,14 @@ def test_an_object_hardly_smaller_than_the_container_counts_as_inside_after_a_wh
     assert a._over_container(False, 40., -.7) is False
     assert a._over_container(None, None, None) is None and a._over_container(True, 40., 3.) is True
     assert not any(a._over_container(False, -2., -1.) for _ in range(5))                    # the gripper itself is outside
+
+
+def test_an_object_larger_than_the_container_is_released_after_the_deferrals():
+    from fcpg.v21_alignment_cem import RELEASE_DEFERRALS
+    a = adapter()
+    seen = [a._over_container(False, 40., -30.) for _ in range(RELEASE_DEFERRALS + 1)]
+    assert seen == [False] * RELEASE_DEFERRALS + [True]
+    assert not any(a._over_container(False, margin, -30.) for margin in (-2., 40., 40.))   # outside once: starts again
 
 
 def test_an_object_grasped_lower_than_demonstrated_is_let_go_lower():

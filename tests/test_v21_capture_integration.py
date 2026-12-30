@@ -31,7 +31,8 @@ def owner_case(tmp_path, monkeypatch):
     owner.acquisitions=[];owner.saved_column=None
     owner.lens_cover=entry.PaperCoverHold()  # the owner keeps one since the paper cover hold (it was missing here)
     owner.frames={view:np.full((480,640,3),222,np.uint8) for view in expected}
-    owner.runtime=SimpleNamespace(state=SimpleNamespace(memory=object(),history=object()))
+    memory=SimpleNamespace(features=torch.ones(1,2,3,256,384),valid=torch.zeros(1,2,3,dtype=torch.bool))
+    owner.runtime=SimpleNamespace(state=SimpleNamespace(memory=memory,history=object()))
     owner._lease_check=lambda:events.append("lease")
     raw={view:np.full((480,640,3),222,np.uint8) for view in expected}
     def camera(view):
@@ -44,7 +45,7 @@ def owner_case(tmp_path, monkeypatch):
         value=40 if view=="wrist" else 80
         raw[view]=np.full((480,640,3),value,np.uint8)
         picture=np.full((224,224,3),value,np.uint8)
-        picture[:,1::2]=value+100  # a real workspace is not flat (fcpg/v21_lens_cover.frame_is_covered); [0,0] keeps value
+        picture[:,2::4]=picture[:,3::4]=value+100  # the workspace has sharp edges (fcpg/v21_lens_cover); [0,0] keeps value
         return picture
     owner.io=SimpleNamespace(camera_lock=threading.RLock(),_last_raw_frames=raw,_read_camera=camera)
     def read_q():
@@ -104,6 +105,21 @@ def test_actual_capture_masks_independent_views_cues_and_dino_without_history_ch
     else:
         assert len(c.encode_calls)==1 and endpoint.observation.object_relative[0,0]==1.
         np.testing.assert_array_equal(c.encode_calls[0][1],endpoint.observation.q_at_image[0,0].numpy())
+
+
+def test_an_image_unlike_the_earlier_ones_of_its_camera_counts_as_missing(owner_case):
+    """An occluder in focus has sharp edges; it is recognized by the content of its image (fcpg/v21_lens_cover.py)."""
+    c=owner_case;memory=c.owner.runtime.state.memory
+    memory.valid[...,1:]=True
+    assert c.owner.capture().observation.measurement_available.tolist()==[[True,True]]
+    memory.features[0,0]=0.;memory.features[0,0,:,:,0]=1.        # the wrist camera showed something else before
+    known=len(c.encode_calls);endpoint=c.owner.capture()
+    assert endpoint.observation.measurement_available.tolist()==[[False,True]]
+    assert not endpoint.observation.features[0,0].any() and endpoint.observation.features[0,1].any()
+    assert not endpoint.observation.object_relative.any() and len(c.encode_calls)==known
+    assert c.owner.lens_cover_status["wrist"]["covered"] and not c.owner.lens_cover_status["column"]["covered"]
+    memory.valid[:]=False                                        # a new trial: nothing to compare with
+    assert c.owner.capture().observation.measurement_available.tolist()==[[True,True]]
 
 
 def test_slow_object_encoding_cannot_leave_the_final_readback_stale(owner_case):

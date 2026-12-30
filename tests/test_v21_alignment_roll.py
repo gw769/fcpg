@@ -154,6 +154,22 @@ def test_a_fish_lying_across_the_jaws_keeps_the_roll():
     assert abs(selected[-1, ROLL] - proposal()[-1, ROLL]) < 2.
 
 
+@pytest.mark.parametrize('width, turned', ((.09, -20. / DEG), (.15, 0.)))
+def test_a_held_object_longer_than_the_container_is_wide_is_laid_along_it(width, turned):
+    from fcpg.v21_alignment_cem import BoxSolid, GripLatch
+    planner = cem(align_roll=True, steer_approach=True)                  # the object is 103 mm long
+    planner.grip_latch = latch = GripLatch(encoder_resolution=.08, hold_squeeze=9.588)
+    q = np.r_[Q[:5], 10.]
+    for _ in range(2):
+        latch.step(10., np.zeros(5), 0., False)
+    planner.box_solid = BoxSolid(tuple(camera().jaw(q[None])[0, :2]), np.radians(DEG * Q[ROLL] + 70.), .2, width, .08, 1., 9)
+    selected, record = planner.plan(q, np.repeat(q[None], 5, 0), token(), follows_commands(q), lambda c: True,
+                                    commit=False, box_token=token(), latch_event='hold')
+    assert record['aimed_by'] == 'box_solid'
+    assert selected[-1, ROLL] - q[ROLL] == pytest.approx(turned, abs=2.)
+    assert (record['roll']['across_deg_selected'] > 85.) if turned else 'roll' not in record
+
+
 def test_a_close_waits_while_the_fish_lies_along_the_jaws():
     # The close gate is evaluated at measured Q; mock token() has L=44.8mm (<45mm gap at exact 0 deg) vs
     # W*sin(15)+L*cos(15)=47.1mm (>45mm gap) when lying near-along the jaws at 15 deg.
@@ -274,10 +290,10 @@ def test_the_jaws_are_led_to_the_kept_whole_fish_not_to_a_jump():
     adapter.service.show(outline(cog=(122., 112.)))                          # pushed 44 mm, whole: followed
     adapter._fish_axis()
     assert adapter._column_fish_point()[0] == pytest.approx(10 * .985 / 224)
-    adapter.fish_axis = None                                                  # no whole fish yet: short sets position only
+    adapter.fish_axis = None                                                  # no whole fish yet: a short one is used
     adapter.service.show(outline(cog=(40., 40.), length=8.))
     axis_s, note_s = adapter._fish_axis()
-    assert axis_s is None and note_s['outline'] == 'position_only' and adapter._column_fish_point() is not None
+    assert axis_s is None and note_s['outline'] == 'incomplete' and adapter._column_fish_point() is not None
 
 
 def test_an_outline_that_is_too_long_gives_the_position_until_there_is_a_better_one():
@@ -286,7 +302,7 @@ def test_an_outline_that_is_too_long_gives_the_position_until_there_is_a_better_
     adapter.service, adapter.fish_axis, adapter.task_geometry = Service(), None, dict(TEST_TASK_GEOM)
     adapter.service.show(outline(cog=(122., 112.), length=40.))                 # 176 mm > 129.3 mm
     axis, note = adapter._fish_axis()
-    assert axis is None and note['outline'] == 'position_only'
+    assert not axis['whole'] and note['outline'] == 'incomplete'
     assert adapter._column_fish_point()[0] == pytest.approx(10 * .985 / 224)
     adapter.service.show(outline())                                             # a whole one replaces it
     assert adapter._fish_axis()[1]['outline'] == 'whole' and np.allclose(adapter._column_fish_point()[:2], 0., atol=1e-9)
@@ -545,16 +561,17 @@ def test_close_check_removed_and_rise_computed_at_block_end():
     assert float(record['plane_law']['wanted_shift'][2]) == pytest.approx(band_mid - 14.0, abs=1.0)
 
 
-def test_short_foreshortened_column_outline_gives_position_without_roll_axis():
-    # A short (< 0.75 * L) foreshortened column outline (e.g. 64 mm for 103.4 mm fish) gives position only
-    # (never a roll axis, even if elongated in pixels); a whole [0.75*L, 1.25*L] outline upgrades both, even if round.
+def test_incomplete_column_outline_is_used_until_a_complete_one_is_seen():
+    # A short (< 0.75 * L) foreshortened column outline (e.g. 64 mm for 103.4 mm fish) gives position and axis as long
+    # as there is nothing better; a whole [0.75*L, 1.25*L] outline replaces both, even if round.
     short_rec = outline(cog=(112., 112.), axis=(1., 0.), length=14.6, width=5.)  # 64.2 mm < 77.6 mm, elongated in px!
     adapter = AlignmentCEMAdapter.__new__(AlignmentCEMAdapter)
     adapter.planner, adapter.column_camera, adapter.clock = cem(align_roll=True), camera(), iter(range(100)).__next__
     adapter.service, adapter.fish_axis, adapter.task_geometry = Service(), None, dict(TEST_TASK_GEOM)
     adapter.service.show(short_rec)
     axis, note = adapter._fish_axis()
-    assert axis is None and note['outline'] == 'position_only' and note['axis_source'] == 'none'
+    assert note['outline'] == 'incomplete' and note['axis_source'] == 'column' and not axis['whole']
+    assert np.allclose(np.abs(axis['direction']), [1., 0.])
     assert np.allclose(adapter._column_fish_point()[:2], 0., atol=1e-9)
     # A later whole outline in [77.6, 129.3] mm (even with l/w < 1.4, as ELONGATED is removed) upgrades both
     whole_rec = outline(cog=(122., 112.), axis=(0., 1.), length=22., width=18.)  # 96.7 mm in band

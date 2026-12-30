@@ -6,7 +6,7 @@ import threading
 import numpy as np
 import pytest
 
-from fcpg.v21_home import execute_home_readback_chunk, home_clearance_gate, plan_home_chunk
+from fcpg.v21_home import execute_home_readback_chunk, home_clearance_gate, leave_container, plan_home_chunk
 from scripts.serve_so101_prod_v17_7 import V177ClearanceGate
 
 
@@ -348,3 +348,69 @@ def test_inside_home_buffer_allows_only_existing_upward_recovery():
     assert audit['mode']=='monotonic_recovery'
     heights=[gate.clearance_mm(current),*[gate.clearance_mm(q) for q in commands]]
     assert np.all(np.diff(heights)>=-1e-9) and heights[-1]>=gate.planned_clearance_mm
+
+
+def container_owner(refused=lambda commands: False):
+    """The gripper 10 mm above the table at a base angle of 60 units, in a container with walls of 80 mm: raising J2 by a
+    unit raises the gripper by 5 mm."""
+    owner = fake_owner()[0]
+
+    class Gate:
+        kinematics = SimpleNamespace(forward_anchors=lambda q: np.tile([.2, .01 * float(q[0]), .1], (3, 1)))
+        _solid_state = SimpleNamespace(solid=object(), wall_height_m=.08)
+
+        def clearance_mm(self, q):
+            return 10. - 5. * float(q[1])
+
+        def require_policy_path(self, source, commands):
+            if refused(commands):
+                raise RuntimeError('container')
+        require_container_clearance = require_policy_path
+    owner.clearance = Gate()
+    return owner
+
+
+def test_home_after_a_trial_leaves_the_container_upwards_before_the_base_turns(monkeypatch):
+    from fcpg import v21_home
+    monkeypatch.setattr(v21_home, 'home_clearance_gate', lambda owner: owner.clearance)
+    owner, target = container_owner(), np.array([0., -98., 98., 62., -51., 31.], np.float32)
+    q, heights, turned = np.array([60., 0., 0., 0., 0., 30.], np.float32), [], []
+    for _ in range(12):
+        chunk = leave_container(owner, q, target)
+        if chunk is None:
+            break
+        assert chunk.shape == (5, 6) and np.abs(np.diff(np.vstack((q, chunk)), axis=0)).max() <= 4. + 1e-4
+        heights.append(owner.clearance.clearance_mm(q))
+        turned.append(float(chunk[-1][0] - q[0]))
+        q = chunk[-1].astype(np.float32)
+    assert abs(q[0]) <= 15. and all(h >= 80. + 60. for h, t in zip(heights, turned) if t != 0.)
+    assert turned[0] == 0. and heights[0] == 10.
+
+
+def test_home_without_a_container_or_without_a_free_motion_keeps_the_established_route(monkeypatch):
+    from fcpg import v21_home
+    monkeypatch.setattr(v21_home, 'home_clearance_gate', lambda owner: owner.clearance)
+    q, target = np.array([60., 0., 0., 0., 0., 30.], np.float32), np.zeros(6, np.float32)
+    assert leave_container(fake_owner()[0], q, target) is None
+    assert leave_container(container_owner(refused=lambda commands: True), q, target) is None
+    assert leave_container(container_owner(), np.float32([10., 0., 0., 0., 0., 30.]), target) is None
+
+
+def test_the_elbow_waits_when_a_trailing_shoulder_would_bring_the_gripper_to_the_arm(monkeypatch):
+    """The gripper touches the shoulder where the elbow is folded further than the shoulder lift is back: the direct path
+    keeps clear by 1 unit when it is planned."""
+    from fcpg import v21_home
+
+    class Gate(V177ClearanceGate):
+        def require_container_clearance(self, start, commands, *, expected_path=None):
+            if (commands[:, 1] + commands[:, 2] > 21.).any():
+                raise RuntimeError('own body')
+    owner = fake_owner()[0]
+    owner.clearance = Gate(kinematics=FlatKinematics(), table_z_mm=0.)
+    q, target = np.float32([0., -60., 80., 62., -51., 31.]), np.float32([0., -98., 98., 62., -51., 31.])
+    direct = np.linspace(q, q + np.clip(target - q, -20., 20.), 6)[1:]
+    assert (direct[:, 1] + direct[:, 2]).max() < 21. and not v21_home.follows(owner.clearance, q, direct)
+    commands = plan_home_chunk(owner, q, target)
+    assert np.ptp(commands[:, 2]) == 0. and commands[-1, 1] == -80.                    # J2 moves, the elbow does not
+    owner.clearance = V177ClearanceGate(kinematics=FlatKinematics(), table_z_mm=0.)
+    np.testing.assert_allclose(plan_home_chunk(owner, q, target), direct, atol=1e-4)   # without an obstacle: as before

@@ -24,12 +24,11 @@ the long axis of the object (align_roll) and, during transport, from the command
 Alignment in the wrist image: the variant of the paper ("currently available object-gripper geometry, augmented by the
 measured joint-to-image response"), still used for a container that is only visible in the wrist image. The object token
 (object centre minus gripper centre, at the planning configuration) is propagated by a linear response fitted on
-completed action segments of the robot (scripts/fit_v21_wrist_response.py) or, with GeometricResponse
-(scripts/fit_v21_wrist_geometric_response.py), by geometry: forward kinematics of the robot, a pinhole wrist camera
-fixed to the gripper frame and the object on the table plane (error 7.6 px against 10.0 px with the fixed table, on
-held-out segments). A candidate is a desired image displacement (2 numbers); the minimum-norm joint displacement for it
-is bounded by MAX_OFFSET. A free search over all joints would leave the directions that the cost does not observe to
-random drift.
+completed action segments of the robot (WristResponse) or, with GeometricResponse, by geometry: forward kinematics of
+the robot, a pinhole wrist camera fixed to the gripper frame and the object on the table plane (error 7.6 px against
+10.0 px with the fixed table, on held-out segments). A candidate is a desired image displacement (2 numbers); the
+minimum-norm joint displacement for it is bounded by MAX_OFFSET. A free search over all joints would leave the
+directions that the cost does not observe to random drift.
 
 Approach: with steer_approach=True (the configuration of this system) the approach to the object is searched in every
 segment. Without it, the Actor's proposal is executed unchanged while the Actor itself moves an arm joint by more than
@@ -68,8 +67,8 @@ too. While an object is held, the candidates are ranked by the horizontal distan
 from the centre of the cuboid. The reason: with the wrist tilted up, the box appears centred in the wrist image while
 the gripper is still above its near wall. The search also covers the gripper height, and every mm by which the LeWM
 predicts the gripper to end below the last command of the Actor costs SAG_WEIGHT (the loaded arm ended 5-10 mm below its
-commands in every segment). For the release above the container the gripper is lowered to the release height of the
-demonstrations.
+commands in every segment). An object longer than the container is wide is meanwhile rotated along its longer side.
+For the release above the container the gripper is lowered to the release height of the demonstrations.
 
 Modes: 'shadow': the commands of the Actor are executed, the planner is only recorded. 'control': the selection of the
 planner is executed. At dispatch the plan is updated as in fcpg/v21_c4_service.py: the Actor at the measured
@@ -115,11 +114,10 @@ ROLL = 4                                       # wrist roll (1.69 degrees of the
                                                # the robot)
 MAX_ROLL_OFFSET = 20.                          # maximum roll deviation from the Actor's last command of the segment
                                                # (the adapter option max_roll_offset sets another)
-# The mask in the external image is a valid axis iff its length on the table agrees with object_length_mm of the
-# demonstrations within +-FISH_LENGTH_AGREE (both sides). Its position is used up to 1.25 * L.
-FISH_LENGTH_AGREE = .25                        # dimensionless ratio: the mask in the external image is a valid axis if
-                                               # its length on the table lies in [(1 - FISH_LENGTH_AGREE), (1 +
-                                               # FISH_LENGTH_AGREE)] * object_length_mm
+FISH_LENGTH_AGREE = .25                        # dimensionless ratio: the mask in the external image is complete if its
+                                               # length on the table lies in [(1 - FISH_LENGTH_AGREE), (1 +
+                                               # FISH_LENGTH_AGREE)] * object_length_mm of the demonstrations; an
+                                               # incomplete one is only used as long as there is nothing better
 OUTLINE_CELL_M = .015                          # lower bound of this tolerance: one cell of a mask in the external image
                                                # covers 6 to 17 mm of the table, so the length of a small object is not
                                                # measurable to 25% (length_bounds_m)
@@ -1198,7 +1196,10 @@ def _camera_jaw_pitch_and_jac_mm(camera, states, jaw_len_mm, need_jac=True):
 
 
 def load_column_camera(path, *, unclipped_jaw=False):
-    """The arm, the table height and, if contained in the file (params), the pose of the external camera."""
+    """The arm, the table height and, if contained in the file (params), the pose of the external camera.
+    joint_zero_offsets_deg (optional, five numbers): the angles of the arm joints at the zero of their encoders. The
+    zeros are set by hand when an arm is assembled and calibrated, and an error of a few degrees displaces the computed
+    position of the gripper by centimetres."""
     data = json.loads(Path(path).read_text())
     if data.get('schema') not in (COLUMN_SCHEMA, ARM_SCHEMA):
         raise ValueError(f'{path} is not a {COLUMN_SCHEMA} or {ARM_SCHEMA} file')
@@ -1207,6 +1208,11 @@ def load_column_camera(path, *, unclipped_jaw=False):
                                    radians_to_normalized_arm_positions)
     kinematics = SO101MuJoCoKinematics(named_in(path, data['model']))
     to_model_units = None
+    zeros = np.deg2rad(np.asarray(data.get('joint_zero_offsets_deg', [0.] * ARM), np.float64))
+    if zeros.shape != (ARM,) or not np.isfinite(zeros).all():
+        raise ValueError(f'{path}: joint_zero_offsets_deg needs {ARM} finite numbers')
+    if zeros.any() and data['conversion'] != 'robot_calibration':
+        raise ValueError(f'{path}: joint zero offsets need the conversion robot_calibration')
 
     def to_hinges(states):
         """[n, 6] measured positions -> MuJoCo hinge positions [n, 6], the arm's not clipped to the model's ranges
@@ -1215,7 +1221,7 @@ def load_column_camera(path, *, unclipped_jaw=False):
         hinges = normalized_positions_to_mujoco_qpos(states, kinematics.all_joint_ranges)
         if to_model_units is not None:
             raw = low + (np.clip(states[:, :ARM], -100, 100) + 100.) / 200. * (high - low)
-            hinges[:, :ARM] = np.deg2rad((raw - 2047.) * 360. / 4096.)
+            hinges[:, :ARM] = np.deg2rad((raw - 2047.) * 360. / 4096.) + zeros
         return hinges
     gripper_span = None
     if data['conversion'] == 'robot_calibration':
@@ -1231,7 +1237,7 @@ def load_column_camera(path, *, unclipped_jaw=False):
         def to_model_units(states):
             states = np.array(states, np.float64)
             raw = low + (np.clip(states[:, :ARM], -100, 100) + 100.) / 200. * (high - low)
-            states[:, :ARM] = radians_to_normalized_arm_positions(np.deg2rad((raw - 2047.) * 360. / 4096.), ranges)
+            states[:, :ARM] = radians_to_normalized_arm_positions(np.deg2rad((raw - 2047.) * 360. / 4096.) + zeros, ranges)
             return states
     elif data['conversion'] != 'model_ranges':
         raise ValueError(f'{path}: unknown joint conversion {data["conversion"]!r}')
@@ -1772,7 +1778,8 @@ class AlignmentCEM:
             selected = self._align(q, proposal, offset_mm, forecast, admissible, record, closing and guided, commit,
                                    target=np.zeros(2), units='mm', target_xy_mm=column_target * 1000., lift=solid,
                                    jaw_height=jaw_height if guided else None, lower_to_mm=lower_to_mm if solid else None,
-                                   fish_axis=self._roll_axis(fish_axis, record) if guided else None)
+                                   fish_axis=(self._roll_axis(fish_axis, record) if guided else
+                                              self._along_container(record) if solid else None))
         elif reason is None:
             fish_size_px = (None if name != 'fish' or len(item) < 6 or not np.isfinite(item[4:6]).all()
                             or item[4] <= 0. or item[5] <= 0. else (float(item[4] * IMAGE), float(item[5] * IMAGE)))
@@ -1813,6 +1820,17 @@ class AlignmentCEM:
             if np.isfinite(width) and width > 0.:
                 out['width_m'] = width
         return out
+
+    def _along_container(self, record):
+        """align_roll during the transport: an object that is longer than the container is wide fits into it only along
+        its longer side. The gripper holds the object across its long axis, hence it is rotated as for grasping an
+        object that lies in this direction. None if the object fits in any orientation."""
+        length, solid = (self.task_geometry or {}).get('object_length_mm'), self.box_solid
+        if (length is None or solid.length <= solid.width
+                or float(length) <= 1000. * solid.width - 2. * NEARLY_INSIDE_MM):
+            return None
+        return self._roll_axis(dict(direction=(np.cos(solid.turn), np.sin(solid.turn)), length_m=float(length) / 1000.,
+                                    source='container'), record)
 
     def _plane_law_box(self, q, proposal, roll):
         """Per-joint 5-DOF offset box [lo5, hi5] = physical limits (all five RAMP steps) intersect LeWM Archive step
@@ -3409,6 +3427,7 @@ class AlignmentCEMAdapter:
         self.fish_axis = None              # the stored object on the table from the external image (_fish_axis)
         self.failed = None                 # the grasps that have failed since the last image (_after_failed_grasp)
         self.nearly_inside = 0             # planning steps with the held object almost inside the container
+        self.protruding = 0                # planning steps with the gripper inside the container, the object not
         self.held_lower_mm = 0.            # by how much it was grasped lower than in the demonstrations
         self.wrist_axis = None             # its last orientation from the wrist image (_resolve_fish_axis)
         self.grasp_s = None                # time of the last grasp detected by the latch (_fish_in_box)
@@ -3709,13 +3728,13 @@ class AlignmentCEMAdapter:
 
     def _fish_axis(self):
         """-> (the stored complete object from the external image for align_roll, or None; how the mask of this
-        observation was used). A mask in the external image is a valid AXIS iff its length on the table agrees with
-        object_length_mm of the demonstrations within +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). Its position is used
-        for any 0 < length_m <= 1.25*L, but a later partial or occluded mask does not overwrite a stored complete
-        one. As long as there is nothing else, the position of a mask of up to twice that length is used as well: at
-        the edge of the image or beside an object of the same colour the mask of a small object is easily too long, and
-        an arm that waits for a shorter one never sees it from nearer. Likewise a localization below the presence
-        threshold that the second network confirms (LearnedColumnFinder). (None, None) without an external camera."""
+        observation was used). A mask in the external image is complete iff its length on the table agrees with
+        object_length_mm of the demonstrations within +-FISH_LENGTH_AGREE ([0.75*L, 1.25*L]). An incomplete one never
+        overwrites a stored complete one, but as long as there is nothing better its position and axis are used, up
+        to twice that length: at the edge of the image or beside an object of the same colour the mask of a small
+        object is easily too long, one along the direction of view too short, and an arm that waits for a better one
+        never sees it from nearer. Likewise a localization below the presence threshold that the second network
+        confirms (LearnedColumnFinder). (None, None) without an external camera."""
         if self.column_camera is None:
             return None, None
         targets = getattr(self.service, 'targets', None) or {}
@@ -3742,12 +3761,10 @@ class AlignmentCEMAdapter:
             seen = 'whole'
         elif not kept_whole:
             self.fish_axis = dict(fish, whole=False, source='column', measured_s=float(self.clock()))
-            seen = 'position_only'
+            seen = 'incomplete'
         else:
             seen = 'short_ignored'
-        col_axis = (self.fish_axis
-                    if (self.planner.align_roll and self.fish_axis is not None and self.fish_axis.get('whole', True))
-                    else None)
+        col_axis = self.fish_axis if self.planner.align_roll else None
         note = dict(outline=seen, length_mm=None if fish is None else fish['length_m'] * 1e3,
                     min_length_mm=None if min_len_m is None else min_len_m * 1e3,
                     max_length_mm=None if max_len_m is None else max_len_m * 1e3,
@@ -3769,7 +3786,7 @@ class AlignmentCEMAdapter:
         """The object's axis (one order of sources for the roll and the closing check): (0) for an object that may be
         grasped in any orientation, the present direction across the gripper, (1) the mask in the wrist image if
         valid, (2) the stored complete mask of the external image, (3) the last valid mask of the wrist image, until
-        a grasp moves the object, (4) None."""
+        a grasp moves the object, (4) an incomplete mask of the external image, (5) None."""
         col_axis, note = self._fish_axis()
         if getattr(self.planner, 'align_roll', False) and self.any_way():
             line = self.column_camera.jaw_line(np.asarray(q, np.float64)[None])[0]
@@ -3785,7 +3802,8 @@ class AlignmentCEMAdapter:
         if wrist_axis is not None:
             self.wrist_axis = dict(wrist_axis, source='wrist_kept', measured_s=float(self.clock()))
         kept, grasp_s = getattr(self, 'wrist_axis', None), getattr(self, 'grasp_s', None)
-        if chosen is None and kept is not None and (grasp_s is None or kept['measured_s'] > grasp_s):
+        if ((chosen is None or not chosen.get('whole', True)) and kept is not None
+                and (grasp_s is None or kept['measured_s'] > grasp_s)):
             chosen = kept
         if isinstance(note, dict):
             note['axis_source'] = 'none' if chosen is None else str(chosen.get('source') or 'column')
@@ -3991,7 +4009,7 @@ class AlignmentCEMAdapter:
             self.let_go = False
             self._last_sent_grip = None
             self.fish_axis, self.wrist_axis, self.grasp_s, self.failed = None, None, None, None
-            self.nearly_inside, self.held_lower_mm = 0, 0.
+            self.nearly_inside, self.protruding, self.held_lower_mm = 0, 0, 0.
             if self.latch is not None:
                 self.latch.reset()
             if self.column_camera is not None:
@@ -4269,11 +4287,12 @@ class AlignmentCEMAdapter:
     def _over_container(self, over_box, margin_mm, held_margin_mm):
         """over_box (_over_box_solid), and once per planning step: an object hardly smaller than the container never lies
         completely inside its opening; with the gripper inside it (margin_mm) and the object protruding by a few
-        millimetres (held_margin_mm), it counts as inside after NEARLY_PLANS planning steps."""
-        nearly = bool(over_box is False and margin_mm is not None and margin_mm > 0. and held_margin_mm is not None
-                      and held_margin_mm >= -NEARLY_INSIDE_MM)
-        self.nearly_inside = self.nearly_inside + 1 if nearly else 0
-        return True if self.nearly_inside > NEARLY_PLANS else over_box
+        millimetres (held_margin_mm), it counts as inside after NEARLY_PLANS planning steps, and a larger object after
+        RELEASE_DEFERRALS: the planner has centred and aligned it by then."""
+        inside = bool(over_box is False and margin_mm is not None and margin_mm > 0. and held_margin_mm is not None)
+        self.protruding = self.protruding + 1 if inside else 0
+        self.nearly_inside = self.nearly_inside + 1 if inside and held_margin_mm >= -NEARLY_INSIDE_MM else 0
+        return True if self.nearly_inside > NEARLY_PLANS or self.protruding > RELEASE_DEFERRALS else over_box
 
     def _box_solid_margin_mm(self, q):
         """Distance (mm) of the gripper centre inside the footprint of the measured container to the nearer of its two

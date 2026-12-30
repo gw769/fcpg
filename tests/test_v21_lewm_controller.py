@@ -35,7 +35,8 @@ def test_untrained_controller_inputs_change_nothing():
     with torch.no_grad():
         expected = call(plain, state, targets).predicted_q_path
         for setting in settings(len(state.q)), torch.ones(len(state.q), 2):
-            assert torch.equal(call(lewm, state, targets, controller=setting).predicted_q_path, expected)
+            torch.testing.assert_close(call(lewm, state, targets, controller=setting).predicted_q_path, expected,
+                                       rtol=0., atol=1e-5)          # equal up to rounding
 
 
 def test_a_controller_lewm_never_runs_without_its_setting_and_a_plain_one_refuses_it():

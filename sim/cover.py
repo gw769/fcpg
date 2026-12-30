@@ -37,7 +37,7 @@ class Cover:
         robot = self.owner.io.robot
         truth = robot.truth()
         away_mm = np.linalg.norm(robot.env.tcp()[0] - np.asarray(truth["fish"])) * 1000.
-        empty = truth["q"][5] >= self.owner.shim.c4.open_grip and not all(truth["pads"])
+        empty = truth["q"][5] >= self.owner.localizer.c4.open_grip and not all(truth["pads"])
         return bool(empty and away_mm < self.start_mm)
 
     def hides(self, view):

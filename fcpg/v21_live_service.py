@@ -21,7 +21,8 @@ from .v21_camera_condition import ADDRESS_MODES, CONDITIONS, V21CameraCondition
 from .v21_core import VERSION, CONTRACT, V21ResearchCore
 from .v21_encoder import DINOV2_OFF, ENCODER
 from .v21_training import write_json
-from .v21_home import clear_pending_home_receipt, execute_home_readback_chunk, plan_home_chunk
+from .v21_home import (clear_pending_home_receipt, execute_home_readback_chunk, leave_container,
+                       plan_home_chunk)
 from .prod_v20_3_hardware_service import V203HardwareService
 from .prod_v17_7_dino_targets import locate_dino_targets
 from .v21_target_tracker import V21_TARGET_SITES, V21TargetTracker, load_wrist_drop_zone
@@ -435,6 +436,7 @@ class V21LiveService:
         self.target_diagnostics = target_diagnostics; self.target_tracker = None
         self.object_finder = None
         self.targets = dict(display_only=True, control_input=False, targets={}, available=False)
+        self.exposure = None                    # the endpoint whose images self.targets come from (refresh_targets)
         self.tip_display = None; self.fingertips = {}
         self.alignment_motion_enabled=bool(alignment_motion_enabled)
         self.wrist_reference=Path(wrist_reference);self._wrist_fit=None
@@ -480,14 +482,20 @@ class V21LiveService:
             # camera sees (fcpg/v21_place_goal.LivePlaceGoal); TrialOwner.capture computes it at every readback.
             # Section 17.12: only while the jaws hold the fish, when the model's goal tables were labelled that way;
             # section 17.14: before the hold the fish the same camera sees, for tables labelled 'target'
-            if getattr(self.owner.runtime.core.config, 'place_goal', False):
+            from .v21_target_token import TargetToken, target_reference
+            reads_goal = getattr(self.owner.runtime.core.config, 'place_goal', False)
+            reference = target_reference(self.root) if reads_goal else None
+            if reference is not None:
+                # the second target layout: the owner computes it in the image capture (fcpg/released_system.TargetInput)
+                if not hasattr(self.owner, 'localizer'):
+                    raise ValueError('this model reads the second target layout (fcpg/v21_target_token.py): start the '
+                                     'service with --released-system')
+                from .model_files import ARM_AND_TABLE
+                self.owner.localizer, self.owner.target = self, TargetToken(ARM_AND_TABLE, reference)
+            elif reads_goal:
                 if place_goal_camera is None:
                     raise ValueError('a model that reads the place goal needs its column camera (--place-goal-column-camera)')
                 from .v21_place_goal import LivePlaceGoal, goal_availability
-                from .v21_target_token import target_reference
-                if target_reference(self.root) is not None:
-                    raise ValueError('this model reads the second target layout (fcpg/v21_target_token.py), which the robot '
-                                     'service does not give yet: run it in the simulator (scripts/sim_trial.py)')
                 self.owner.place_goal = LivePlaceGoal.from_availability(place_goal_camera, goal_availability(self.root))
                 if self.object_finder is not None:
                     from .v21_object_finder import COLUMN_SOURCE
@@ -503,7 +511,9 @@ class V21LiveService:
                 self.c4.attach(self)
             if alignment_cem is not None:
                 from .v21_alignment_cem import AlignmentCEMAdapter
-                self.c4 = AlignmentCEMAdapter(alignment_cem, alignment_response, **(alignment_cem_options or {}))
+                self._new_planner = lambda: AlignmentCEMAdapter(alignment_cem, alignment_response,
+                                                                **(alignment_cem_options or {}))
+                self.c4 = self._new_planner()
                 self.c4.attach(self)
             if explore_actor:
                 from .v21_explore import ExploreAdapter
@@ -929,6 +939,26 @@ class V21LiveService:
             out['pickup']['column'] = column.record(np.asarray(exposure_tokens(owner, column.encoder))[1])
         return dict(version='17.57', source='learned_finders', display_only=True, control_input=False, targets=out)
 
+    def refresh_targets(self):
+        """The localization results of the last capture, computed once per capture: for the target input of the Actor
+        (fcpg/released_system.TargetInput), for the planner and for the display (_publish)."""
+        endpoint = self.owner.last_endpoint
+        if self.exposure is not None and self.exposure is endpoint:
+            return
+        available = endpoint.observation.measurement_available[0].tolist()
+        times = endpoint.observation.image_times[0].tolist()
+        sources = {view: 'current_observation' if seen else 'unavailable'
+                   for view, seen in zip(('wrist', 'column'), available)}
+        targets = self._learned_targets(sources)
+        consumer = ('alignment_cem_wrist_drop_zone' if self.c4 is not None and self.c4.mode == 'control'
+                    and getattr(self.c4, 'place_source', None) == 'service_targets' else None)
+        targets.update(display_only=consumer is None, control_input=consumer is not None, available=True,
+                       control_consumer=consumer)
+        for views in targets['targets'].values():
+            for view, record in views.items():
+                record.update(image_time_s=times[('wrist', 'column').index(view)], view_source=sources[view])
+        self.targets, self.exposure = targets, endpoint
+
     def _sam3_column_pickup(self, targets, column_letterbox):
         """The column pick-up record while the live place goal still collects the fish for its grasp target
         (fcpg/v21_place_goal.LivePlaceGoal.observe_fish): from SAM 3 (fcpg/v21_sam3_finder.column_pickup_record), or
@@ -1092,8 +1122,10 @@ class V21LiveService:
         if self.target_diagnostics:
             try:
                 if (getattr(self, 'object_finder', None) or {}).get('box') is not None:
-                    # section 17.57: every target from the learned finders on this exposure's own tokens
-                    targets = self._learned_targets(view_sources)
+                    # section 17.57: every target from the learned finders on this exposure's own tokens; those of the
+                    # target input of the Actor are the same ones
+                    targets = (deepcopy(self.targets) if self.exposure is endpoint
+                               else self._learned_targets(view_sources))
                 else:
                     if self.target_tracker is None:
                         self.target_tracker = V21TargetTracker(
@@ -4041,6 +4073,8 @@ class V21LiveService:
             commands = self.owner.bridge.plan(**plan_kw)
         if getattr(self.owner.runtime, 'pending_action_source', None) != self.c4.source:
             raise RuntimeError('C4 planning did not produce its own plan')
+        if getattr(self.owner, 'target', None) is not None:
+            self.owner.target.note(self.c4.record)
         return commands
 
     def _plan_with_policy(self, *, reuse_completed=False):
@@ -4995,11 +5029,15 @@ class V21LiveService:
     def _home_target(self):
         """The HOME pose [6]: the legacy V17.4 fixed fish-task HOME with the live open gripper, or the --home-state
         file's current_state (all six joints). Objects built without __init__ (older tests) keep the legacy HOME."""
-        path = getattr(self, 'home_state_path', None)
+        path, opening = getattr(self, 'home_state_path', None), LEGACY_HOME_GRIPPER
         if path is None:
-            return established._load_v177_home_state(LEGACY_HOME_STATE, gripper_position=LEGACY_HOME_GRIPPER)
-        state = json.loads(path.read_text(encoding='utf-8'))['current_state']
-        return established._load_v177_home_state(path, gripper_position=float(state[5]))
+            path = LEGACY_HOME_STATE
+        else:
+            opening = float(json.loads(path.read_text(encoding='utf-8'))['current_state'][5])
+        if getattr(getattr(self, 'owner', None), 'target', None) is not None:     # wide enough for the target object
+            from .v21_alignment_cem import opens_to
+            opening = max(opening, opens_to((self.task_geometry or {}).get('grasp_jaw_reading')))
+        return established._load_v177_home_state(path, gripper_position=opening)
 
     def _home(self, payload=None):
         self._clear_recent_readback()
@@ -5033,6 +5071,10 @@ class V21LiveService:
         self._fish_task = dict(phase='approach')
         if getattr(owner, 'place_goal', None) is not None:
             owner.place_goal.reset()      # a new trial locates its box again (section 17.7)
+        if getattr(owner, 'target', None) is not None:        # a new trial, with a new planner (as in sim/driver.py)
+            owner.target.reset()
+            self.c4 = self._new_planner()
+            self.c4.attach(self)
         self._fish_task_proposal = None
         self._clear_stop_for_current_operation(); owner.runtime.stop()
         below_floor_lift = None
@@ -5046,8 +5088,12 @@ class V21LiveService:
             q = owner.read_checked()
             if np.max(np.abs(q-target)) <= owner.io.settle_position_tolerance: break
             # Fold J2/J3/J4 first when the base is still over the table; otherwise the
-            # joint-wise interpolant sweeps the gripper through the box.
-            if abs(float(q[0])-float(target[0]))>15. and (
+            # joint-wise interpolant sweeps the gripper through the box. After a trial whose planner knows the box:
+            # up above its rim and back with the base first.
+            chunk = leave_container(owner, q, target)
+            if chunk is not None:
+                pass
+            elif abs(float(q[0])-float(target[0]))>15. and (
                     abs(float(q[1])-float(target[1]))>8. or abs(float(q[2])-float(target[2]))>8.):
                 fold=np.asarray(q,dtype=np.float32).copy()
                 fold[1:4]=target[1:4]; fold[5]=target[5]

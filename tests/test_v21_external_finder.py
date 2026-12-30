@@ -5,6 +5,7 @@ import torch
 
 from fcpg.v21_object_finder import LearnedBoxFinder, LearnedColumnFinder, ObjectFinder
 from scripts import make_finder_pictures as pictures
+from scripts import train_v21_external_finder as training
 from sim import exam, objects
 
 
@@ -52,3 +53,39 @@ def test_made_up_things_stay_on_the_table_and_apart():
         walls = [g for g in container['geoms'] if g['type'] == 'box']
         assert len(walls) in (3, 5, 6, 7, 8) and container['height'] <= .111
         assert all(np.hypot(*g['pos'][:2]) < container['half_extent'] for g in walls)
+
+
+def recordings(folder, grasps=12, each=3):
+    """Encoded real images as --recordings expects them, with random features."""
+    rng = np.random.default_rng(0)
+
+    def images(name, n):
+        np.save(folder / f'{name}_tokens.npy', rng.standard_normal((n, 196, 1024)).astype(np.float16))
+        cover = np.zeros((n, 64, 64), np.uint8)
+        cover[:, 20:30, 20:30] = 255
+        np.save(folder / f'{name}_cover.npy', cover)
+    images('archive', grasps * each)
+    held_out = np.arange(grasps) == 0
+    np.savez(folder / 'archive.npz', grasp=np.repeat(np.arange(grasps), each), keep=np.ones(grasps * each, bool),
+             grasp_usable=np.ones(grasps, bool), grasp_exam=held_out,
+             grasp_collection=np.array([f'c{i % 3}' for i in range(grasps)]),
+             grasp_description=rng.standard_normal((grasps, 1024)).astype(np.float16),
+             grasp_reference=(100. + np.arange(grasps))[:, None].repeat(1024, 1).astype(np.float32))
+    images('column', 9)
+    np.savez(folder / 'column.npz', episode=np.repeat((0, 1, 3), 3))
+
+
+def test_real_images_enter_with_their_own_reference_and_without_held_out_ones(tmp_path):
+    recordings(tmp_path)
+    real = training.Recordings(tmp_path, 'cpu')
+    assert len(real.archive[0]) == 33 and len(real.object[0]) == 6
+    tokens, told, masks = real.batch()
+    n = training.REAL_BATCH
+    assert len(tokens) == len(told) == len(masks) == sum(n.values())
+    shown = masks.flatten(1).sum(1) > 0.
+    own, end = shown[:n['own']], n['own'] + n['other'] + n['target']
+    assert own.all() and not shown[n['own']:end].any()
+    assert (told[:n['own'], 0] > 100.5).all()                                        # never the held-out grasp
+    assert shown[end:].tolist() == [True] * n['object'] + [False] * n['object_absent']
+    model = ObjectFinder(width=16, blocks=1, encoder='dinov3_vitl16', centre_presence=True, centre_anchor='mask64')
+    assert np.isfinite(float(model.forward_full(tokens[:4], told[:4])['mask_logits'].sum()))
